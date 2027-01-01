@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { saveWorkspaceProfile } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
-import type { WorkOrderEvent, WorkOrderRequest } from "@cjhyy/code-shell-core/session-v2";
+import type {
+  WorkOrderChange,
+  WorkOrderEvent,
+  WorkOrderRequest,
+} from "@cjhyy/code-shell-core/session-v2";
 import { SessionV2Directory } from "./session-v2-directory.js";
 import { newWorkerEpoch } from "./session-work-orders.js";
 import { TeamWorkOrders } from "./team-work-orders.js";
@@ -450,3 +454,101 @@ test("a worker that ends while its dispatch is decided leaves no open order", as
   expect(await orders.decide("lead", asked)).toMatchObject({ ok: false });
   expect(f.order(asked)).toMatchObject({ status: "failed", reason: "worker_lost" });
 });
+
+test("Mimi's orders are recorded once and only move forward", () => {
+  const f = fixture();
+  const { direct } = mimi(f);
+  const key = { messageId: "pet-delegation:a", targetSessionId: "work" };
+  expect(direct.open(key)).toMatchObject([{ status: "accepted", sourceSessionId: "pet-mimi" }]);
+  direct.advance(key, { kind: "started", targetRunId: "run-a" });
+  // The same delivery keeps its one order, wherever that order stands.
+  expect(direct.open(key)).toMatchObject([{ status: "started", targetRunId: "run-a" }]);
+  expect(f.count("work_orders")).toBe(1);
+  // The same id for anyone else is refused and changes nothing.
+  expect(direct.open({ ...key, targetSessionId: "other" })).toEqual([]);
+  expect(direct.open(key, "pet-other")).toEqual([]);
+  expect(direct.advance({ ...key, targetSessionId: "other" }, { kind: "queued" })).toEqual([]);
+
+  direct.advance(key, { kind: "queued" });
+  expect(f.order(key)).toMatchObject({ status: "started", queuedAt: expect.any(Number) });
+  direct.advance(key, { kind: "finished", status: "completed" });
+  direct.advance(key, { kind: "finished", status: "failed", reason: "run_failed" });
+  const store = f.store.workOrders;
+  const done = [{ messageId: key.messageId, status: "completed", reason: null }];
+  expect(store.direct({ kind: "read", issuer: "mimi", messageId: key.messageId })).toMatchObject(
+    done,
+  );
+  expect(store.direct({ kind: "target", issuer: "mimi", targetSessionId: "work" })).toMatchObject(
+    done,
+  );
+  expect(store.direct({ kind: "unfinished", issuer: "mimi" })).toEqual([]);
+});
+
+test("a lead and Mimi dispatch to one Session without touching each other's order", () => {
+  const f = fixture();
+  const { direct } = mimi(f);
+  const asked = f.request("member-web");
+  f.decide(asked);
+  const key = { messageId: "pet-delegation:a", targetSessionId: "member-web" };
+  direct.open(key);
+  const version = f.team()!.version;
+
+  // Mimi's side cannot name the team's order, as its own or as a new one.
+  const team = { messageId: asked.messageId, targetSessionId: "member-web" };
+  expect(direct.open(team, "lead")).toEqual([]);
+  expect(direct.advance(team, { kind: "finished", status: "completed" })).toEqual([]);
+  expect(
+    f.store.workOrders.direct({ kind: "read", issuer: "mimi", messageId: asked.messageId }),
+  ).toEqual([]);
+  expect(f.order(asked)).toMatchObject({ status: "accepted", issuer: "team_lead" });
+
+  // Nor can the team's side, even when it claims every field of Mimi's order.
+  direct.open({ messageId: "pet-delegation:b", targetSessionId: "member-web" }, "lead");
+  const claimed = f.request("member-web", { messageId: "pet-delegation:b" });
+  expect(f.decide(claimed)).toBeUndefined();
+  f.say(claimed, { kind: "started", targetRunId: "run" });
+  f.observe({ kind: "reported", sourceSessionId: "lead", reports: [f.report(claimed)] });
+  f.store.workOrders.run({ kind: "workerExited", epoch });
+  f.reopen();
+  expect(f.order(claimed)).toMatchObject({ status: "accepted", issuer: "mimi" });
+  expect(f.order(key)).toMatchObject({ status: "accepted", teamId: null, round: null });
+  expect(f.order(asked)).toMatchObject({ status: "failed", reason: "worker_lost" });
+
+  direct.advance(key, { kind: "finished", status: "completed" });
+  expect(f.order(asked)).toMatchObject({ status: "failed" });
+  // Only the team's own change moved its version.
+  expect(f.team()!.version).toBe(Number(version) + 1);
+});
+
+test("deleting either Session of a Mimi order removes it", async () => {
+  const f = fixture();
+  const { direct } = mimi(f);
+  f.create("member-web", { workspaceProfile: "web" })();
+  f.create("pet-mimi", {})();
+  direct.open({ messageId: "pet-delegation:a", targetSessionId: "member-web" });
+  direct.open({ messageId: "pet-delegation:b", targetSessionId: "member-qa" });
+  const remove = (id: string) =>
+    f.store.deleteSession(id, async () => {
+      rmSync(join(f.sessions, id), { recursive: true, force: true });
+    });
+  await remove("member-web");
+  expect(f.count("work_orders")).toBe(1);
+  // A late event of the deleted one does not bring it back.
+  const late = { messageId: "pet-delegation:a", targetSessionId: "member-web" };
+  expect(direct.advance(late, { kind: "queued" })).toEqual([]);
+  await remove("pet-mimi");
+  expect(f.count("work_orders")).toBe(0);
+});
+
+function mimi(f: ReturnType<typeof fixture>) {
+  const issuer = "mimi";
+  type Key = { messageId: string; targetSessionId: string };
+  return {
+    direct: {
+      open: (key: Key, sourceSessionId = "pet-mimi") =>
+        f.store.workOrders.direct({ kind: "open", issuer, sourceSessionId, ...key }),
+      advance: (key: Key, change: WorkOrderChange) =>
+        f.store.workOrders.direct({ kind: "advance", issuer, ...key, change }),
+    },
+  };
+}

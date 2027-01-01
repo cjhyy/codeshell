@@ -19,6 +19,9 @@ export const workOrderStatuses = [
 ] as const;
 export type WorkOrderStatus = (typeof workOrderStatuses)[number];
 
+/** Who dispatched. Each one moves only its own orders; only a team's are arbitrated. */
+export type WorkOrderIssuer = "team_lead" | "mimi";
+
 /** Decided before anything is sent. The round goes on. */
 export const dispatchRefusals = [
   "team_unverified",

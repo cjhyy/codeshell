@@ -21,6 +21,7 @@ import {
   type WorkOrderChange,
   type WorkOrderDecision,
   type WorkOrderEvent,
+  type WorkOrderIssuer,
   type WorkOrderReport,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionState } from "@cjhyy/code-shell-core";
@@ -36,7 +37,7 @@ import {
   type TeamRow,
 } from "./team-run-read.js";
 
-const ISSUER = "team_lead";
+const ISSUER: WorkOrderIssuer = "team_lead";
 const OPEN = "status IN ('accepted','queued','started')";
 
 /** Names one worker of this Host process, so that a later Host can tell it is gone. */
@@ -114,7 +115,23 @@ export type WorkOrderAnswer = WorkOrderDecision | TeamWake | "unregistered" | un
 
 export type WorkOrderApplied = { answer: WorkOrderAnswer; changed: DirectoryChanged[] };
 
-/** The Host's record of every team dispatch. The only writer of its three tables. */
+type Direct = { issuer: Exclude<WorkOrderIssuer, "team_lead">; messageId: string };
+/** Orders outside any team: recorded and reserved, never arbitrated. */
+export type DirectOrderCommand =
+  /** Before the delivery. Empty answer: the id belongs to another dispatch, so send nothing. */
+  | ({ kind: "open"; sourceSessionId: string; targetSessionId: string } & Direct)
+  | ({ kind: "advance"; targetSessionId: string; change: WorkOrderChange } & Direct)
+  | ({ kind: "read" } & Direct)
+  | { kind: "target"; issuer: Direct["issuer"]; targetSessionId: string }
+  /** What has no final status yet. */
+  | { kind: "unfinished"; issuer: Direct["issuer"] };
+export type DirectOrder = Pick<
+  OrderRow,
+  | ("messageId" | "sourceSessionId" | "targetSessionId" | "targetRunId" | "status" | "reason")
+  | ("createdAt" | "queuedAt" | "startedAt" | "finishedAt")
+>;
+
+/** The Host's record of every dispatch. The only writer of its three tables. */
 export class SessionWorkOrders {
   constructor(
     private readonly db: StorageDatabase,
@@ -144,6 +161,54 @@ export class SessionWorkOrders {
         return this.wake(command.sessionId, command.received);
       case "workerExited":
         return this.lose((epoch) => epoch === command.epoch);
+    }
+  }
+
+  /** The orders a command names, as they stand after it. */
+  direct(command: DirectOrderCommand): DirectOrder[] {
+    return this.db.transaction(() => this.directRows(command).map(directOrder));
+  }
+
+  private directRows(command: DirectOrderCommand): OrderRow[] {
+    const { issuer } = command;
+    const own = (messageId: string) => {
+      const row = this.order(messageId);
+      return row?.issuer === issuer ? [row] : [];
+    };
+    switch (command.kind) {
+      case "open": {
+        const { messageId, sourceSessionId, targetSessionId } = command;
+        if (!this.order(messageId))
+          this.db.run(
+            `INSERT INTO work_orders
+             (messageId, issuer, sourceSessionId, targetSessionId, status, createdAt)
+             VALUES (?,?,?,?,'accepted',?)`,
+            [messageId, issuer, sourceSessionId, targetSessionId, this.now()],
+          );
+        return own(messageId).filter(
+          (row) =>
+            row.sourceSessionId === sourceSessionId && row.targetSessionId === targetSessionId,
+        );
+      }
+      case "advance": {
+        const { messageId, targetSessionId, change } = command;
+        const [row] = own(messageId);
+        if (row?.targetSessionId !== targetSessionId) return [];
+        this.change(row, change, change.kind === "started" ? change.targetRunId : undefined);
+        return own(messageId);
+      }
+      case "read":
+        return own(command.messageId);
+      case "target":
+        return this.db.all<OrderRow>(
+          "SELECT * FROM work_orders WHERE targetSessionId=? AND issuer=? ORDER BY createdAt, rowid",
+          [command.targetSessionId, issuer],
+        );
+      case "unfinished":
+        return this.db.all<OrderRow>(
+          `SELECT * FROM work_orders WHERE issuer=? AND ${OPEN} ORDER BY createdAt, rowid`,
+          [issuer],
+        );
     }
   }
 
@@ -189,6 +254,7 @@ export class SessionWorkOrders {
       const known = this.order(messageId);
       if (known) {
         const same =
+          known.issuer === ISSUER &&
           known.sourceSessionId === sourceSessionId &&
           known.targetSessionId === targetSessionId &&
           known.sourceRunId === request.sourceRunId &&
@@ -471,6 +537,19 @@ export class SessionWorkOrders {
     return readTeam(this.db, row);
   }
 }
+
+const directOrder = (row: OrderRow): DirectOrder => ({
+  messageId: row.messageId,
+  sourceSessionId: row.sourceSessionId,
+  targetSessionId: row.targetSessionId,
+  targetRunId: row.targetRunId,
+  status: row.status,
+  reason: row.reason,
+  createdAt: row.createdAt,
+  queuedAt: row.queuedAt,
+  startedAt: row.startedAt,
+  finishedAt: row.finishedAt,
+});
 
 const progress = (team: Team) => roundProgress({ ...team, orders: team.orders.map(roundOrder) });
 function originalRuling({ status, reason, step: at }: OrderRow) {
