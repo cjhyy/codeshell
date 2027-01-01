@@ -49,7 +49,10 @@ function RequestCard({
   online = true,
 }: ApprovalCardProps) {
   const { t, language } = usePhoneLanguage();
-  const [answer, setAnswer] = useState("");
+  // The first keystroke can pause a deadline and re-render this request.
+  // Leave the native field in charge of edits while that reply is in flight.
+  const answer = useRef("");
+  const [canAnswer, setCanAnswer] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [scope, setScope] = useState<ApprovalScope>("once");
   const [pathScope, setPathScope] = useState<ApprovalPathScope>("file");
@@ -228,11 +231,11 @@ function RequestCard({
         <View style={[ui.row, { marginTop: 10, gap: 8 }]}>
           <TextInput
             style={[ui.input, { flex: 1 }]}
-            value={answer}
             editable={editable}
             onChangeText={(value) => {
-              setAnswer(value);
-              if (value.trim() && waitState === "idle") hold();
+              answer.current = value.trim();
+              setCanAnswer(!!answer.current);
+              if (answer.current && waitState === "idle") hold();
             }}
             placeholder={t("enterAnswer")}
             placeholderTextColor={colors.muted}
@@ -241,9 +244,12 @@ function RequestCard({
             style={ui.button}
             accessibilityRole="button"
             accessibilityLabel={t("questionAnswer")}
-            accessibilityState={{ disabled: !editable || !answer.trim() }}
-            disabled={!editable || !answer.trim()}
-            onPress={() => respond(approval.requestId, "approve", { answer: answer.trim() })}
+            accessibilityState={{ disabled: !editable || !canAnswer }}
+            disabled={!editable || !canAnswer}
+            onPress={() => {
+              if (editable && answer.current)
+                respond(approval.requestId, "approve", { answer: answer.current });
+            }}
           >
             <Text style={ui.buttonText}>{t("questionAnswer")}</Text>
           </Pressable>

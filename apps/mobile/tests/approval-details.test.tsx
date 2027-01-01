@@ -46,13 +46,15 @@ async function render(approval: PendingApproval) {
   const node = document.createElement("div");
   root = createRoot(node);
   const decisions: string[] = [];
+  const answers: (string | undefined)[] = [];
   await act(async () =>
     root!.render(
       <ApprovalCard
         approval={approval}
         rememberScope
-        respond={(_id, decision) => {
+        respond={(_id, decision, options) => {
           decisions.push(decision);
+          answers.push(options?.answer);
         }}
       />,
     ),
@@ -64,15 +66,20 @@ async function render(approval: PendingApproval) {
       : (n.nodeValue ?? n.textContent ?? "");
   const button = (label: string) =>
     nodes(node).find((n) => n.tagName?.toLowerCase() === "button" && text(n) === label);
+  function props(n: any) {
+    return n[Object.keys(n).find((key) => key.startsWith("__reactProps"))!];
+  }
   return {
     decisions,
+    answers,
+    input: () => props(nodes(node).find((n) => n.tagName === "INPUT")),
     button,
     text: () => text(node),
     press: (label: string) =>
       act(async () => {
         const item = button(label);
         expect(item).toBeDefined();
-        item[Object.keys(item).find((key) => key.startsWith("__reactProps"))!].onClick();
+        props(item).onClick();
       }),
   };
 }
@@ -95,6 +102,34 @@ test.each(["zh", "en"] as const)(
     expect(card.button(t("send"))).toBeUndefined();
   },
 );
+
+test("a relayed question sends the latest native edit even when Answer is tapped in the same batch", async () => {
+  const card = await render({
+    toolName: "__ask_user__",
+    requestId: "ask",
+    sessionId: "peer",
+    summary: "Which revision?",
+    description: "",
+    pathScoped: false,
+    risk: "low",
+    relayedBy: { sessionId: "owner", teamId: "team.a", projectId: "workspace", hostId: "host" },
+  });
+  const edit = (value: string) => card.input().onInput({ target: { value } });
+  await act(async () => edit("6"));
+  expect(card.input().value).toBeUndefined();
+  await act(async () => {
+    edit("   ");
+    await card.press(t("questionAnswer"));
+  });
+  expect(card.decisions).toEqual([]);
+  await act(async () => edit("67"));
+  await act(async () => {
+    edit("6749");
+    edit("674903 ");
+    await card.press(t("questionAnswer"));
+  });
+  expect(card.answers).toEqual(["674903"]);
+});
 
 test("an MCP install names the package, flags and environment without printing their secrets", async () => {
   const card = await render(

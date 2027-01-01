@@ -97,7 +97,7 @@ describe("DigitalHumansView contract", () => {
     // meant SendMessageToSession was unusable and a "team" saved only clicks.
     expect(app).toContain("const startDigitalHuman = useDigitalHumanLaunch(");
     expect(app).toContain("onUse={startDigitalHuman}");
-    expect(launch).toContain("buildTeamBriefings(team, roster, starterPrompt)");
+    expect(launch).toContain("buildTeamBriefings(team, roster, starterPrompt, leadOnly)");
     // The brief goes to the prompt (SessionState.sessionBrief), not the composer:
     // pre-filling the input box read as if the user had typed a spec, and one
     // stray edit or Enter destroyed it.
