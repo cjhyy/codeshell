@@ -35,6 +35,7 @@ import {
 } from "./session-directory-subscriptions.js";
 import * as activity from "./session-directory-activity.js";
 import { applyDirectoryActivity, readDirectoryActivity } from "./session-directory-activity.js";
+import { SessionHistoryIndex } from "./session-history-index.js";
 import { createSessionHistoryWorker } from "./session-history-worker.js";
 
 const cleanups: Array<() => void> = [];
@@ -780,6 +781,57 @@ test("模型配置变更同时重算跟随默认值和显式指定模型的行�
   expect(after.directoryVersion).toBe(before.directoryVersion);
   expect(await f.list()).toEqual(after);
 });
+
+// Replace the name after the reader opened state.json, without changing a byte
+// of the Session or its journal. Arm only inside project, after the worker has
+// captured a stable rejection guard, just as a concurrent state save can do.
+for (const timing of ["initial", "final", "continuous"] as const) {
+  test("原子替换 state.json 时会话仍在订阅目录中 " + timing, async () => {
+    const f = fixture();
+    f.register("s");
+    f.start("s", "hello");
+    expect(f.project("s").status).toBe("ok");
+    const watch = await f.watch("a");
+    const before = await f.list();
+    watch.sub.listed(before);
+    const activity = readDirectoryActivity(f.db, "s");
+    const file = join(f.sessions, "s", "state.json");
+    const project = SessionHistoryIndex.prototype.project;
+    let checks = 0;
+    const hook = spyOn(SessionHistoryIndex.prototype, "project").mockImplementationOnce(function (
+      this: SessionHistoryIndex,
+      ...args
+    ) {
+      const stat = fs.lstatSync;
+      const read = spyOn(fs, "lstatSync").mockImplementation(((...params: [string]) => {
+        if (params[0] === file) {
+          checks++;
+          if (timing === "continuous" || checks === (timing === "initial" ? 1 : 2)) {
+            writeFileSync(file + ".next", readFileSync(file));
+            renameSync(file + ".next", file);
+          }
+        }
+        return stat(...params);
+      }) as typeof fs.lstatSync);
+      try {
+        return project.apply(this, args);
+      } finally {
+        read.mockRestore();
+      }
+    });
+    try {
+      expect(f.project("s").status).toBe(timing === "continuous" ? "busy" : "ok");
+    } finally {
+      hook.mockRestore();
+    }
+    expect(checks).toBeGreaterThan(2);
+    expect(readDirectoryActivity(f.db, "s")).toEqual(activity);
+    await watch.sub.flush(true);
+    expect(watch.notices).toEqual([]);
+    expect(await f.list()).toEqual(before);
+    expect(f.project("s").status).toBe("ok");
+  });
+}
 
 for (const fault of ["missing", "replaced", "truncated"] as const) {
   test("已发布的日志异常只隔离本行，原件恢复后重新核对 " + fault, async () => {

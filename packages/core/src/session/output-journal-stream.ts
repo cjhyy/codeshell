@@ -23,7 +23,7 @@ import {
   openRegular,
   readHeader,
   sessionLocation,
-  SessionStateReplaced,
+  SessionMetadataReplaced,
 } from "./output-journal-location.js";
 import {
   JournalError,
@@ -114,8 +114,8 @@ const broken = (message: string) => new JournalError("incomplete", message);
  * `consume` receives every whole event after `after`, in order. An error it
  * throws is rethrown as it is. Unless the status is `ok`, the events of this
  * call prove nothing beyond their own chain: `damaged` must never be answered
- * with what an index already holds, and `changed` (a writer reshaped storage
- * or replaced state during the read) is simply retried.
+ * with what an index already holds, and `changed` (a writer replaced state
+ * or reshaped storage during the read) is simply retried.
  */
 export function readPublishedOutputStream(
   root: string,
@@ -328,7 +328,7 @@ export function readPublishedOutputStream(
   } catch (error) {
     if (consumer) throw consumer.error;
     const reason = error instanceof Error ? error.message : String(error);
-    if (error instanceof SessionStateReplaced) return { status: "changed", reason };
+    if (error instanceof SessionMetadataReplaced) return { status: "changed", reason };
     const code = (error as NodeJS.ErrnoException).code;
     if (
       (error instanceof JournalError && error.status === "unavailable") ||
