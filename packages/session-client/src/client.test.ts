@@ -2706,7 +2706,7 @@ test("a cached excerpt is read-only and disappears on revocation or project chan
         ...turn,
         status: "completed",
         finalAgentItemId: item.itemId,
-        items: [{ ...item, status: "completed", text: { text: "Done.\n\nReviewed." } }],
+        items: [{ ...item, status: "completed", text: { text: "### **Done.**\n\nReviewed." } }],
       },
     ],
   });

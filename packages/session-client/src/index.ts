@@ -16,6 +16,8 @@ import {
   type Receiver,
   type Hello,
 } from "./protocol.js";
+import { chatReplyExcerpt } from "./chat-preview.js";
+export { teamMessagePreview } from "./chat-preview.js";
 import { Directory, type DirectoryOptions, type DirectoryView } from "./directory.js";
 import { Session, readSessionRow, type SessionView } from "./session.js";
 import { Inputs } from "./inputs.js";
@@ -653,7 +655,7 @@ export class SessionClient {
     if (!last?.finalAgentItemId || last.status !== "completed") return;
     const item = history.items.get(address({ turnId: last.turnId, itemId: last.finalAgentItemId }));
     if (item?.type !== "agentMessage" || item.parentItemId || item.status !== "completed") return;
-    return item.text.text.slice(0, 160).replace(/\s+/g, " ").trim() || undefined;
+    return chatReplyExcerpt(item.text.text);
   }
 
   /** Whether this Session was revoked on the current binding. */

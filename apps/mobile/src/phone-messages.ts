@@ -722,6 +722,7 @@ const messages = {
   messageCodex: ["给 Codex 发消息", "Message Codex"],
   messageClaude: ["给 Claude Code 发消息", "Message Claude Code"],
   botMessage: ["输入消息", "Message"],
+  botLeadMessage: ["发消息给团长", "Message the lead"],
   botAmbiguous: [
     "有成员重名，请点 @ 选择具体成员。",
     "This name matches multiple members. Choose a person with @.",

@@ -54,6 +54,7 @@ export async function checkPairedBots({
   privateAnswer,
   leadOnly,
   approvedCommand,
+  rejectApproval,
   memberQuestion,
   goal,
   scopedReply,
@@ -140,6 +141,7 @@ export async function checkPairedBots({
       await shot("lead-create");
       await button("与团长开始对话").click();
       await button("协作记录").waitFor();
+      assert.equal(await box.getAttribute("placeholder"), "发消息给团长");
       assert.equal(await button("选择回复成员").count(), 0);
       await box.fill(goal);
       await button("发送").click();
@@ -172,12 +174,27 @@ export async function checkPairedBots({
           memberQuestion,
         });
       } else if (memberQuestion) {
-        await card.locator(".approval-answer").fill(memberQuestion.answer);
+        const reply = card.locator(".approval-answer");
+        await reply.fill(memberQuestion.answer);
         await card.getByRole("button", { name: "一直等" }).waitFor({ state: "hidden" });
         assert.equal(await card.locator('[role="alert"]').count(), 0);
-        await card.getByRole("button", { name: "回答", exact: true }).click();
+        const viewport = page.viewportSize();
+        await page.setViewportSize({ width: 360, height: 740 });
+        await reply.press("End");
+        await reply.press("Enter");
+        assert.equal(await reply.inputValue(), memberQuestion.answer + "\n");
+        await shot("web-relay-phone");
+        await page.setViewportSize(viewport);
+        await reply.fill(memberQuestion.answer);
+        await reply.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+        await reply.press("Shift+Enter");
+        assert.equal(await reply.inputValue(), memberQuestion.answer + "\n");
+        await reply.press("Enter");
       } else {
-        await card.getByRole("button", { name: "仅本次允许", exact: true }).click();
+        assert.equal(await card.locator("select, .desktop-approval-scope").count(), 0);
+        await card
+          .getByRole("button", { name: rejectApproval ? "拒绝" : "仅本次允许", exact: true })
+          .click();
       }
       await card.waitFor({ state: "hidden" });
       await page
@@ -188,6 +205,7 @@ export async function checkPairedBots({
       assert.equal(await box.inputValue(), "等团长汇总");
       assert.equal(await page.locator(".bc-exchange").count(), 0);
       await shot("web-leader");
+      assert.equal(await page.locator(".subagent-entry:visible").count(), 0);
       await page.locator("button.bc-title").click();
       const details = page.getByRole("dialog", { name: "团队信息" });
       await details.getByText("由团长转达提问与审批").waitFor();
@@ -196,6 +214,7 @@ export async function checkPairedBots({
       await page.keyboard.press("Escape");
       await details.waitFor({ state: "hidden" });
       await button("协作记录").click();
+      await button("收起记录").waitFor();
       await page.locator(".bc-handoff summary").click();
       await shot("web-handoff");
       const group = await openRegisteredGroup(win);

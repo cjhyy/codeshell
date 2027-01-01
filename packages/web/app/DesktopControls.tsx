@@ -1,4 +1,5 @@
 import { useWorkbenchLanguage } from "./workbench-i18n.js";
+import { submitsOnEnter } from "./composer-input.js";
 import { remoteSessionFeed, remoteSessionRunning } from "./remote-session-feed.js";
 import React from "react";
 import type {
@@ -692,6 +693,7 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
     approval.toolName === "AskUserQuestion");
   // A Host card for one CLI room mode change: no scope, no reuse.
   const hostModeCard = approval.purpose === "room-permission-mode";
+  const relayedQuestion = !!approval.relayedBy && isAsk && !approval.optionsOnly;
   const keptWaiting = React.useRef(false);
   const [keepWaitingFailed, setKeepWaitingFailed] = React.useState(false);
   const keepWaiting = () => {
@@ -727,6 +729,15 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
           : approval.relayedBy ? { scope: "once" } : { scope, pathScope: approval.pathScoped ? pathScope : undefined },
       );
   };
+  const answerButton = isAsk && !approval.optionsOnly && (
+    <button
+      className="send"
+      disabled={!answer.trim() || app.status !== "online"}
+      onClick={() => respond(true, answer.trim())}
+    >
+      回答
+    </button>
+  );
   return (
     <div className="approval">
       <div className="approval-title">
@@ -772,19 +783,20 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
                 aria-label="自定义回答"
                 placeholder="输入回答…"
                 value={answer}
+                onKeyDown={(event) => {
+                  if (!relayedQuestion) return;
+                  const narrow = window.matchMedia("(max-width: 760px)").matches;
+                  if (!submitsOnEnter(event, narrow)) return;
+                  event.preventDefault();
+                  if (answer.trim()) respond(true, answer.trim());
+                }}
                 onChange={(event) => {
                   // Codex-style: typing keeps the question open.
                   keepWaiting();
                   setAnswer(event.target.value);
                 }}
               />
-              <button
-                className="send"
-                disabled={!answer.trim() || app.status !== "online"}
-                onClick={() => respond(true, answer.trim())}
-              >
-                回答
-              </button>
+              {!relayedQuestion && answerButton}
             </>
           ) : null}
         </>
@@ -821,6 +833,7 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
         </div>
       )}
       <div className="approval-actions">
+        {relayedQuestion && answerButton}
         {!isAsk ? (
           <button className="send" disabled={app.status !== "online" || approval.tooLong} onClick={() => respond(true)}>
             {hostModeCard ? "批准全放行" : approval.relayedBy ? "仅本次允许" : "允许"}

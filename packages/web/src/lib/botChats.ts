@@ -153,6 +153,14 @@ export function botListInfo(chat: BotChat, t: (zh: string, en: string) => string
   );
 }
 
+/** The lead's own turn can already be parked. Count requests, not people. */
+export function botTeamStatus(chat: BotChat, t: (zh: string, en: string) => string) {
+  if (!chat.leadOnly) return;
+  const { pending, running } = botListInfo(chat, t);
+  if (pending) return { pending, text: pending + t(" 项待处理", " pending") };
+  if (running) return { pending, text: t("协作中", "Working") };
+}
+
 export function botMemberChat(chats: readonly BotChat[], activeId?: string): BotChat | undefined {
   if (!activeId) return;
   for (const group of chats) {

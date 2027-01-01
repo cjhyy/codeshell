@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { BotCatalog, SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
 import {
   botListInfo,
+  botTeamStatus,
   botDraftPreview,
   canStartBot,
   templateChoice,
@@ -254,6 +255,11 @@ test("a group's caption includes its live member work without losing the draft m
     hasDraft: true,
     preview: "Replying…",
   });
+  expect(botTeamStatus(chat!, t)).toBeUndefined();
+  expect(botTeamStatus({ ...chat!, leadOnly: true }, t)).toEqual({
+    pending: 0,
+    text: "Working",
+  });
   const [waiting] = projectChats({
     ...source,
     rows: [
@@ -265,6 +271,10 @@ test("a group's caption includes its live member work without losing the draft m
     pending: 3,
     running: false,
     preview: "Needs your attention",
+  });
+  expect(botTeamStatus({ ...waiting!, leadOnly: true }, t)).toEqual({
+    pending: 3,
+    text: "3 pending",
   });
 });
 

@@ -998,9 +998,11 @@ export function ChatView({
     : undefined);
   const botPlaceholder = bot && t(
     teamChat?.active.lead
-      ? teamChat.canMention && teamChat.recipients.length
-        ? "digitalHumans.bot.mentionHint"
-        : "digitalHumans.bot.groupHint"
+      ? teamChat.team.leadOnly
+        ? "digitalHumans.bot.leadHint"
+        : teamChat.canMention && teamChat.recipients.length
+          ? "digitalHumans.bot.mentionHint"
+          : "digitalHumans.bot.groupHint"
       : "digitalHumans.bot.messageHint",
   );
   const teamPlaceholder = teamChat && t(

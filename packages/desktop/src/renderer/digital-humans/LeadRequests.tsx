@@ -93,6 +93,7 @@ export function LeadRequests({ questions, holders, approvalForBucket, onDecide, 
           {header}
           <AskUserMessageView
             message={message}
+            submitLabel={t("msg.ask.answer")}
             onAnswer={(requestId, answer, skip) =>
               onAnswer(requestId, answer, skip, { bucket, engineSessionId: id })
             }

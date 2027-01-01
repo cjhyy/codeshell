@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|namesakes|question|approval|cancel|queued] [repeat|restart|bot|lead|paired|paired-question|paired-lead|paired-approval]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|namesakes|question|approval|cancel|queued] [repeat|restart|bot|lead|paired|paired-question|paired-lead|paired-approval|paired-reject]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -31,10 +31,11 @@ if (process.argv[4] === "restart") assert(["parallel", "quick"].includes(scenari
 const parallel = scenario === "parallel";
 const revision = scenario === "revision";
 const early = scenario === "early";
-const pairedLead = ["paired-lead", "paired-approval"].includes(process.argv[4]);
+const rejectApproval = process.argv[4] === "paired-reject";
+const pairedLead = rejectApproval || ["paired-lead", "paired-approval"].includes(process.argv[4]);
 const pairedQuestion = ["paired-question", "paired-lead"].includes(process.argv[4]);
 const question = scenario === "question" || pairedQuestion;
-const approval = scenario === "approval" || process.argv[4] === "paired-approval";
+const approval = rejectApproval || scenario === "approval" || process.argv[4] === "paired-approval";
 const cancel = scenario === "cancel";
 const queued = scenario === "queued";
 const paired = process.argv[4] === "paired" || pairedQuestion || pairedLead;
@@ -73,7 +74,8 @@ const team = {
 if (revision) team.workflow.push({ members: ["web"], task: "根据测试回报调整修复方案。" });
 const goal = "请检查手机注册流程，今天能上线吗？";
 const webTask = "检查注册表单的验证码重试，指出会阻断注册的问题。";
-const webReport = "验证码输错后，提交按钮没有重新启用。";
+const webReport =
+  (rejectApproval ? "用户已拒绝写入验收记录。" : "") + "验证码输错后，提交按钮没有重新启用。";
 const qaTask = parallel
   ? "独立测试验证码输入和重试，记录阻断注册的问题。"
   : "前端发现验证码错误后无法重新提交。请独立复测，记录复现步骤。";
@@ -84,9 +86,11 @@ const reviewTask = "前端和测试都发现验证码重试时无法提交。请
 const reviewReport = "注册主流程被阻断，修复并验证后再发布。";
 const waitingForWeb = "已收到测试回报，还在等前端分析。";
 const stopped = "前端检查已取消，暂不安排测试复核。";
-const decision = revision
-  ? "建议暂缓上线。按前端方案恢复提交按钮并保留手机号，修复后由测试复测。"
-  : "建议暂缓上线。先修复验证码重试时的按钮状态，再由测试工程师复测。";
+const decision = rejectApproval
+  ? "已按要求跳过写入。验证码重试仍有问题，建议暂缓上线。"
+  : revision
+    ? "建议暂缓上线。按前端方案恢复提交按钮并保留手机号，修复后由测试复测。"
+    : "建议暂缓上线。先修复验证码重试时的按钮状态，再由测试工程师复测。";
 const gate = Promise.withResolvers();
 const directGate = Promise.withResolvers();
 const directRequest = "请先单独总结上一个版本的改动。";
@@ -168,6 +172,16 @@ function scriptResponse(body) {
     qa: messages.includes(qaReport),
   };
   timeline.push(event);
+  if (pairedLead && pairedQuestion && role === "lead" && event.web) {
+    event.questionReceipt = messages.includes("User questions answered: 1, unanswered: 0");
+    event.rawAnswer = messages.includes(scopeAnswer);
+  }
+  if (pairedLead && approval && role === "lead" && event.web) {
+    event.permissionReceipt = messages.includes(
+      rejectApproval ? "User tool approvals: 0, denials: 1" : "User tool approvals: 1, denials: 0",
+    );
+    event.rawCommand = messages.includes(approvedCommand);
+  }
   if (botMode && role === "web" && messages.includes(privatePrompt)) {
     event.direct = true;
     return { text: messages.includes(followupPrompt) ? followupAnswer : privateAnswer };
@@ -287,6 +301,14 @@ function scriptResponse(body) {
     return { text: event.qa ? decision : "等待独立复测。" };
   }
   if (turn === 1) return send("web", webTask);
+  if (leadOnly) {
+    // A complete fixed step waits for its own reports. There must not be
+    // extra model requests between dispatch and the first returned result.
+    if (!event.web) return { text: "Missing first report" };
+    if (turn === 2) return search();
+    if (turn === 3) return send("qa", qaTask);
+    return { text: event.qa ? decision : "Missing second report" };
+  }
   if (early && attempt === 2) {
     event.early = true;
     return send("qa", "请提前安排复测。");
@@ -601,6 +623,7 @@ async function checkLeadRequest(group, composer) {
     await card.getByRole("button", { name: /^仅本次批准$|^Approve once$/ }).click();
   } else {
     assert((await card.innerText()).includes(scopeQuestion));
+    assert.match(await card.innerText(), /回答|Answer/i);
     await card.locator("input").fill(scopeAnswer);
     await card.locator("input").press("Enter");
   }
@@ -609,6 +632,7 @@ async function checkLeadRequest(group, composer) {
   assert.equal(await card.count(), 0);
   assert.equal(await group.locator("[data-team-exchange]").count(), 0);
   assert.equal(await composer.inputValue(), "团长汇总后再发的追问");
+  assert.equal(timeline.filter((e) => e.role === "lead").length, 5);
   assert.equal(timeline.filter((e) => e.role === "qa" && e.handoff && e.assigned).length, 1);
   assert(timeline.some((e) => e.role === "web" && e.answered));
   await shot("leader");
@@ -633,6 +657,7 @@ async function checkLeadRequest(group, composer) {
 
 async function checkWorkflow({ group, composer, fixture, showProject }) {
   if (queued) await busyMember({ group, fixture });
+  if (leadOnly) assert.match(await composer.getAttribute("placeholder"), /团长|lead/i);
   await composer.fill(goal);
   await composer.press("Enter");
   if (!queued) await fixture.assertWorker(app);
@@ -1163,6 +1188,7 @@ try {
       privateAnswer,
       leadOnly: pairedLead,
       approvedCommand: approval ? approvedCommand : undefined,
+      rejectApproval,
       memberQuestion: pairedQuestion ? { prompt: scopeQuestion, answer: scopeAnswer } : undefined,
       goal,
       scopedReply,
@@ -1174,8 +1200,22 @@ try {
     });
     if (pairedLead) {
       assert.equal(timeline.filter((e) => e.role === "web" && e.answered).length, 1);
+      if (pairedQuestion) {
+        assert(
+          timeline.some((e) => e.questionReceipt),
+          "missing member question receipt",
+        );
+        assert(!timeline.some((e) => e.rawAnswer), "raw answer copied into coordinator history");
+      }
       assert.equal(timeline.filter((e) => e.role === "qa" && e.handoff && e.assigned).length, 1);
-      if (approval) assert((await readdir(project)).includes(marker));
+      if (approval) {
+        assert.equal((await readdir(project)).includes(marker), !rejectApproval);
+        assert(
+          timeline.some((e) => e.permissionReceipt),
+          "missing tool approval outcome",
+        );
+        assert(!timeline.some((e) => e.rawCommand), "raw command copied into coordinator history");
+      }
     } else assert(timeline.some((event) => event.rejected));
     if (pairedQuestion) assert(timeline.some((event) => event.role === "web" && event.answered));
     if (!pairedLead)

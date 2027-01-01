@@ -19,6 +19,7 @@ import { Markdown } from "../../Markdown";
 import { TeamAvatar } from "../../digital-humans/TeamAvatar";
 import { useTeamChat } from "../../digital-humans/teamChat";
 import { Field } from "./Fields";
+import { teamMessagePreview } from "@cjhyy/code-shell-session-client";
 import type { Exchange } from "./teamReceipts";
 
 type Actor = Exchange["sender"];
@@ -81,14 +82,8 @@ function MessageText({ text, report = false }: { text: string; report?: boolean 
   const { t } = useT();
   const anchor = useAnchoredLayoutChange();
   const [full, setFull] = useState(false);
-  const limit = report ? 420 : 200;
-  const head = text
-    .slice(0, limit + 1)
-    .split("\n")
-    .slice(0, report ? 6 : 3)
-    .join("\n");
-  const long = text.length > limit || head.length < text.length;
-  const preview = long && !full;
+  const head = teamMessagePreview(text, report);
+  const preview = !full && head;
   return (
     <>
       {report && !preview ? (
@@ -96,11 +91,9 @@ function MessageText({ text, report = false }: { text: string; report?: boolean 
           <Markdown text={text} />
         </div>
       ) : (
-        <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-          {preview ? head.slice(0, limit).trimEnd() + "…" : text}
-        </div>
+        <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{preview || text}</div>
       )}
-      {long && (
+      {head && (
         <button
           type="button"
           data-team-expand=""
