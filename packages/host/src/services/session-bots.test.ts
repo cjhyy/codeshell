@@ -122,6 +122,29 @@ test("a direct chat binds only a new authorized profile and refuses injection an
     expect(() => prepareBotTurn({ ...request, choice: bad })).toThrow();
 });
 
+test("a stale name never turns the first explicit mention into an unrestricted launch", () => {
+  const team = { ...group, id: "review", mode: "auto" as const };
+  saveDigitalHumanTeam(team);
+  const revision = botCatalogPage(catalog)!.teams[0]!.revision;
+  const expectedLabels = ["工程师", "负责人", "工程师"];
+  const request = { ...draft, text: "请 @工程师·web 核对" };
+  const choices = [
+    { ...group, expectedLabels },
+    { kind: "team", id: "review", revision, expectedLabels },
+  ];
+  for (const choice of choices)
+    expect(prepareBotTurn({ ...request, choice }).sessionMessageTargets).toHaveLength(1);
+  saveWorkspaceProfile({ name: "web", label: "前端", basePreset: "general" });
+  for (const choice of choices)
+    expect(() => prepareBotTurn({ ...request, choice })).toThrow("重新选择");
+  expect(() =>
+    prepareBotTurn({
+      ...request,
+      choice: { ...group, expectedLabels: expectedLabels.slice(1) },
+    }),
+  ).toThrow();
+});
+
 test("a local group must prove even the peers excluded by the first mention", () => {
   const ids = group.members.map(() => "s-local-" + crypto.randomUUID());
   const team = { ...group, mode: "auto", id: "design" };
@@ -135,6 +158,15 @@ test("a local group must prove even the peers excluded by the first mention", ()
   expect(
     prepareWorkbenchGroup(turn, candidates).sessionMessageTargets?.map((t) => t.sessionId),
   ).toEqual([ids[0]!]);
+  expect(() =>
+    prepareWorkbenchGroup(
+      {
+        ...turn,
+        choice: { ...turn.choice, expectedLabels: ["前端", "负责人", "工程师"] },
+      },
+      candidates,
+    ),
+  ).toThrow("重新选择");
   expect(() => prepareWorkbenchGroup(turn, candidates.slice(0, 2))).toThrow();
   candidates[2]!.workspaceProfile = "owner";
   expect(() => prepareWorkbenchGroup(turn, candidates)).toThrow();

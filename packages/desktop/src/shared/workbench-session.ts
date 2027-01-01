@@ -54,6 +54,7 @@ export interface SessionSummary {
     team: import("./digital-human-team").DigitalHumanTeam;
     teamId: string;
     ids: string[];
+    expectedLabels?: string[];
     goal?: string;
   };
   /** Participants and optional steps for the unsent coordinator draft. */

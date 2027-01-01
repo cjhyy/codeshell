@@ -30,13 +30,18 @@ const calls = [];
 let workflowTurn = 0;
 const textModels = { lead: "gpt-4o", web: "gpt-4.1-mini", qa: "gpt-4o-mini" };
 const models = [];
-let teamFile, duplicateContact;
+let teamFile, duplicateContact, renameContact;
 const scripted = {
   textModels,
   async seed(home) {
     const team = join(home, "digital-human-teams", "review");
     await mkdir(team, { recursive: true });
     teamFile = join(team, "team.json");
+    renameContact = async (name, label) => {
+      const path = join(home, "profiles", name, "profile.json");
+      const current = JSON.parse(await readFile(path, "utf8"));
+      await writeFile(path, JSON.stringify({ ...current, label }));
+    };
     duplicateContact = async () => {
       const path = join(home, "profiles", "retest");
       await mkdir(path, { recursive: true });
@@ -371,6 +376,18 @@ try {
   assert.equal(await box.inputValue(), "请 @测试工程师·qa，验证表单。");
   assert(await button("发送").isEnabled());
   await shot("disambiguated");
+  await renameContact("qa", "测试主管");
+  await button("刷新联系人").click();
+  await warning.waitFor();
+  assert(await button("发送").isDisabled());
+  assert.equal(await box.inputValue(), "请 @测试工程师·qa，验证表单。");
+  await renameContact("qa", "测试工程师");
+  await warning.click();
+  await warning.waitFor({ state: "hidden" });
+  // The warning clears while reloading. Keep input blocked until the new
+  // catalog is verified, then check actionability without posting a turn.
+  await button("发送").click({ trial: true });
+  assert(await button("发送").isEnabled());
   assert.deepEqual(
     calls.filter((role) => role !== "lead"),
     ["web", "web", "web", "qa"],

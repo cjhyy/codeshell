@@ -61,10 +61,14 @@ export type BotDraft = {
 };
 export const botNameLimit = DIGITAL_HUMAN_TEAM_NAME_LIMIT;
 export const botSize = DIGITAL_HUMAN_TEAM_MEMBER_MAX;
-export const templateChoice = ({ id, revision }: BotTemplate): BotStart => ({
+export const templateChoice = (
+  { id, revision, members }: BotTemplate,
+  contacts: readonly BotContact[],
+): BotStart => ({
   kind: "team",
   id,
   revision,
+  expectedLabels: members.map((id) => contacts.find((p) => p.name === id)?.label ?? id),
 });
 
 /** Only navigate to already listed Session rows. A request belongs to
@@ -177,11 +181,20 @@ export function groupInfo(
 /** A template is usable only while the exact reviewed version exists. */
 export function canStartBot(start: BotStart, catalog: BotCatalog) {
   const available = (name: string) =>
-    catalog.contacts.some((c) => c.name === name && !c.startOnDesktop);
-  if (start.kind === "direct") return available(start.profile);
-  if (start.kind === "group") return start.members.every(available);
-  return catalog.teams.some(
-    (t) => t.id === start.id && t.revision === start.revision && t.members.every(available),
+    catalog.contacts.find((c) => c.name === name && !c.startOnDesktop);
+  if (start.kind === "direct") return !!available(start.profile);
+  const members =
+    start.kind === "group"
+      ? start.members
+      : catalog.teams.find((t) => t.id === start.id && t.revision === start.revision)?.members;
+  const labels = start.expectedLabels;
+  return (
+    !!members &&
+    (!labels || labels.length === members.length) &&
+    members.every((name, i) => {
+      const person = available(name);
+      return !!person && (!labels || person.label === labels[i]);
+    })
   );
 }
 
@@ -201,7 +214,14 @@ export function groupChoice(
       .map((name) => labels.get(name))
       .join("、")
       .slice(0, botNameLimit);
-  if (name && name.length <= botNameLimit) return { kind: "group", members, lead, name };
+  if (name && name.length <= botNameLimit)
+    return {
+      kind: "group",
+      members,
+      lead,
+      name,
+      expectedLabels: members.map((id) => labels.get(id)!),
+    };
 }
 
 export function contactLabels(contacts: BotContact[]) {

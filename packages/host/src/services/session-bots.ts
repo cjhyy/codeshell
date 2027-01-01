@@ -199,6 +199,7 @@ function bindLaunch(
   team: DigitalHumanTeam,
   teamId: string,
   ids: string[],
+  expectedLabels?: unknown,
   goal?: string,
 ): BotRunFields {
   const roster: TeamMemberSlot[] = team.members.map((profileName, index) => {
@@ -209,6 +210,15 @@ function bindLaunch(
       throw new BotSelectionError("群聊暂不支持使用外部运行时的数字人，请在桌面端发起单聊。");
     return { profileName, label: profile.label.trim(), sessionId: ids[index]! };
   });
+  // A renamed or swapped contact can make an old @ token unrecognizable.
+  // Never silently turn that into an unaddressed request to the whole team.
+  if (
+    expectedLabels !== undefined &&
+    (!Array.isArray(expectedLabels) ||
+      expectedLabels.length !== roster.length ||
+      roster.some(({ label }, i) => label !== expectedLabels[i]))
+  )
+    noLongerAvailable();
   const lead = buildTeamBriefings(team, roster, goal).find((slot) => slot.sessionId === sessionId);
   if (!team.lead || !lead?.sessionMessagePlan) noLongerAvailable();
   const group = describeBotGroup(team, roster);
@@ -235,7 +245,7 @@ export function prepareWorkbenchGroup(turn: BotTurn, candidates: unknown) {
     !Array.isArray(candidates)
   )
     noLongerAvailable();
-  const { team, teamId, ids, goal } = turn.choice as Record<string, unknown>;
+  const { team, teamId, ids, goal, expectedLabels } = turn.choice as Record<string, unknown>;
   const definition = parseDigitalHumanTeam(team);
   if (
     !definition.lead ||
@@ -261,7 +271,7 @@ export function prepareWorkbenchGroup(turn: BotTurn, candidates: unknown) {
     )
   )
     noLongerAvailable();
-  return bindLaunch(turn, definition, teamId, ids, goal);
+  return bindLaunch(turn, definition, teamId, ids, expectedLabels, goal);
 }
 
 /** Called after reservation, never on an idempotent replay. Only the Host
@@ -309,6 +319,7 @@ export function prepareBotTurn(turn: BotTurn, conversation?: BotParticipants): B
       team,
       "team." + randomUUID(),
       team.members.map((name) => (name === team.lead ? sessionId : "s-bot-" + randomUUID())),
+      start.expectedLabels,
     );
     return { ...launch, ...modelFor(launch.workspaceProfile!) };
   } catch (error) {

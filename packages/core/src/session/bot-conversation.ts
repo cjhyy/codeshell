@@ -54,11 +54,19 @@ const template = z.strictObject({
 export type BotTemplate = z.infer<typeof template>;
 export type BotCatalog = { contacts: BotContact[]; teams: BotTemplate[] };
 
+// Display names make up the @ grammar. A client may pin the names it
+// displayed, in membership order. The Host only uses them for comparison.
+const expectedLabels = z
+  .array(label)
+  .min(DIGITAL_HUMAN_TEAM_MEMBER_MIN)
+  .max(DIGITAL_HUMAN_TEAM_MEMBER_MAX)
+  .optional();
+
 /** A choice on an ordinary first input. The Host binds the actual Sessions. */
 export const botStart = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("direct"), profile }),
-  z.strictObject({ kind: z.literal("group"), name, members, lead: profile }),
-  z.strictObject({ kind: z.literal("team"), id: profile, revision }),
+  z.strictObject({ kind: z.literal("group"), name, members, lead: profile, expectedLabels }),
+  z.strictObject({ kind: z.literal("team"), id: profile, revision, expectedLabels }),
 ]);
 export type BotStart = z.infer<typeof botStart>;
 export const botInput = z.union([

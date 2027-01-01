@@ -150,7 +150,7 @@ function NewGroup({
               className="bc-row"
               key={team.id}
               onClick={() => {
-                start(bots.projectId!, templateChoice(team), team.name);
+                start(bots.projectId!, templateChoice(team, contacts), team.name);
                 close();
               }}
             >

@@ -244,7 +244,7 @@ function GroupSheet({
                   .join(" · ")}
                 onPress={() => {
                   close();
-                  start(bots.projectId!, templateChoice(item), item.name);
+                  start(bots.projectId!, templateChoice(item, contacts), item.name);
                 }}
               />
             )}

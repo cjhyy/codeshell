@@ -2656,7 +2656,13 @@ function App() {
             sessionBrief: brief,
             ...(teamView && { teamView }),
             ...(sessionMessagePlan && {
-              botDraft: { team, teamId: launchId!, ids: roster.map((slot) => slot.sessionId), goal: starterPrompt },
+              botDraft: {
+                team,
+                teamId: launchId!,
+                ids: roster.map((slot) => slot.sessionId),
+                expectedLabels: roster.map((slot) => slot.label.trim()),
+                goal: starterPrompt,
+              },
             }),
           }));
         }

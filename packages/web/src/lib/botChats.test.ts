@@ -3,6 +3,8 @@ import type { BotCatalog, SessionDirectoryEntry } from "@cjhyy/code-shell-core/s
 import {
   botListInfo,
   botDraftPreview,
+  canStartBot,
+  templateChoice,
   botSpeaker,
   botTone,
   withBotTones,
@@ -121,6 +123,22 @@ test("a draft has no authority outside its own conversation and project", () => 
   expect(
     projectChats({ ...options, projectId: "two", activeId: "draft" }).some((c) => c.active),
   ).toBe(false);
+});
+
+test("a draft retains the exact member labels used to compose its first message", () => {
+  const manual = groupChoice("交叉测试", ["qa", "lead", "web"], "lead", catalog.contacts)!;
+  const template = templateChoice(catalog.teams[0]!, catalog.contacts);
+  const changed = {
+    ...catalog,
+    contacts: catalog.contacts.map((c) => (c.name === "web" ? { ...c, label: "前端" } : c)),
+  };
+  for (const start of [manual, template]) {
+    expect(canStartBot(start, catalog)).toBe(true);
+    expect(canStartBot(start, { ...catalog, contacts: [...catalog.contacts].reverse() })).toBe(
+      true,
+    );
+    expect(canStartBot(start, changed)).toBe(false);
+  }
 });
 
 test("the preview uses the Host mention grammar, supports multiple people and preserves unavailable mentions", () => {
