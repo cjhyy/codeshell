@@ -36,7 +36,6 @@ function summaryItem(i: SessionItem) {
     case "notice":
       return !i.parentItemId && i.level === "error";
     case "userMessage":
-      return !i.parentItemId && !i.steer && !i.withinRun;
     case "agentMessage":
       return !i.parentItemId;
     default:
@@ -50,6 +49,7 @@ export function visibleItems(
   { items, turns }: ChangeSet,
   full: (id: string) => boolean,
 ): SessionItem[] {
+  const continued = new Set<string>();
   const replies = new Map<string, string>();
   const first = new Map<string, string>();
   for (const t of turns) {
@@ -59,12 +59,21 @@ export function visibleItems(
   }
   for (let index = items.length - 1; index >= 0; index--) {
     const i = items[index]!;
+    // Live items may arrive before the updated turn counts. Keep both sides
+    // once the conversation includes a top-level follow-up.
+    if (
+      i.type === "userMessage" &&
+      !i.parentItemId &&
+      (i.steer || i.withinRun || (first.has(i.turnId) && first.get(i.turnId) !== i.itemId))
+    )
+      continued.add(i.turnId);
     if (!i.parentItemId && i.type === "agentMessage" && !replies.has(i.turnId))
       replies.set(i.turnId, i.itemId);
   }
   return items.filter((i) => {
     if (full(i.turnId)) return true;
     if (!summaryItem(i)) return false;
+    if (continued.has(i.turnId)) return true;
     if (i.type === "agentMessage") return i.itemId === replies.get(i.turnId);
     if (i.type === "userMessage") return !first.has(i.turnId) || i.itemId === first.get(i.turnId);
     return true;

@@ -79,3 +79,60 @@ describe("Mimi world ledger providers", () => {
     expect(source({ kind: "invented", channel: "mobile" })?.text).toContain('"kind":"unspecified"');
   });
 });
+
+test("a scan advances one clock without losing per-session timestamps or changing the host rows", async () => {
+  const sessions = Array.from({ length: 25 }, (_, i) => ({
+    agentSessionId: "agent-" + i,
+    title: "result " + i,
+    observedAt: i === 3 ? 10 : 20,
+    runState: "idle",
+  }));
+  const get = async (rows: typeof sessions) => {
+    const sections = await run({ sessions: rows });
+    return (
+      sections.find((s) => s && typeof s !== "string" && s.key === "mimi-sessions") as {
+        items: { id: string; text: string }[];
+      }
+    ).items;
+  };
+  const first = await get(sessions);
+  const second = await get(
+    sessions.map((s) => ({ ...s, observedAt: s.observedAt === 10 ? 10 : 30 })),
+  );
+  expect(first).toHaveLength(26);
+  expect(first[0]?.text).toBe('{"defaultObservedAt":20}');
+  expect(second[0]?.text).toBe('{"defaultObservedAt":30}');
+  expect(second.slice(1)).toEqual(first.slice(1));
+  expect(JSON.parse(second[4]!.text).observedAt).toBe(10);
+  expect(second[1]?.id).toBe("agent-0");
+  expect(sessions[0]?.observedAt).toBe(20);
+});
+
+test("task inbox membership is keyed by taskKey, and preserves incomplete sources and unknown fields", async () => {
+  const tasks = [
+    { taskKey: "A", status: "blocked", title: "</context-section>" },
+    { taskKey: "B", status: "done" },
+  ];
+  const metadata = {
+    version: 1,
+    total: 5,
+    truncated: true,
+    staleSources: ["work"],
+    futureFlag: true,
+  };
+  const first = (await run({ taskInbox: { ...metadata, tasks } })).filter(Boolean)[0];
+  expect(first).toMatchObject({
+    key: "mimi-task-inbox",
+    items: [
+      { id: "inbox", text: JSON.stringify({ inbox: metadata }) },
+      { id: "A" },
+      { id: "B", text: JSON.stringify(tasks[1]) },
+    ],
+  });
+  expect(JSON.stringify(first)).not.toContain("</context-section>");
+  const duplicate = (await run({ taskInbox: { ...metadata, tasks: [tasks[1], tasks[1]] } })).filter(
+    Boolean,
+  )[0];
+  expect(duplicate).toMatchObject({ text: expect.stringContaining('"tasks":[') });
+  expect(duplicate).not.toHaveProperty("items");
+});

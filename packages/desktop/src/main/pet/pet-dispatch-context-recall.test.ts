@@ -109,6 +109,21 @@ describe("Mimi host-grounded recall input", () => {
       clientMessageId: "desktop-input",
     });
     expect(inputs[1]).toMatchObject({ originRef: { kind: "desktop" }, groundedTasks: [] });
+
+    await service.dispatch({
+      type: "chat",
+      message: "五加七等于几",
+      clientMessageId: "switch-topic",
+      source,
+    });
+    expect(inputs[2]?.groundedTasks).toEqual([]);
+    await service.dispatch({
+      type: "chat",
+      message: "继续",
+      clientMessageId: "follow-new-topic",
+      source,
+    });
+    expect(inputs[3]?.groundedTasks).toEqual([]);
   });
 
   test("index failures degrade association coverage without guessing an objective or blocking chat", async () => {

@@ -574,6 +574,10 @@ export class SessionClient {
   }
 
   /** Whether this Session was revoked on the current binding. */
+  /** Temporary directory loss is distinct from an explicit access revocation. */
+  isDelisted(id: string) {
+    return this.hidden.has(id) && !this.blocked.has(id);
+  }
   isRevoked(id: string) {
     return this.blocked.has(id);
   }

@@ -354,14 +354,24 @@ test("private IM enters an existing Session, preserves context, queues promptly,
 
   h.script.steps.push(
     (request) => {
-      expect(request.tools?.some((tool) => tool.name === "BindConversationSession")).toBe(true);
+      const names = request.tools?.map((tool) => tool.name);
+      expect(names).toContain("Sessions");
+      expect(names).toContain("ToolSearch");
+      expect(names).not.toContain("BindConversationSession");
       return answer("", "Sessions", { action: "list" });
     },
     (request) => {
       expect(JSON.stringify(request.messages)).toContain(sessionSelectorId(WORK_SESSION));
-      return answer("", "BindConversationSession", {
-        action: "enter",
-        session_selector: sessionSelectorId(WORK_SESSION),
+      return answer("", "ToolSearch", { query: "select:BindConversationSession" });
+    },
+    (request) => {
+      const schema = JSON.stringify(request.messages.at(-1));
+      expect(schema).toContain("BindConversationSession");
+      expect(schema).toContain("session_selector");
+      expect(request.tools?.some((tool) => tool.name === "CallTool")).toBe(true);
+      return answer("", "CallTool", {
+        name: "BindConversationSession",
+        args: { action: "enter", session_selector: sessionSelectorId(WORK_SESSION) },
       });
     },
     () => answer("已提交进入请求，由宿主校验后给出结果。"),

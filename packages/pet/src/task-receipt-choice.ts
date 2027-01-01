@@ -22,7 +22,8 @@ export function receiptKey(value: unknown): string | undefined {
 export const taskReceiptChoiceDef: ToolDefinition = {
   name: "DecideTaskReceipt",
   description:
-    "Decide how to settle the single terminal task receipt attached to this user turn. Choose separate if the user changed topic and needs an independent reply. Use report when done or a user decision is needed. Use continue only for one necessary step of the same objective in its original session. Then give one combined answer to the user's message and the receipt. This tool records a choice; it does not launch or send.",
+    "Settle the attached receipt. Choose separate on a topic change, report for completion or a needed decision, continue only for one essential step in the original Session. " +
+    "Record only. Combine receipt and reply unless separate.",
   inputSchema: {
     type: "object",
     additionalProperties: false,

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Message, LLMResponse } from "../types.js";
 import type { PromptCacheStrategy } from "../llm/prompt-cache.js";
-import { PromptCacheRouteMemory } from "./prompt-cache-route.js";
+import { PromptCacheRouteMemory, promptCacheSnapshotPolicy } from "./prompt-cache-route.js";
 import { TurnLoop, type TurnLoopDeps } from "./turn-loop.js";
 import { installPromptPrefixGuard } from "../testing/prompt-prefix-guard.js";
 
@@ -9,6 +9,55 @@ installPromptPrefixGuard({ beforeEach, afterEach });
 
 const HYBRID = { provider: "openai", model: "gpt-5.6-sol" };
 const MINUTE = 60_000;
+
+describe("local snapshot policy", () => {
+  const direct = { ...HYBRID, model: "gpt-6.2-sol", baseUrl: "https://api.openai.com/v1" };
+  const router = {
+    provider: "openai",
+    providerKind: "openrouter" as const,
+    model: "openai/gpt-6.2-sol",
+    baseUrl: "https://openrouter.ai/api/v1",
+  };
+
+  test("known GPT routes use a longer idle window without changing the request policy", () => {
+    const routes = new PromptCacheRouteMemory();
+    const before = routes.policy(router);
+    for (const config of [direct, router, { ...router, model: "~openai/gpt-5.6-sol" }]) {
+      expect(promptCacheSnapshotPolicy(config).idleMs).toBe(30 * MINUTE);
+    }
+    expect(routes.policy(router)).toEqual(before);
+    expect(routes.ttlMs(router)).toBe(5 * MINUTE);
+  });
+
+  test("unknown endpoints, other models and explicit overrides stay conservative", () => {
+    for (const config of [
+      HYBRID,
+      { ...HYBRID, baseUrl: "https://proxy.example/v1" },
+      { ...router, baseUrl: "https://openrouter.ai.example/api/v1" },
+      { ...router, providerKind: "openai" as const },
+      { ...router, model: "openai/gpt-5.5" },
+      { ...router, model: "anthropic/claude" },
+      { ...direct, promptCaching: "provider-managed" as const },
+      { ...direct, promptCaching: "openai-implicit" as const },
+      { provider: "anthropic", model: "claude" },
+    ]) {
+      expect(promptCacheSnapshotPolicy(config).idleMs).toBe(5 * MINUTE);
+    }
+    expect(promptCacheSnapshotPolicy({ ...HYBRID, promptCaching: "openai-hybrid" }).idleMs).toBe(
+      30 * MINUTE,
+    );
+  });
+
+  test("a route change under the same key invalidates the snapshot without exposing settings", () => {
+    const config = { ...router, modelKey: "same-id", apiKey: "fixture-only" };
+    const first = promptCacheSnapshotPolicy(config);
+    expect(first).toEqual({ route: expect.stringMatching(/^[0-9a-f]{64}$/), idleMs: 30 * MINUTE });
+    expect(promptCacheSnapshotPolicy({ ...config, apiKey: "other-key" })).toEqual(first);
+    for (const patch of [{ baseUrl: direct.baseUrl }, { model: "openai/gpt-6.1" }]) {
+      expect(promptCacheSnapshotPolicy({ ...config, ...patch }).route).not.toBe(first.route);
+    }
+  });
+});
 
 describe("PromptCacheRouteMemory", () => {
   test("a reported implicit fallback sticks for the route: no tail placement, implicit TTL", () => {

@@ -9,6 +9,7 @@ type Phase = NonNullable<Read["selection"]>["phase"];
 const refused: Partial<Record<Phase, string>> = {
   unregistered: "这个会话未在电脑上登记，无法读取记录。",
   denied: "已无权读取这个会话。",
+  delisted: "会话暂时不在列表中，恢复后会自动重新读取。",
   upgrade: "电脑端版本不支持读取这个会话，请更新后重试。",
   disconnected: "连接已断开，重新连接后会继续读取。",
 };
@@ -63,6 +64,7 @@ export function remoteSessionFeed(read: Read, sessionId?: string): HubSessionFee
     hasOlder: state.hasOlder,
     loadLatest: state.hasNewer ? read.loadLatest : undefined,
     loadOlder: () => read.loadEarlier(),
+    readRange: read.readRange,
     readItems: async ({ turnId, itemIds }) => ({
       data: await Promise.all(itemIds.map((itemId) => read.readItem(turnId, itemId))),
       missing: [],

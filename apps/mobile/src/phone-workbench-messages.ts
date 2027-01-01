@@ -611,6 +611,10 @@ export const workbenchMessages = {
   ],
   historyOffline: ["连接恢复后继续读取工作会话。", "Session history will resume when reconnected."],
   workSessionFailed: ["暂时无法读取工作会话。", "Couldn’t load this work session."],
+  workSessionDelisted: [
+    "会话暂时不在列表中，恢复后会自动重新读取。",
+    "This session is temporarily off the list. It will reopen when it returns.",
+  ],
   workSessionUnregistered: [
     "电脑没有登记这个会话，手机无法读取。",
     "This computer hasn’t registered this session, so the phone can’t read it.",
@@ -627,6 +631,8 @@ export const workbenchMessages = {
   workTurnBackground: ["{count} 个后台任务运行中", "{count} background tasks running"],
   workTurnShow: ["展开本轮过程", "Show this turn"],
   workTurnHide: ["收起本轮过程", "Hide this turn"],
+  workMessageFull: ["显示完整内容", "Show full message"],
+  workMessageRetry: ["全文读取失败，点按重试", "Couldn’t load the full message. Tap to retry."],
   workTurnExpandFailed: ["未能展开本轮，点按重试。", "Couldn’t open this turn. Tap to retry."],
   workTurnChanges: ["本轮改动 {count} 个文件", "{count} files changed"],
   workTurnFailed: ["本轮失败", "This turn failed"],
