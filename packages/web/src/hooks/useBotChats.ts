@@ -200,11 +200,11 @@ export function useBotChats({
           group: group ?? undefined,
           unavailable: detail?.value?.unavailable,
           excerpt: (row) => client.cachedReplyExcerpt(row),
-        })
+          // On the list entry itself: the draft list rebuilds the open chat from it.
+        }).map((chat) => (chat.active && chat.row?.team ? { ...chat, run } : chat))
       : [];
   const [expanded, setExpanded] = useState<{ epoch?: symbol; key: string }>();
-  const open = chats.find((chat) => chat.active);
-  const currentChat = open?.row?.team ? { ...open, run } : (open ?? botMemberChat(chats, activeId));
+  const currentChat = chats.find((chat) => chat.active) ?? botMemberChat(chats, activeId);
   const activityHidden = !expanded || expanded.epoch !== epoch || expanded.key !== currentChat?.key;
   const current = currentChat?.leadOnly
     ? {

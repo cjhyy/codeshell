@@ -93,15 +93,17 @@ test("the open group's record is followed, kept through failures, and released o
     botGroup: async () => ({ group: { name: "评审", roster } }),
     cachedReplyExcerpt: () => undefined,
   };
-  const { result, rerender, unmount } = await renderHook(() =>
-    useBotChats({
+  const { result, rerender, unmount } = await renderHook(() => {
+    const directory = useBotChats({
       client: client as unknown as SessionClient,
       activeId,
       online,
       projects: [{ projectId, name: "示例" }],
       rows,
-    }),
-  );
+    });
+    // As in the apps, where an unsent draft also marks the open chat.
+    return useBotDraftList(directory, activeId, () => ({ text: "draft" }));
+  });
   await act(async () => {
     result.current.setEnabled(true);
     await flushMicrotasks();
