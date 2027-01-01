@@ -50,6 +50,7 @@ export interface RemoteApp {
     };
     hostId?: string;
     readRange: MobileSessionReads["readRange"];
+    readMessage?: MobileSessionReads["readMessage"];
     readItem: MobileSessionReads["readItem"];
     readFile: MobileSessionReads["readFile"];
     retry: MobileSessionReads["retry"];

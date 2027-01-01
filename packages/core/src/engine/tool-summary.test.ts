@@ -11,6 +11,28 @@ function result(call: ToolCall): ToolResult {
 }
 
 describe("tool progress summaries", () => {
+  test("profile labels keep private results local, including mixed and incomplete batches", async () => {
+    const calls = [call("a", "Lookup", { query: "private" }), call("b", "Other")];
+    let requests = 0;
+    const summarize = (results: ToolResult[]) =>
+      generateToolUseSummary(
+        calls,
+        results,
+        async () => {
+          requests++;
+          return "Unexpected";
+        },
+        undefined,
+        new Map([["Lookup", "Read records"]]),
+      );
+    expect(await summarize(calls.map(result))).toBe("Read records, Other tools");
+    expect(await summarize([])).toBe("Tool results unavailable");
+    expect(await summarize(calls.map((c) => ({ ...result(c), isError: true })))).toBe(
+      "Finished 2 tools (2 failed)",
+    );
+    expect(requests).toBe(0);
+  });
+
   test("routine batches need no auxiliary model requests or private inputs", async () => {
     const calls = [
       call("read-a", "Read", { file_path: "/private/a" }),

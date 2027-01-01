@@ -47,6 +47,7 @@ import {
 import { logger } from "../logging/logger.js";
 import { notePromptPrefixRewrite } from "../utils/prompt-prefix-events.js";
 import { toolSchemaResultIds } from "./tool-schema-results.js";
+import { withoutExpiredLookups } from "./lookup-history.js";
 import {
   DEFAULT_REWRITE_BATCH_CONFIG,
   decideRewriteBatch,
@@ -696,11 +697,16 @@ export class ContextManager {
       ? diffRewrittenMessages(input, external.messages)
       : undefined;
     const textInput = externalChanged ? external.messages : input;
+    // An anchor plus appended messages cannot account for a lookup projection
+    // that changed the old prefix without changing its message count.
+    const reestimate = externalChanged && external.reestimate;
+    const estimate = (messages: Message[]) =>
+      reestimate ? estimateTokens(messages) : this.estimateTokensHybrid(messages);
     const plan = planRewriteBatch(textInput, {
-      baseTokens: externalChanged ? this.estimateTokensHybrid(textInput) : baseTokens,
+      baseTokens: externalChanged ? estimate(textInput) : baseTokens,
       microFloorTokens: this.config.maxTokens * this.config.microcompactFloorRatio,
       keepRecentN: this.config.microcompactKeepRecent ?? defaultKeepRecent(this.config.maxTokens),
-      estimate: (messages) => this.estimateTokensHybrid(messages),
+      estimate,
     });
     this.pendingRewriteBoundaryMessage = undefined;
     const kept = { messages: input, tokens: baseTokens, microNoOp: plan.microNoOp };
@@ -730,6 +736,7 @@ export class ContextManager {
     }
 
     if (externalChanged) external.commit();
+    if (reestimate) this.clearActualUsageAnchor();
     notePromptPrefixRewrite(this.promptPrefixScope, "rewrite_batch");
     logger.info("context.rewrite_batch_applied", {
       reason,
@@ -944,13 +951,14 @@ export class ContextManager {
   async summarizeRange(
     messages: Message[],
     range: { start: number; end: number },
-    opts: { signal?: AbortSignal } = {},
+    opts: { signal?: AbortSignal; runScopedLookupTools?: ReadonlySet<string> } = {},
   ): Promise<Message[]> {
     const start = Math.max(0, Math.min(range.start, messages.length));
     const end = Math.max(start, Math.min(range.end, messages.length));
     if (!this.summarizeFn || end - start < 1) return messages;
 
-    const window = messages.slice(start, end);
+    // Apply expiry inside the resolved range so archive anchors retain their indices.
+    const window = withoutExpiredLookups(messages.slice(start, end), opts.runScopedLookupTools);
     // Feed a prior anchored summary back so the LLM merge-updates rather than
     // re-summarizes from scratch, matching the rolling-summary behavior of
     // trySummaryCompact() — but ONLY when that anchored summary sits inside

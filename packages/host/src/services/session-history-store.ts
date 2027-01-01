@@ -143,6 +143,8 @@ export function openSessionHistoryDatabase(
           WHERE ${SUMMARY_PENDING};
         CREATE INDEX IF NOT EXISTS items_activity ON items(sessionId,updatedOrdinal,ordinal,ordinalInFrame,turnId,itemId)
           WHERE completedAt IS NOT NULL OR startedAt IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS items_conversation ON items(sessionId,turnId,ordinal,ordinalInFrame,itemId)
+          WHERE type IN ('userMessage','agentMessage') AND parentItemId IS NULL;
         CREATE INDEX IF NOT EXISTS items_first_user ON items(sessionId,ordinal,ordinalInFrame,itemId,turnId)
           WHERE type='userMessage' AND parentItemId IS NULL;
       `);

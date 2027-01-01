@@ -43,6 +43,37 @@ test("Mimi records reject withdrawn writes at the file replacement and keep conc
   }
 });
 
+test("memoryRecall shares one hot directory but reads live data and never persists its snapshot", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mimi-record-index-"));
+  try {
+    const owner = new StoredMimiRecords(dir);
+    const run = async (call: MimiRecordCall, store = owner) =>
+      (await store.run({ call, permit: new Int32Array(new SharedArrayBuffer(4)) })).result;
+    const read = (store = owner) =>
+      run(
+        {
+          action: "memoryRecall",
+          args: [{ message: "你好", memoryMode: "index", memoryIndexScope: "same-session" }],
+        },
+        store,
+      );
+    await run({ action: "remember", args: ["用简体中文", "user"] });
+    const first = await read();
+    await run({ action: "remember", args: ["项目文档用蓝纸", "auto"] });
+    expect(await read()).toEqual(first);
+    await run({ action: "remember", args: ["称呼我为阿梨", "mimi"] });
+    expect(await read()).toEqual({
+      memoryIndex: { total: 1, entries: ["用简体中文"] },
+      matchedMemories: ["称呼我为阿梨"],
+    });
+    expect(await read(new StoredMimiRecords(dir))).toEqual({
+      memoryIndex: { total: 3, entries: ["用简体中文", "称呼我为阿梨", "项目文档用蓝纸"] },
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("work inbox claims commit once, survive a reopen, and withdraw before replacing the file", async () => {
   const dir = await mkdtemp(join(tmpdir(), "mimi-inbox-claims-"));
   try {

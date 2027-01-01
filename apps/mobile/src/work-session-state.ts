@@ -44,6 +44,7 @@ export function workModelEcho(row?: Pick<DirectoryRow, "settings" | "effective">
 const blocked = {
   upgrade: "incompatibleVersions",
   denied: "historyAccessEnded",
+  delisted: "workSessionDelisted",
   unregistered: "workSessionUnregistered",
   disconnected: "historyOffline",
 } as const satisfies Partial<Record<WorkSelection["phase"], PhoneMessageKey>>;

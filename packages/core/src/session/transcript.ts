@@ -312,7 +312,7 @@ export class Transcript {
       turnNumber: this.currentTurn,
       data,
     };
-    if (!readCheckpoint(candidate, this.events)) return undefined;
+    if (!readCheckpoint(candidate, this.eventsSinceContextReset())) return undefined;
     return this.appendDurableContextEvent("context_checkpoint", data);
   }
 
@@ -885,21 +885,26 @@ export class Transcript {
     return { messages, liveIndexByClientMessageId };
   }
 
-  private contextReplayEvents(): TranscriptEvent[] {
-    // Older providers recorded clears as metadata. Bound only model replay,
-    // before resolving archive anchors or checkpoints against their source.
-    // The original events and receipts remain available to history and audit.
-    let start = 0;
+  /** Bound working notes and model replay alike. History and audit still see every event. */
+  eventsSinceContextReset(): TranscriptEvent[] {
+    return this.events.slice(this.contextStartIndex());
+  }
+
+  private contextStartIndex(): number {
     for (let index = this.events.length - 1; index >= 0; index -= 1) {
       const event = this.events[index]!;
       if (
         (event.type === "session_meta" && event.data.externalContextReset === true) ||
         (event.type === "range_archive" && event.data.throughMarker === true)
       ) {
-        start = index + 1;
-        break;
+        return index + 1;
       }
     }
+    return 0;
+  }
+
+  private contextReplayEvents(): TranscriptEvent[] {
+    const start = this.contextStartIndex();
     for (let index = this.events.length - 1; index >= start; index -= 1) {
       const event = this.events[index]!;
       if (event.type !== "context_checkpoint") continue;

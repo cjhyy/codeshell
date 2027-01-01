@@ -14,6 +14,8 @@ export { CronScheduler, type CronJob } from "./automation/scheduler.js";
 export { withUsageOwner } from "./cost-ledger/context.js";
 export { UsageLedger } from "./cost-ledger/store.js";
 export { resolveAuxKey } from "./engine/aux-key.js";
+export { promptCacheSnapshotPolicy } from "./engine/prompt-cache-route.js";
+export { isToolCacheCompaction } from "./engine/tool-cache-cycle.js";
 export { composeRunSystemPrompt } from "./engine/run-context.js";
 export { createTurnOutcomeTracker, withOutcomeTrigger } from "./engine/turn-outcome.js";
 export { type EngineResult } from "./engine/types.js";

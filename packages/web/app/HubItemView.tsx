@@ -58,7 +58,7 @@ function LargeTextView({
   path?: string;
   expandable?: boolean;
   context: HubItemContext;
-  children: (text: string) => React.ReactNode;
+  children: (text: string, complete: boolean) => React.ReactNode;
 }) {
   const alive = useAlive();
   const [state, setState] = React.useState<
@@ -79,7 +79,10 @@ function LargeTextView({
   };
   return (
     <>
-      {children(state.status === "ok" ? state.text : value.text)}
+      {children(
+        state.status === "ok" ? state.text : value.text,
+        state.status === "ok" || !value.truncated,
+      )}
       {expandable && read && state.status !== "ok" && (
         <button
           type="button"
@@ -178,7 +181,13 @@ function UserMessage({
   return (
     <div className="msg user" data-turn={item.turnId}>
       {item.steer && <span className="hub-item-label">{context.t("steer")}</span>}
-      <LargeTextView value={item.text} item={item} field="text" context={context}>
+      <LargeTextView
+        key={item.text.truncated ? item.updatedOrdinal : undefined}
+        value={item.text}
+        item={item}
+        field="text"
+        context={context}
+      >
         {(text) => <span>{text}</span>}
       </LargeTextView>
       {item.attachments?.map((attachment) => (
@@ -209,12 +218,18 @@ function AgentMessage({
       aria-label={context.t("assistantReply")}
       data-turn={item.turnId}
     >
-      <LargeTextView value={item.text} item={item} field="text" context={context}>
-        {(text) => (
+      <LargeTextView
+        key={item.text.truncated ? item.updatedOrdinal : undefined}
+        value={item.text}
+        item={item}
+        field="text"
+        context={context}
+      >
+        {(text, complete) => (
           <MessageContent
             text={text}
             streaming={streaming}
-            showCopy={!streaming}
+            showCopy={!streaming && complete}
             onOpenFile={context.onOpenFile}
           />
         )}

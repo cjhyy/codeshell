@@ -340,6 +340,42 @@ test("every page of a 1,400-turn Session seeks in its index, in Bun and in Node"
       expect(bun).toContain("COVERING INDEX");
 });
 
+test("a steered summary seeks only messages across chunks in Bun and Node", () => {
+  const runId = run(0);
+  const { db, file, dir, pages, statements } = indexed([
+    started(runId),
+    { type: "session_user_message", text: "request", runId },
+    ...Array.from({ length: 35 }, (_, n) => ({
+      type: "steer_injected",
+      runId,
+      clientMessageId: "follow-up-" + n,
+      text: "follow up",
+    })),
+    { type: "text_delta", text: "reply", runId },
+  ]);
+  const read = pages.turns({ hostId: HOST, sessionId: ID }, context);
+  const [turn] = ok("session-v2/turns/list", read).data;
+  expect(turn!.itemsView).toBe("summary");
+  expect(turn!.items).toHaveLength(37);
+  const explained = plans(
+    db,
+    file,
+    dir,
+    statements.filter(({ sql }) => sql.includes("type IN ('userMessage','agentMessage')")),
+  );
+  for (const runtime of ["bun", "node"] as const) {
+    const searches = explained.map((plan) => plan[runtime]);
+    expect(searches).toHaveLength(2);
+    for (const detail of searches) {
+      expect(detail).toContain("items_conversation (sessionId=? AND turnId=?");
+      expect(detail).not.toContain("TEMP B-TREE");
+    }
+    expect(
+      searches.some((detail) => detail.includes("(ordinal,ordinalInFrame,itemId)>(?,?,?)")),
+    ).toBe(true);
+  }
+});
+
 test("a summary with more waiting requests than one chunk continues in the same index", () => {
   const R = run(0);
   const { db, file, dir, pages, statements } = indexed([

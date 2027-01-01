@@ -282,6 +282,11 @@ export function listChildren(
   return ordered(snapshot, turnId).filter((item) => item.parentItemId === parentItemId);
 }
 
+/** Top-level messages beyond the original prompt include steers and in-run answers. */
+export function hasFollowUps(turn: Pick<TurnRow, "stats" | "firstUserItemId">): boolean {
+  return (turn.stats.byType.userMessage ?? 0) > (turn.firstUserItemId ? 1 : 0);
+}
+
 /**
  * The replies a summary shows, given newest first, each cut to the summary
  * budget. The newest is always kept. Older ones follow while they fit `bytes`,
@@ -307,19 +312,22 @@ export function summaryReplies(
 }
 
 /**
- * The `summary` view of one turn: its first non-steer user message, what the
- * user added while it ran, its replies in order, and every question or approval still waiting. Message text
- * is cut to the summary budget; the full text stays behind `items/read`.
+ * The `summary` view of one turn: its user messages and replies in their
+ * original order, so a reply never appears to answer the wrong prompt, and
+ * every question or approval still waiting. Message text is cut to the summary
+ * budget; the full text stays behind `items/read`.
  * `stats.byType.agentMessage` tells how many replies there are in all.
  */
 export function summarizeTurn(snapshot: FoldSnapshot, turnId: string): SessionItem[] {
   const turn = snapshot.turns[turnId];
   if (!turn) return [];
   const items = ordered(snapshot, turnId);
+  const conversation = hasFollowUps(turn);
   const others = items.flatMap((item): SessionItem[] => {
     if (
       item.type === "userMessage" &&
-      (item.itemId === turn.firstUserItemId || (item.steer && !item.parentItemId))
+      !item.parentItemId &&
+      (conversation || item.itemId === turn.firstUserItemId)
     )
       return [{ ...item, text: summaryText(item.text, sessionItemLimits.summaryUserText) }];
     return (item.type === "notice" && !item.parentItemId && item.level === "error") ||

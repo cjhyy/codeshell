@@ -9,6 +9,12 @@ import {
   PET_NOTIFICATION_SETTINGS_QUERY_ACTION,
   PET_TRIGGERS_QUERY_ACTION,
 } from "../index.protocol.js";
+import {
+  parsePetMemoryQuery,
+  PET_MEMORY_QUERY_ACTION,
+  queryPetMemories,
+  type PetRecallMemory,
+} from "../index.js";
 import type { HostActionHandler } from "./host-contracts.js";
 import type { PetHostActionExecutor } from "./pet-dispatch-service.js";
 import type { PetNoticeControls } from "./pet-notice-rule-list.js";
@@ -38,6 +44,7 @@ export interface MimiNoticeToolsDeps
   bridge: { setHostActionHandler(action: string, handler: HostActionHandler): () => void };
   /** Mimi's own Session: the only caller the read loopbacks answer. */
   isMimiSession(sessionId: string): boolean;
+  listMemories?(): Promise<readonly PetRecallMemory[]>;
   queryTasks(input: PetDelegatedTasksQuery): Promise<unknown>;
   /** The notices the owner can act on, late-bound like the rule controls. */
   noticeActions():
@@ -161,6 +168,23 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
     [PET_NOTIFICATION_SETTINGS_QUERY_ACTION, onlyMimi(reads.settingsQuery)],
     [PET_FOCUS_QUERY_ACTION, onlyMimi(focus.focusQuery, FOCUS_REFUSALS)],
   ]);
+  const listMemories = deps.listMemories;
+  if (listMemories) {
+    readers.set(
+      PET_MEMORY_QUERY_ACTION,
+      onlyMimi(
+        async (args) => {
+          const query = parsePetMemoryQuery(args);
+          if (!query) throw new Error("Invalid memory query");
+          return queryPetMemories(await listMemories(), query);
+        },
+        {
+          session: "only Mimi's Session may read memories",
+          turn: "memories are readable only in the owner's turn",
+        },
+      ),
+    );
+  }
   const removers = [...readers].map(([action, handler]) =>
     deps.bridge.setHostActionHandler(action, handler),
   );

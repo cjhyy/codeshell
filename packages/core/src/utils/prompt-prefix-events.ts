@@ -27,6 +27,8 @@ export type PromptPrefixRewrite =
   | "user_context_head"
   /** Budget and guard reminders from an earlier run expired. */
   | "run_reminder_expired"
+  /** A prior run's volatile lookup calls and results were removed. */
+  | "run_lookup_expired"
   /** The workspace changed: context told for the old one was revoked (run-context-ledger.ts). */
   | "workspace_root_changed"
   /** A cold context ledger was replaced by one fresh snapshot. */

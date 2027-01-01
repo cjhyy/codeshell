@@ -40,6 +40,7 @@ import { formatFriendlyError } from "./friendly-error.js";
 import { ToolExecutor } from "../tool-system/executor.js";
 import { ContextManager } from "../context/manager.js";
 import type { SessionContextNotes } from "../context/notes.js";
+import { projectLookupHistory, restoreLookupHistory } from "../context/lookup-history.js";
 import { HookRegistry } from "../hooks/registry.js";
 import type { HookEventName, HookResult } from "../hooks/events.js";
 import type { GoalJudgeRuntimeContext } from "../hooks/goal-stop-hook.js";
@@ -132,6 +133,8 @@ export interface TurnLoopConfig {
   freshImageMessages?: Iterable<Message>;
   /** The model client stopped sending explicit cache breakpoints mid-run. */
   onPromptCacheFallback?: () => void;
+  /** Request-only profile data. Never insert it into the managed history. */
+  requestContext?: { prefix?: Message; beforeInput?: Message };
   /** First message this run added to the history; see engine/stable-prefix.ts. */
   runStartMessage?: Message;
   /**
@@ -184,6 +187,8 @@ export interface TurnLoopDeps {
   toolExecutor: ToolExecutor;
   contextManager: ContextManager;
   contextNotes?: SessionContextNotes;
+  historyLookupTools?: ReadonlySet<string>;
+  localToolSummaryLabels?: ReadonlyMap<string, string>;
   hooks: HookRegistry;
   transcript: Transcript;
   systemPrompt: string;
@@ -817,7 +822,7 @@ export class TurnLoop {
   private async compactMessages(messages: Message[]): Promise<Message[]> {
     const managed = await this.deps.contextManager.manageAsync(messages, this.config.signal, {
       preferNotes: this.deps.contextNotes !== undefined,
-      externalRewrite: this.planImageBatch,
+      externalRewrite: this.planHistoryBatch,
       runStartMessage: this.config.runStartMessage,
     });
     return this.restoreRunContextReminder(managed);
@@ -863,8 +868,28 @@ export class TurnLoop {
     return [...messages, reminder];
   }
 
-  /** Image placeholders join the context manager's batched rewrites (rewrite-gate.ts). */
-  private readonly planImageBatch = (messages: Message[]) => this.imageHistory.planBatch(messages);
+  /** Use the same cache-aware rewrite gate for pixels and historical lookups. */
+  private readonly planHistoryBatch = (messages: Message[]) => {
+    const images = this.imageHistory.planBatch(messages);
+    const tools = this.deps.historyLookupTools;
+    const surface = this.deps.runToolSurface;
+    if (
+      !tools?.size ||
+      !this.deps.contextNotes ||
+      !surface?.isEligible("SearchHistory") ||
+      !(surface.isCallable("SearchHistory") || surface.isCallable("ToolSearch"))
+    )
+      return images;
+    const projected = projectLookupHistory(
+      images.messages,
+      this.config.runStartMessage,
+      tools,
+      this.deps.transcript.getEvents("tool_result"),
+    );
+    return projected === images.messages
+      ? images
+      : { ...images, messages: projected, reestimate: true };
+  };
 
   private markPendingImagesConsumed(messages: Message[]): Message[] {
     return this.logImageDowngrade(this.imageHistory.consume(messages));
@@ -927,7 +952,7 @@ export class TurnLoop {
         stablePrefixMessageCount: resolveStablePrefixMessageCount({
           messages,
           pendingRewriteMessage: this.deps.contextManager.getPendingRewriteBoundaryMessage?.(),
-          runStartMessage: this.config.runStartMessage,
+          runStartMessage: this.config.requestContext?.beforeInput ?? this.config.runStartMessage,
         }),
       },
     };
@@ -1102,7 +1127,9 @@ export class TurnLoop {
       ...(result.reason === "completed" && this.goalControlStopRequested
         ? { completionKind: "goal_control_stop" as const }
         : {}),
-      messages: this.redactConsumedSensitiveToolResults(result.messages),
+      messages: this.redactConsumedSensitiveToolResults(
+        this.deps.historyLookupTools ? restoreLookupHistory(result.messages) : result.messages,
+      ),
     };
   }
 
@@ -1510,7 +1537,9 @@ export class TurnLoop {
             ];
             try {
               const onStream = this.toolIdentityStream(this.reply.track(this.config.onStream));
-              const preparedContinuationMessages = this.prepareMessagesForModel(contMessages);
+              const preparedContinuationMessages = this.requestMessages(
+                this.prepareMessagesForModel(contMessages),
+              );
               this.noteRequestDispatched(preparedContinuationMessages);
               const contResponse = await this.deps.model.call(
                 this.deps.systemPrompt,
@@ -2100,6 +2129,7 @@ export class TurnLoop {
                 toolResultsForDisplay(results),
                 this.deps.model.summarize!,
                 summaryController.signal,
+                this.deps.localToolSummaryLabels,
               ).then((summary) => {
                 if (summary && !summaryController.signal.aborted) {
                   this.config.onStream?.({
@@ -2458,7 +2488,7 @@ export class TurnLoop {
         return { text: finalText, reason: "completed", messages };
       }
       const onStream = this.reply.track(this.config.onStream);
-      const summaryMessages = this.prepareMessagesForModel(messages);
+      const summaryMessages = this.requestMessages(this.prepareMessagesForModel(messages));
       summaryResponse = await this.deps.model.call(
         this.deps.systemPrompt,
         summaryMessages,
@@ -2640,6 +2670,21 @@ export class TurnLoop {
     );
   }
 
+  private requestMessages(history: Message[]): Message[] {
+    const context = this.config.requestContext;
+    if (!context) return history;
+    const { prefix, beforeInput } = context;
+    const messages = [...history];
+    if (beforeInput) {
+      // A rollover can remove the original input. In that case keep the
+      // context together at the front, never between a tool call and its result.
+      const start = this.config.runStartMessage;
+      messages.splice(start ? Math.max(0, messages.indexOf(start)) : 0, 0, beforeInput);
+    }
+    if (prefix) messages.unshift(prefix);
+    return messages;
+  }
+
   /**
    * Record which model answers: what the request asks for, then what the
    * provider reports. Only a change is published.
@@ -2668,7 +2713,8 @@ export class TurnLoop {
     return response;
   }
 
-  private async requestWithFallback(messages: Message[], assistantMessageId: string) {
+  private async requestWithFallback(history: Message[], assistantMessageId: string) {
+    const messages = this.requestMessages(history);
     this.noteRequestDispatched(messages);
     const attemptBudget = this.createStepBudget();
     const recordingOptions = () => ({

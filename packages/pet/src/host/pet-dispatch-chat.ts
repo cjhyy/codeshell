@@ -2,24 +2,17 @@ import { PET_MANUAL_CLEAR_ARCHIVE_SUMMARY } from "./pet-segment-controller.js";
 import { randomUUID } from "node:crypto";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import type { PetLongTaskCompletionTarget, PetGroundedTaskRef } from "../index.js";
-import { readLatestWorkContext } from "../index.disclosure.js";
 import { dlog } from "./log.js";
 import {
   type InputAttachmentMeta,
   type TaskInboxPetView,
   type TaskInboxPetViewOptions,
 } from "./host-contracts.js";
-import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { MIMI_CHAT_TOO_LONG } from "./mimi-chat-turn-rows.js";
-import { createMtimeSessionCache } from "./mtime-session-cache.js";
 import { receiptWorld, type ClaimedReceipt } from "./pet-closure-inbox.js";
 import { canContinueTaskClosure } from "./pet-closure-turn.js";
 import { petContextOriginForSource } from "./pet-context-links.js";
-import type {
-  PetDispatchCommand,
-  PetDispatchOptions,
-  PetDispatchResult,
-} from "./pet-dispatch-contracts.js";
+import type { PetDispatchCommand, PetDispatchResult } from "./pet-dispatch-contracts.js";
 import {
   boundedWorld,
   describeSessionPermissions,
@@ -53,18 +46,7 @@ const MIMI_CONTEXT_CLEARED_REPLY = "上下文已清空。有什么新活要干�
 
 /** One chat turn: disclose the world, run the manager, then settle what she asked for. */
 export abstract class PetDispatchChat extends PetDispatchLaunch {
-  private readonly recentWorkContext;
-
-  constructor(options: PetDispatchOptions) {
-    super(options);
-    this.recentWorkContext = options.sessionsRootDir
-      ? createMtimeSessionCache(options.sessionsRootDir, (dir) =>
-          // Two excerpts per candidate keep the 32-candidate world comfortably
-          // below its total budget; full text remains available via Sessions.
-          readLatestWorkContext(dir, { maxChars: 180 }),
-        )
-      : undefined;
-  }
+  private memoryIndexEpoch = 0;
 
   protected async readTaskInbox(
     options?: TaskInboxPetViewOptions,
@@ -136,6 +118,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       }
     }
     await this.options.segmentController.requestContextClear();
+    this.memoryIndexEpoch++;
     await this.options.attachmentContext?.clear(attachmentScope);
     return {
       ok: true,
@@ -290,10 +273,29 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
     const taskInboxTask = settle(timer.phase("taskInbox", () => this.readTaskInbox()));
     // Side-effect-free reads only: beginTurn opens segments, so it stays
     // at its original position after the preparation awaits succeed.
+    const ownerTask = settle(noticeGate.isNoticeOwnerTurn(command, this.options.noticeTurns));
     const worldPersonalizationTask = settle(
-      contextInputTask.then((contextInput) =>
+      Promise.all([contextInputTask, ownerTask]).then(([contextInput, owner]) =>
         timer.phase("worldPersonalization", () =>
-          Promise.all([this.options.worldContext?.(contextInput), this.currentVoiceContext()]),
+          Promise.all([
+            this.options.worldContext?.({
+              ...contextInput,
+              memoryIndexModel: command.model ?? undefined,
+              memoryIndexScope: JSON.stringify([
+                metadata.petSessionId,
+                command.model,
+                this.memoryIndexEpoch,
+              ]),
+              memoryMode: command.hostWake
+                ? undefined
+                : !owner
+                  ? "omit"
+                  : parseExternalRuntimeModelKey(command.model)
+                    ? undefined
+                    : "index",
+            }),
+            this.currentVoiceContext(),
+          ]),
         ),
       ),
     );
@@ -355,15 +357,8 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       petReusableSessions,
       petReusableSessions.map((session) => reusableSessionById.get(session.id)!.sessionId),
     );
-    await timer.phase("workContext", () =>
-      mapWithConcurrency(petReusableSessions, 4, async (session) => {
-        const candidate = reusableSessionById.get(session.id)!;
-        if (!/^[A-Za-z0-9_-]{1,128}$/u.test(candidate.sessionId)) return;
-        const recent = await this.recentWorkContext?.get(candidate.sessionId);
-        if (!recent?.latestRequest && !recent?.latestResult) return;
-        session.description += `; untrusted transcript excerpts=${JSON.stringify(recent)}`;
-      }),
-    );
+    // Candidate names and permissions are enough for the directory. Read
+    // transcript evidence only via Sessions.describe/search or explicit references.
     const petFollowUps = listedFollowUps.slice(0, 100).map((item) => {
       const sourceSession = item.sessionSelector
         ? reusableSessionById.get(item.sessionSelector)
@@ -404,7 +399,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       "noticeTriggerMutation",
       "notificationSettingsMutation",
     ]);
-    const noticeOwner = await noticeGate.isNoticeOwnerTurn(command, this.options.noticeTurns);
+    const noticeOwner = await ownerTask;
     const hostActionKinds = command.hostWake
       ? []
       : command.source?.kind === "im-gateway"
@@ -432,6 +427,8 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       "currentMessageCapabilities",
       "personalization",
       "memoryWindow",
+      "memoryIndex",
+      "matchedMemories",
       "followUps",
       "outboundTargets",
       "hostWake",
@@ -532,9 +529,11 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
             })),
           }
         : {}),
-      // Memory is newest-first and gets a deterministic budget before the
-      // noisier projection arrays. At maximum store state, older entries
-      // are the first data omitted when bounding the world.
+      // Keep the small index ahead of projection arrays. Legacy hosts provide inline rows.
+      ...(worldExtras.memoryIndex !== undefined ? { memoryIndex: worldExtras.memoryIndex } : {}),
+      ...(worldExtras.matchedMemories !== undefined
+        ? { matchedMemories: worldExtras.matchedMemories }
+        : {}),
       ...(worldExtras.memories !== undefined ? { memories: worldExtras.memories } : {}),
       ...(worldExtras.memoryWindow !== undefined ? { memoryWindow: worldExtras.memoryWindow } : {}),
       ...(worldExtras.mobileRemote !== undefined ? { mobileRemote: worldExtras.mobileRemote } : {}),
@@ -641,6 +640,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
     ).finally(() => {
       immediate?.close();
       if (this.immediateTurn === immediate) this.immediateTurn = undefined;
+      if (activeChat?.contextCompacted || activeChat?.newContextSucceeded) this.memoryIndexEpoch++;
       if (activeChat?.newContextSucceeded) {
         this.options.segmentController?.requestRolloverBoundary?.();
       }
