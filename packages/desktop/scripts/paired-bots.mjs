@@ -9,13 +9,18 @@ import { chromium } from "playwright";
 async function pairingLink(context, origin) {
   const allowed = origin.replace("http:", "ws:");
   let pause = false;
+  let replies;
   let active;
   await context.routeWebSocket("**/*", (route) => {
     if (pause || new URL(route.url()).origin !== allowed) return route.close();
     const server = route.connectToServer();
+    server.onMessage((data) => {
+      if (replies) replies.push(() => route.send(data));
+      else route.send(data);
+    });
     active = async () => Promise.all([route.close(), server.close()]);
   });
-  return async (offline) => {
+  const disconnect = async (offline) => {
     assert(active);
     pause = true;
     try {
@@ -24,6 +29,19 @@ async function pairingLink(context, origin) {
     } finally {
       pause = false;
     }
+  };
+  return {
+    disconnect,
+    async holdReplies(during) {
+      replies = [];
+      try {
+        await during();
+      } finally {
+        const held = replies;
+        replies = undefined;
+        for (const deliver of held) deliver();
+      }
+    },
   };
 }
 
@@ -67,7 +85,7 @@ export async function checkPairedBots({
       if (new URL(route.request().url()).origin === pairing.origin) return route.continue();
       return route.abort();
     });
-    const disconnect = await pairingLink(context, pairing.origin);
+    const { disconnect } = await pairingLink(context, pairing.origin);
     page = await context.newPage();
     page.setDefaultTimeout(16000);
     page.on("pageerror", (e) => errors.push(e.message));
@@ -264,7 +282,7 @@ async function verifyExpo({
     if (!file.startsWith(dist + sep)) return route.abort();
     return route.fulfill({ path: file });
   });
-  const disconnect = await pairingLink(context, url.origin);
+  const { disconnect, holdReplies } = await pairingLink(context, url.origin);
   await context.grantPermissions(["local-network-access"], { origin: url.origin });
   const phone = await context.newPage();
   const wire = [];
@@ -349,17 +367,21 @@ async function verifyExpo({
     await button("停止").waitFor({ state: "hidden" });
     await capture("follow-up");
     await button("聊天信息").click();
-    await button("新开对话").click();
-    await phone
-      .getByText("两种情况都保留手机号。", { exact: false })
-      .first()
-      .waitFor({ state: "hidden" });
-    await editor.waitFor();
     const another = "新开的私聊还没写完";
-    await editor.fill(another);
+    await holdReplies(async () => {
+      await button("新开对话").click();
+      await phone.getByText("正在打开会话", { exact: false }).first().waitFor();
+      await editor.fill(another);
+      assert(await button("发送").isDisabled());
+      await capture("confirming");
+    });
+    await button("聊天信息").waitFor();
+    assert.equal(await editor.inputValue(), another);
+    await phone.waitForFunction(() => !!document.querySelector('[aria-label="发送"]:not([aria-disabled="true"])'));
     await button("返回").click();
     await button(roles.web).click();
     await editor.waitFor();
+    await button("聊天信息").waitFor();
     assert.equal(await editor.inputValue(), another);
     await capture("resumed");
     await editor.fill("");

@@ -4761,6 +4761,54 @@ describe("ordinary work selection during session creation", () => {
     return { hook, ws, host, events, requests, reply, grant, refuse, select };
   }
 
+  test("a Bot draft cannot slip through as ordinary input while the phone waits for creation", async () => {
+    const { hook, ws, events, requests, host } = await connect();
+    const bot = { kind: "direct", profile: "web" } as const;
+    host.answers["session-v2/sessions/bots"] = () => ({
+      result: {
+        kind: "catalog",
+        hostId,
+        projectId,
+        revision: "a".repeat(64),
+        contacts: [{ name: "web", label: "前端" }],
+        teams: [],
+      },
+    });
+    try {
+      const draft = new MobileMessageDraft();
+      draft.edit("先等收件人确认");
+      await act(async () => {
+        expect(hook.result.current.newSession({ projectId }, "前端", "desktop", bot)).toBe(true);
+        const sending = draft.send(hook.result.current.sendChat, undefined, () => {});
+        const create = events().find((event) => event.type === "session.create");
+        ws.message({
+          type: "chat.accepted",
+          clientRequestId: create.clientRequestId,
+          sessionId: "assigned",
+          ...projectRoot,
+        });
+        await host.drain(settle);
+        await sending;
+      });
+      expect(requests(submitMethod)).toEqual([]);
+      expect(draft.text).toBe("先等收件人确认");
+      await act(async () => { await host.drain(settle); });
+      expect(hook.result.current.bots?.blocked).toBe(false);
+      await act(async () => {
+        const sending = draft.send(hook.result.current.sendChat, "assigned", () => {});
+        await host.drain(settle);
+        await sending;
+      });
+      expect(requests(submitMethod)).toHaveLength(1);
+      expect(requests(submitMethod)[0].params).toMatchObject({
+        sessionId: "assigned",
+        input: { bot, text: "先等收件人确认" },
+      });
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("a draft requests its directory row only after first admission without push", async () => {
     const { hook, ws, events, requests, host } = await connect(hostId, true);
     const lists = () => requests("session-v2/sessions/list").length;

@@ -30,6 +30,7 @@ export function PhoneComposer({
   controls,
   compact,
   inputWarning,
+  waitingForRecipient,
   commands,
   target,
 }: {
@@ -51,6 +52,7 @@ export function PhoneComposer({
   controls?: React.ReactNode;
   compact?: boolean;
   inputWarning?: string;
+  waitingForRecipient?: boolean;
   commands?: CommandCatalog;
   target?: ComposerTarget;
 }) {
@@ -121,6 +123,7 @@ export function PhoneComposer({
       checking={draft.deliveryUncertain}
       sending={draft.sending}
       sendDisabled={
+        !!waitingForRecipient ||
         !online ||
         !editable ||
         (!!inputWarning && !draft.deliveryUncertain) ||

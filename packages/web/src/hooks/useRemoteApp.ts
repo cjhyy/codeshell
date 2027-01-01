@@ -1926,6 +1926,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const shownSelection = useBotMessages(sessionReads.queueClient, workRead.selection, bots.current);
   const sendChat = useCallback<RemoteApp["sendChat"]>(
     (input) => {
+      // Ordinary drafts can wait inside sendMobileInput. A Bot draft needs
+      // the new selection and its verified catalog before we can attach the
+      // recipient. A stale submit handler must never skip that binding.
+      if (!input.checkOnly && pendingCreateRef.current?.bot) {
+        input.onRejected?.(t("mobile.notice.sessionCreating"));
+        return Promise.resolve(false);
+      }
       const bound = boundSessionRef.current;
       const work = !activeRoomIdRef.current;
       const chatting = work && !!(bots.input || bots.current);

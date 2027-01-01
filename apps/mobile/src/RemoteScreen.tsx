@@ -394,6 +394,7 @@ export function RemoteScreen({
   const view = selection && !keepList ? "chat" : page.kind;
   const homeVisible = place === "computer" && tab === "chat" && view === "home";
   const chatVisible = place === "computer" && tab === "chat" && view === "chat";
+  const pendingBot = !!(chatVisible && selection?.bot && !selection.id && app.bots?.enabled);
   const draftTarget = read?.draftTarget?.sessionId === sessionId ? read?.draftTarget : undefined;
   const draftKey = draftTarget?.key;
   const localBotDraft = (key: string) => {
@@ -1036,6 +1037,7 @@ export function RemoteScreen({
             place={place}
             onSwitch={chooseComputer}
             onBack={place === "computer" ? back : undefined}
+            preparingBot={pendingBot && !creationFailed}
             botChat={chatVisible && app.bots?.current ? app.bots.current : undefined}
             projectName={
               chatVisible
@@ -1062,7 +1064,8 @@ export function RemoteScreen({
                         />
                       )
                     ))}
-                  {!app.bots?.current &&
+                  {!pendingBot &&
+                    !app.bots?.current &&
                     !app.bots?.awaiting &&
                     quick.launch(
                       panelSessionId,
@@ -1320,7 +1323,8 @@ export function RemoteScreen({
                 />
               )}
               <PhoneComposer
-                compact={!!selection.bot && app.bots?.enabled}
+                compact={pendingBot}
+                waitingForRecipient={!!selection.bot}
                 maxUploadBytes={app.largeUploads?.maxBytes}
                 draft={draft}
                 online={app.status === "online" && !creationFailed}
@@ -1329,7 +1333,7 @@ export function RemoteScreen({
                 onSend={() => draft.send(app.sendChat, undefined, refreshDraft, app.permissionMode)}
                 onStop={app.stopRun}
                 canStop={false}
-                placeholder={t("messageCodeshell")}
+                placeholder={t(pendingBot ? "botMessage" : "messageCodeshell")}
               />
             </KeyboardAvoidingBox>
           ) : selection?.id && read ? (
@@ -1942,6 +1946,7 @@ function Header({
   onPicker,
   projectName,
   botChat,
+  preparingBot,
   onBack,
   onDot,
   quick,
@@ -1955,6 +1960,7 @@ function Header({
   onBack?: () => void;
   projectName?: string;
   botChat?: import("@codeshell/web/lib/botChats").BotChat;
+  preparingBot?: boolean;
   onDot?: () => void;
   quick?: React.ReactNode;
 }) {
@@ -2002,7 +2008,9 @@ function Header({
                       ]
                         .filter(Boolean)
                         .join(" · ")
-                    : [deviceName, projectName].filter(Boolean).join(" · ")
+                    : [preparingBot ? t("openingSession") : deviceName, projectName]
+                        .filter(Boolean)
+                        .join(" · ")
                   : t(STATUS_LABEL[app.status])}
               </Text>
             </View>
@@ -2028,7 +2036,8 @@ function Header({
             <Feather name="more-horizontal" size={22} color={colors.text} />
           </Pressable>
         ) : null}
-        {!onDot && (
+        {!onDot && preparingBot && <View style={styles.headerIcon} />}
+        {!onDot && !preparingBot && (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("switchWorkspace")}
