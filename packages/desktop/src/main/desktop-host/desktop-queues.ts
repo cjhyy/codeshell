@@ -3,7 +3,8 @@ import {
   type SessionDirectoryService,
 } from "@cjhyy/code-shell-host/session-v2";
 import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
-import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
+import { buildItemHandoff } from "../../shared/session-handoff.js";
+import { sessionV3, unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { ownerRunFieldsThrough, type AdmitRun } from "../run-admission-client.js";
 import type { HostRequestContext } from "./authority.js";
 import { boundSessionInputs, openAnswer } from "./bound-session-inputs.js";
@@ -55,6 +56,29 @@ export function desktopQueues(deps: {
     authority: { ...authority, key: "im-bound", principal: "im-bound", visible: () => true },
   });
   const local = { ...authority, hostClaim: true as const };
+  async function projectTargets(projectId: string, sessionId: string) {
+    const project = (await local.projects(projectId)).find((p) => p.id === projectId);
+    const root = project?.roots.find((r) => r.primary) ?? project?.roots[0];
+    if (!root) throw Error("Session project unavailable");
+    const snapshot = await sessions.directorySnapshot(local, projectId);
+    const targets = snapshot.sessions
+      .filter((row) => row.projectId === projectId && !row.archivedAt && !row.parentSessionId)
+      .sort(
+        (a, b) =>
+          Number(b.pinnedAt !== undefined) - Number(a.pinnedAt !== undefined) ||
+          b.lastActivityAt - a.lastActivityAt ||
+          (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0),
+      )
+      .map((row) => ({
+        sessionId: row.sessionId,
+        title: row.title,
+        workspaceRoot: root.path,
+        ...(row.profileChoice?.kind === "profile" && { workspaceProfile: row.profileChoice.name }),
+      }));
+    if (!targets.some((target) => target.sessionId === sessionId))
+      throw Error("Session unavailable");
+    return targets;
+  }
   const dispatcher = new SessionQueueDispatcher({
     heads: async () =>
       (await deps.service.dispatchHeads()).filter((head) => head.dispatchId === "desktop"),
@@ -84,11 +108,22 @@ export function desktopQueues(deps: {
           const answer = payload?.goalReplyKey ? openAnswer(sessionId) : undefined;
           if (payload?.goalReplyKey && answer?.questionKey !== payload.goalReplyKey)
             return "rejected";
+          // Derive context from the current authorized directory and history.
+          // Reopening a window or paging its transcript cannot change this input.
+          const initialContext = external
+            ? buildItemHandoff(await sessions.queuedHistory(local, hostId, sessionId), inputId)
+            : undefined;
+          const targets =
+            projectId !== unassignedSessionProject
+              ? await projectTargets(projectId, sessionId)
+              : undefined;
           await settings.assertCurrent();
           const { receipt } = await sessions.submitQueuedDesktop(
             { hostId, sessionId, projectId, inputId, operationId: inputId },
             {
               task: text,
+              ...(initialContext && { initialContext }),
+              ...(targets && { sessionMessageTargets: targets }),
               displayText: typeof payload?.displayText === "string" ? payload.displayText : text,
               ...(Array.isArray(payload?.attachments) && { attachments: payload.attachments }),
               ...(payload?.suppressGoal === true && { disableGoal: true }),

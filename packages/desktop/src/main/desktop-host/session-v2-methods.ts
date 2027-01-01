@@ -1338,6 +1338,20 @@ export function sessionV2Methods(
     onRestore: directory?.service.onRestore.bind(directory.service),
     checkDelivery,
     directorySnapshot,
+    async queuedHistory(authority: SessionReadAuthority, hostId: string, sessionId: string) {
+      const method = "session-v2/sessions/open";
+      const read = handlers.get(method);
+      if (!read) throw new HostRevokedError();
+      const result = await read(authority, {
+        hostId, sessionId, initialTurnsPage: { itemsView: "full", limit: 10 },
+      });
+      checkDelivery(result);
+      const { session, turns } = sessionV3[method].result.parse(result);
+      if (session.sessionId !== sessionId || session.hostId !== hostId || session.parentSessionId)
+        throw new HostRevokedError();
+      // Backwards history pages are newest first. A handoff is chronological.
+      return turns.sort((a, b) => a.ordinal - b.ordinal).flatMap(turn => turn.items ?? []);
+    },
     async boundQueue(
       local: SessionReadAuthority,
       input: SessionV3Params<"session-v2/sessions/queue">,
