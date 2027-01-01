@@ -63,6 +63,7 @@ import { headlessWorkerEnv } from "../headless-worker-env.js";
 import { HostRuntime, interceptHostRequest } from "@cjhyy/code-shell-host";
 import {
   EndedShells,
+  interruptSessionTurn,
   isHostQuickChatId,
   SessionLiveSource,
   SessionLiveDecisions,
@@ -1178,6 +1179,17 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
         backlogged: () => ws.bufferedAmount > 1024 * 1024,
         decisions: liveDecisions,
         endedShells,
+        async interrupt(sessionId, expectedRunId) {
+          if (!connected() || !isRunning(sessionId) || isCompacting(sessionId) ||
+              automationWorker?.ownsSession(sessionId) || !bridge.canSend()) return false;
+          return interruptSessionTurn(sessionId, expectedRunId, inputDispatcher, params =>
+            bridge.request("agent/cancel", params, {
+              id: `hub-guide-${nextWorkerRequestId++}`,
+              timeoutMs: 30_000, consume: true, settleOnExit: true, failFast: true,
+              meta: { origin: "serve", producer: "session-guide" },
+            }),
+          );
+        },
         live: (id) => ({
           running: isRunning(id) || isCompacting(id),
           ...(liveDecisions?.counts(id) ?? { pendingApprovals: 0, pendingQuestions: 0 }),

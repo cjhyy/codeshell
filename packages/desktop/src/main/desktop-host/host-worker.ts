@@ -1,6 +1,6 @@
 import { isWorkerDecision, type workerApprovalDispatch } from "./worker-approvals.js";
 import { targetsQuickChat } from "../../shared/desktop-agent-methods.js";
-import { isHostQuickChatId, nativeQuickChatStopResult, teamCreationModel } from "@cjhyy/code-shell-host/session-v2";
+import { interruptSessionTurn, isHostQuickChatId, nativeQuickChatStopResult, teamCreationModel } from "@cjhyy/code-shell-host/session-v2";
 import { randomUUID } from "node:crypto";
 import { creationMount } from "@cjhyy/code-shell-core/internal";
 import type { NativeRetryScope } from "./native-creation-retry.js";
@@ -605,6 +605,17 @@ export function bindHostWorker(
       });
       if (reply.status !== "result") throw Error("Quick Chat refusal not confirmed");
       return reply.result;
+    },
+    async interruptWork(sessionId: string, expectedRunId: string) {
+      if (!active || !core.hasLiveWorker() || isHostQuickChatId(sessionId)) return false;
+      return interruptSessionTurn(sessionId, expectedRunId, observers.inputs?.commands, params => {
+        checkNativeWrite("agent/cancel", params);
+        return core.request("agent/cancel", params, {
+          id: "guide:" + randomUUID(), timeoutMs: 30_000, consume: true,
+          ensureWorker: false, failFast: true, settleOnExit: true,
+          meta: { origin: "host", producer: "session-guide" },
+        });
+      });
     },
     async cancelQuickChat(sessionId: string, expectedRunId?: string) {
       if (!isHostQuickChatId(sessionId)) throw new Error("Invalid Quick Chat target");

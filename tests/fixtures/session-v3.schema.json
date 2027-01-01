@@ -150,6 +150,19 @@
                     },
                     "sessionId": {
                       "$ref": "#/$defs/__schema4"
+                    },
+                    "relayFor": {
+                      "type": "object",
+                      "properties": {
+                        "teamId": {
+                          "$ref": "#/$defs/__schema1"
+                        },
+                        "sessionId": {
+                          "$ref": "#/$defs/__schema4"
+                        }
+                      },
+                      "required": ["teamId", "sessionId"],
+                      "additionalProperties": false
                     }
                   },
                   "required": ["hostId", "projectId", "kind", "sessionId"],
@@ -222,6 +235,10 @@
                         {
                           "type": "object",
                           "properties": {
+                            "leadOnly": {
+                              "type": "boolean",
+                              "const": true
+                            },
                             "name": {
                               "$ref": "#/$defs/__schema9"
                             },
@@ -1640,11 +1657,34 @@
                           "type": "string",
                           "const": "goal"
                         },
+                        "guideRunId": {
+                          "$ref": "#/$defs/__schema1"
+                        },
                         "expected": {
                           "$ref": "#/$defs/__schema0"
                         }
                       },
                       "required": ["kind", "generation", "item"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "guide"
+                        },
+                        "generation": {
+                          "$ref": "#/$defs/__schema1"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema0"
+                        },
+                        "expectedRunId": {
+                          "$ref": "#/$defs/__schema1"
+                        }
+                      },
+                      "required": ["kind", "generation", "expected", "expectedRunId"],
                       "additionalProperties": false
                     },
                     {

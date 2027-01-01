@@ -58,6 +58,7 @@ type Options = {
 };
 export type HubViewConnection = { login: HubHistoryLogin; signal: AbortSignal };
 type Socket = {
+  interrupt?: DirectoryAuthority["interrupt"];
   login: HubHistoryLogin;
   send(line: string, drained?: () => void): boolean;
   source?: SessionLiveSource;
@@ -138,6 +139,7 @@ export function hubDirectory(options: Options) {
       };
       return {
         principal,
+        interrupt: socket.interrupt,
         connection: lifetime.signal,
         assertCurrent,
         async projects(id) {

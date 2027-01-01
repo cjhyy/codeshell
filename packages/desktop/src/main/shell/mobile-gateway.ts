@@ -219,7 +219,9 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                 : mobileOrchestrator.captureDirectoryWrite(input.viewerId, deviceId, parsed.data.sessionId);
               const signal = AbortSignal.any([lifetime, selection.signal]);
               const claim = "action" in parsed.data &&
-                (typeof parsed.data.action === "string" || parsed.data.action.kind === "claim");
+                (typeof parsed.data.action === "string" || parsed.data.action.kind === "claim" ||
+                  parsed.data.action.kind === "guide" ||
+                  (parsed.data.action.kind === "enqueue" && parsed.data.action.guideRunId));
               if (claim && !queueViews.has(selection.signal)) {
                 queueViews.add(selection.signal);
                 const binding = { deviceId, viewerId: input.viewerId, key: selection.key };

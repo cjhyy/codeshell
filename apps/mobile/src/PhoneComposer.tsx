@@ -17,6 +17,7 @@ export function PhoneComposer({
   online,
   onChange,
   onSend,
+  onGuide,
   onStop,
   canStop,
   onGoal,
@@ -39,6 +40,7 @@ export function PhoneComposer({
   online: boolean;
   onChange: () => void;
   onSend: () => void;
+  onGuide?: () => void;
   onStop: () => void;
   canStop: boolean;
   goal?: import("@cjhyy/code-shell-core").MobileComposerCatalog["goalInput"];
@@ -136,6 +138,8 @@ export function PhoneComposer({
         picking ||
         (!!intent && !draft.deliveryUncertain && (stale || !draft.text.trim()))
       }
+      onGuide={canStop && !draft.empty && !intent && !draft.command && !draft.deliveryUncertain
+        ? onGuide : undefined}
       onSend={!canStop || !draft.empty ? onSend : undefined}
       onStop={canStop ? onStop : undefined}
     >

@@ -859,7 +859,7 @@ export function useDesktopController(
     !emptyReplacement;
   const queuedTurns = app.turnQueue?.entries.length ?? 0;
   const writer = app.workSessionRead.writer;
-  const send = (options?: { modelTraceSource?: string }): boolean => {
+  const send = (options?: { modelTraceSource?: string; guideRunId?: string }): boolean => {
     if (writer || emptyReplacement || cliSettingsPending) return false;
     if (
       sendingRef.current ||
@@ -959,6 +959,7 @@ export function useDesktopController(
     void app
       .sendChat({
         text: submitted.draft.text,
+        ...(options?.guideRunId && { guideRunId: options.guideRunId }),
         attachments,
         ...(!app.activeRoomId && !app.bots?.input && !app.bots?.current ? selection : {}),
         ...(retryId ? { clientMessageId: retryId } : {}),
@@ -1449,6 +1450,8 @@ export function useDesktopController(
           online: app.status === "online",
           currentPermissionMode: app.activeRoomId ? undefined : app.permissionMode,
           move: app.moveQueuedTurn,
+          guideRunId: app.guideRunId,
+          guideQueued: app.guideQueued,
           cancel: (entryId) => app.cancelQueuedTurn?.(entryId),
           retry: (entryId) => app.retryQueuedTurn?.(entryId),
           resume: () => app.resumeTurnQueue?.(),

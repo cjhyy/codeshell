@@ -2780,3 +2780,24 @@ test("late or foreign Bot group details never bind to another Session", async ()
   held.resolve(group);
   await expect(pending).rejects.toThrow();
 });
+
+test("lost guide acknowledgement refreshes the queue without cancelling or posting twice", async () => {
+  const wire = new Wire();
+  const client = await setup(wire, true);
+  const method = "sessions/queue";
+  wire.handlers[method] = ({ action }) => {
+    if (action.kind !== "read") throw error(-32012);
+    return { ...address, version: 3, generation: "g", paused: false, items: [] };
+  };
+  const queue = new SessionQueue(client, "s", () => {});
+  await queue.refreshIfMissing();
+  await expect(queue.guide("visible-turn")).rejects.toBeDefined();
+  await queue.refresh();
+  expect(wire.requests(method).map(p => p.action).filter(a => a.kind !== "read")).toEqual([
+    { kind: "guide", expectedRunId: "visible-turn", generation: "g", expected: 3 },
+  ]);
+  expect(wire.requests("sessions/control")).toHaveLength(0);
+  expect(wire.requests("sessions/submitInput")).toHaveLength(0);
+  queue.close();
+  client.dispose();
+});

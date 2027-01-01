@@ -2468,7 +2468,8 @@ function ChatView({
         }
         onChange={refreshDraft}
         bottomInset={bottomInset}
-        onSend={send}
+        onSend={() => send()}
+        onGuide={!compact && app.guideRunId ? () => send(app.guideRunId) : undefined}
         onStop={app.stopRun}
         canStop={running && app.status === "online"}
         placeholder={t(

@@ -103,7 +103,7 @@ export interface WorkbenchController {
   newPanelSession?: () => Promise<string>;
   /** True only after the current draft has been accepted by the local sender. */
   compaction?: { available: boolean; pending: boolean; message?: string; submit: () => void };
-  send: (options?: { modelTraceSource?: string; queue?: boolean }) => boolean;
+  send: (options?: { modelTraceSource?: string; queue?: boolean; guideRunId?: string }) => boolean;
   stop: () => void;
   addFiles: (files: FileList | null) => void | Promise<void>;
   refreshSessions: () => void | Promise<void>;
@@ -162,6 +162,8 @@ export interface WorkbenchController {
 export interface WorkbenchTurnQueue {
   /** True when a message typed now would be queued behind the current turn. */
   canQueue: boolean;
+  guideRunId?: string;
+  guideQueued?: () => void;
   state?: MobileTurnQueueState;
   online: boolean;
   /** The composer's current permission choice, to label entries queued under another one. */

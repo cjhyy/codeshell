@@ -97,7 +97,7 @@ import {
   type SessionV2Registration,
 } from "./services/session-v2-directory.js";
 import { openLocalSession } from "./services/session-local.js";
-import { SessionRuntime, type SessionRuntimeAdapter, nativeSessionCapabilities } from "./services/session-runtime.js";
+import { SessionRuntime, type SessionRuntimeAdapter, nativeSessionCapabilities, interruptSessionTurn } from "./services/session-runtime.js";
 import {
   goalRunFields,
   awaitInputAcceptance,
@@ -150,6 +150,7 @@ export {
   type WorkerApprovalRoute,
   openLocalSession,
   SessionRuntime,
+  interruptSessionTurn,
   type SessionRuntimeAdapter,
   nativeSessionCapabilities,
   goalRunFields,

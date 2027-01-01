@@ -438,6 +438,15 @@ export class SessionDirectoryQuery {
         return { kind: "denied" };
       const { action } = change.input;
       let running = view.running ?? found.facts.running;
+      const target = action.kind === "guide" ? action.expectedRunId :
+        action.kind === "enqueue" ? action.guideRunId : undefined;
+      if (target) {
+        const state = this.current(found.row);
+        const goal = activeGoalStatus(state?.goalLifecycle);
+        if (!running || state?.runId !== target || view.pendingQuestions || view.pendingApprovals ||
+            view.link === "occupied" || found.facts.outputRecoveryIncomplete ||
+            goal?.openQuestion || goal?.waitingForUser) return { kind: "busy" };
+      }
       if (
         view.idleRunId !== undefined &&
         action.kind === "claim" && action.mode === "send" &&

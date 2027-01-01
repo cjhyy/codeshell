@@ -38,6 +38,7 @@ function samePath(left: string, right: string) {
 
 export interface DesktopDirectory {
   service: SessionDirectoryService;
+  interrupt?: DirectoryAuthority["interrupt"];
   writers?: import("@cjhyy/code-shell-host/session-v2").SessionWriters;
   decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
   /** Appends one Host-written event to a Session's history. */
@@ -65,6 +66,32 @@ export async function sessionIdle(
 ) {
   if (host.runs.isRunning(id) || host.runtimes?.view(id)?.live) return false;
   return !host.worker || host.worker.releaseIdleSession(id);
+}
+
+/** Match the runtime and its epoch after the Host commits the queue edit.
+ * An expired external binding must never fall through to the native worker. */
+export async function interruptDirectoryTurn(
+  id: string,
+  expectedRunId: string,
+  connection: Pick<
+    ReturnType<typeof import("../../host/composition/external-runtime-control-port.js").serveExternalRuntimeControl>,
+    "view" | "interrupt"
+  > | undefined,
+  worker?: { interruptWork(id: string, run: string): Promise<boolean> },
+) {
+  const view = connection?.view(id);
+  if (connection && view?.live) {
+    if (!view.runActive || view.runId !== expectedRunId || view.runtimeEpoch === undefined)
+      return false;
+    await connection.interrupt(
+      id,
+      undefined,
+      { runtimeEpoch: view.runtimeEpoch, runId: expectedRunId },
+      { keepGoal: true },
+    );
+    return true;
+  }
+  return worker?.interruptWork(id, expectedRunId) ?? false;
 }
 
 export async function releaseDirectoryWorkspace(
@@ -124,6 +151,7 @@ export function desktopDirectoryAuthority(
   }
   return {
     principal: ctx.principal,
+    ...((ctx.principal === "desktop" || ctx.writable) && { interrupt: directory.interrupt }),
     ...(ctx.principal === "desktop" && { retainQueuedAttachments }),
     queueGrant: ctx.queueGrant,
     connection: ctx.connection,

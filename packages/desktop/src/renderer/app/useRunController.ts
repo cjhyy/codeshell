@@ -2,7 +2,7 @@ import { useHeldRecoveryInputs, type RecoveryHeldInput } from "./useHeldRecovery
 import { DecisionHandledError, decisionError } from "../approvals/decisionHandled";
 import { isSessionOperationUnsupported } from "@cjhyy/code-shell-session-client";
 import { useWorkQueue } from "./useWorkQueue";
-import { goalControls, offerWork, stopWork, withdrawWork } from "./sessionControls";
+import { goalControls, guideTarget, offerWork, stopWork, withdrawWork } from "./sessionControls";
 import { acceptedTurn, followAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -1089,13 +1089,11 @@ export function useRunController({
         else void view?.queue.refresh();
         return;
       }
-      const relay = isRelay && !item.goalReplyKey && entries.every(i => i.hostQueued && !i.otherSender && !i.goalReplyKey)
-        ? drainQueuedInput({ [bucket]: entries }, bucket) : undefined;
-      view?.send(item, relay?.ids.slice(1) ?? [], (accepted, unsent) =>
-        submitInput(relay?.text ?? item.text, {
+      view?.send(item, (accepted, unsent) =>
+        submitInput(item.text, {
           bucket, clientMessageId: item.clientMessageId,
-          displayText: relay?.displayText ?? item.displayText, attachments: relay?.attachments ?? item.attachments,
-          suppressGoal: relay ? entries.some(i => i.suppressGoal) : item.suppressGoal,
+          displayText: item.displayText, attachments: item.attachments,
+          suppressGoal: item.suppressGoal,
           goalReplyKey: item.goalReplyKey, continueGoal: !!item.goalReplyKey, onQueuedAccepted: accepted,
           onUnsent: () => { modelQueueRecovery.current.set(bucket, null); unsent(); },
         }));
@@ -1341,6 +1339,7 @@ export function useRunController({
   const queueInput = (
     text: string,
     queueOpts: {
+      guideRunId?: string;
       bucket?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
@@ -1388,7 +1387,7 @@ export function useRunController({
         goalReplyKey: queueOpts.goalReplyKey,
         suppressGoal: queueOpts.suppressGoal,
       };
-      void view.enqueue(entry).catch(() => {
+      void view.enqueue(entry, queueOpts.guideRunId).catch(() => {
         if (view.queue.state?.items.some((item) => item.mine && item.inputId === clientMessageId))
           return;
         toast({ message: t("misc.app.queueChecking") });
@@ -1446,6 +1445,16 @@ export function useRunController({
       recoveryBlocksRef.current.has(bucket)
     ) {
       queueInput(text, forceOpts);
+      return;
+    }
+    if (window.codeshell.sessionV3) {
+      const guideRunId = guideTarget(resolveEngineSessionIdForBucket(bucket), bucket);
+      if (!guideRunId || !workQueue.open(bucket)) {
+        toast({ message: t("misc.app.stopUnconfirmed"), variant: "error" });
+        queueInput(text, forceOpts);
+        return;
+      }
+      queueInput(text, { ...forceOpts, guideRunId });
       return;
     }
     revokeSteeredForRelay(bucket);
@@ -1510,12 +1519,8 @@ export function useRunController({
     }).catch(() => setQueuedInputs(prev => setQueuedInputUnconfirmed(prev, bucket, id, true)));
   };
 
-  // 全部引导(打断重发): abort the current turn and re-send the WHOLE queued draft
-  // merged into one message. Same relay-abort semantics as forceSend — the
-  // queue stays put; the !busy auto-send effect drains it as a relay re-send
-  // once the abort lands. (Non-interrupting step-boundary injection is now the
-  // QUEUE's default — see the auto-send effect — so this button is the explicit
-  // INTERRUPT entry, matching the composer 引导 button.)
+  // The Host combines confirmed unread entries. Only the legacy bridge
+  // still uses a renderer-local relay.
   const guideActiveQueuedInput = (): void => {
     if (
       compactingBucketsRef.current.has(activeBucket) ||
@@ -1528,6 +1533,13 @@ export function useRunController({
     if (modelQueueRecovery.current.has(activeBucket)) {
       if (modelQueueBlocked(activeBucket))
         toast({ message: t("misc.app.reselectSessionModel"), variant: "error" });
+      return;
+    }
+    if (window.codeshell.sessionV3) {
+      const guideRunId = guideTarget(resolveEngineSessionIdForBucket(activeBucket), activeBucket);
+      const view = workQueue.get(activeBucket);
+      if (guideRunId && view) view.guide(guideRunId);
+      else toast({ message: t("misc.app.stopUnconfirmed"), variant: "error" });
       return;
     }
     revokeSteeredForRelay();

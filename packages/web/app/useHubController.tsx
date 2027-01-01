@@ -1089,7 +1089,7 @@ export function useHubController({
     sync: syncDraft, confirm: confirmSession, error: setError,
     busy: blocked(activeId) || compaction.pending.has(activeId),
   });
-  const send = (options?: { modelTraceSource?: string; queue?: boolean }): boolean => {
+  const send = (options?: { modelTraceSource?: string; queue?: boolean; guideRunId?: string }): boolean => {
     const currentDraft = draftStore.current.get(activeIdRef.current);
     const text = currentDraft.text.trim();
     const client = clientRef.current;
@@ -1122,7 +1122,7 @@ export function useHubController({
       return false;
     }
     if (options?.queue) return !uncertainSubmissions.current.has(sessionId) &&
-      workQueue.enqueue(browserId(), text, options.modelTraceSource, bots.input);
+      workQueue.enqueue(browserId(), text, options.modelTraceSource, bots.input, options.guideRunId);
     if (workQueue.pending || blocked(sessionId)) return false;
     // Input sent from this selection is on screen: the next turn continues it.
     context.show(sessionId);

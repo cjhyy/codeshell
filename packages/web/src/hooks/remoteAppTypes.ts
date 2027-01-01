@@ -150,6 +150,7 @@ export interface RemoteApp {
   ) => Promise<"accepted" | "rejected" | "missing" | "unknown">;
   /** Resolves true once the host accepted the message. */
   sendChat: (input: {
+    guideRunId?: string;
     goalInput?: import("@cjhyy/code-shell-core").MobileGoalInput;
     turnModel?: import("@cjhyy/code-shell-core").MobileTurnModel;
     command?: import("@cjhyy/code-shell-core").MobileCommandIntent;
@@ -271,6 +272,8 @@ export interface RemoteApp {
   retryQueuedTurn?: (entryId: string) => void;
   resumeTurnQueue?: () => void;
   clearTurnQueue?: () => void;
+  guideRunId?: string;
+  guideQueued?: () => void;
 }
 
 export type MobileSessionCreateTarget =

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
 import { setTestHome } from "../../../../../tests/helpers/test-home.js";
 import { cleanupAttachments, stageImageDataUrl } from "@cjhyy/code-shell-server/storage";
-import { desktopDirectoryAuthority } from "./session-directory.js";
+import { desktopDirectoryAuthority, interruptDirectoryTurn } from "./session-directory.js";
 
 test("a Session follows its project's defaults only once the project is trusted", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "directory-defaults-")));
@@ -76,4 +76,33 @@ test("a queued image survives next-day startup cleanup but still expires as sent
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+test("guide targets the exact external epoch and never falls back to the native worker on mismatch", async () => {
+  const native: string[][] = [];
+  const worker = {
+    async interruptWork(id: string, run: string) {
+      native.push([id, run]);
+      return true;
+    },
+  };
+  const external: unknown[][] = [];
+  const connection = {
+    view: () => ({
+      live: true, retained: false, active: true, running: true, runActive: true,
+      runId: "target", runtimeEpoch: 12, faulted: false, goalToolsAvailable: true,
+      queuedAtTerminal: 0,
+    }),
+    async interrupt(...args: unknown[]) {
+      external.push(args);
+    },
+  };
+  expect(await interruptDirectoryTurn("s", "stale", connection, worker)).toBe(false);
+  expect(await interruptDirectoryTurn("s", "target", connection, worker)).toBe(true);
+  expect(external).toEqual([
+    ["s", undefined, { runId: "target", runtimeEpoch: 12 }, { keepGoal: true }],
+  ]);
+  expect(native).toEqual([]);
+  expect(await interruptDirectoryTurn("s", "native", undefined, worker)).toBe(true);
+  expect(native).toEqual([["s", "native"]]);
 });

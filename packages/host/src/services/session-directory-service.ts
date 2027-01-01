@@ -37,6 +37,8 @@ const denied = () => new DirectoryError(sessionAccessRevoked, "会话访问已�
 const invalid = () => new DirectoryError(-32602, "会话目录参数无效");
 
 export interface DirectoryAuthority {
+  /** Targeted interrupt, preserving Goal and the waiting queue. Never a Session-wide stop. */
+  interrupt?(sessionId: string, expectedRunId: string): Promise<boolean>;
   /** Only the Host's own sender can ask the local runtime about an interrupted turn. */
   verifyIdle?(sessionId: string): Promise<boolean>;
   /** Retain already staged files after the queue writer accepts their input. */
@@ -578,6 +580,10 @@ export class SessionDirectoryService {
         authority.assertCurrent();
         const model =
           change?.method === "updateSettings" ? (change.input.model ?? undefined) : undefined;
+        const action = change?.method === "queue" ? change.input.action : undefined;
+        const guideRunId = action?.kind === "guide" ? action.expectedRunId :
+          action?.kind === "enqueue" ? action.guideRunId : undefined;
+        if (guideRunId && !authority.interrupt) throw invalid();
         const inspecting = change?.method === "queue" && change.input.action.kind === "read";
         const grant = await authority.authorize(row, !!change && !inspecting, model);
         if (!grant) throw denied();
@@ -662,6 +668,15 @@ export class SessionDirectoryService {
             if (change && !inspecting) {
               for (const notify of listeners.get(change.input.hostId) ?? []) notify(projectId);
               if (change.method !== "queue") this.deps.changed?.(change.input.sessionId);
+            }
+            if (guideRunId) {
+              // The versioned write must win before an interrupt. A lost reply leaves
+              // the input on the durable queue. Never retry against a later turn.
+              authority.assertCurrent();
+              grant.assertCurrent();
+              if (!(await authority.interrupt!(sessionId, guideRunId)))
+                throw new DirectoryError(-32012, "引导未确认，请核对待发队列");
+              await check();
             }
             return result.result;
           default:

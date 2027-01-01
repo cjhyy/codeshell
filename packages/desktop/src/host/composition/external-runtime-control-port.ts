@@ -192,6 +192,7 @@ export function serveExternalRuntimeControl(
   };
   return {
     view: (id: string) => owner.view(id),
+    interrupt: owner.interrupt.bind(owner),
     append: (...args: Parameters<ExternalRuntimeLifecycle["append"]>) => owner.append(...args),
     workGeneration: (...args: Parameters<ExternalRuntimeLifecycle["workGeneration"]>) =>
       owner.workGeneration(...args),

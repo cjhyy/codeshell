@@ -217,6 +217,7 @@ export function ComposerBar({
   compact,
   children,
   onSend,
+  onGuide,
   sendLabel,
   sendDisabled,
   sending,
@@ -239,6 +240,7 @@ export function ComposerBar({
   compact?: boolean;
   children?: ReactNode;
   onSend?: () => void;
+  onGuide?: () => void;
   sendLabel: string;
   sendDisabled: boolean;
   sending?: boolean;
@@ -315,6 +317,17 @@ export function ComposerBar({
             </>
           ) : (
             controls || <View style={styles.fill} />
+          )}
+          {onGuide && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityHint={t("guideHint")}
+              disabled={sendDisabled}
+              onPress={onGuide}
+              style={[styles.control, sendDisabled && styles.inactive]}
+            >
+              <Text style={ui.ghostText}>{t("guideTurn")}</Text>
+            </Pressable>
           )}
           {onSend && (
             <Pressable
