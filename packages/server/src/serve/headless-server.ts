@@ -35,7 +35,9 @@ import { streamStaticFile } from "../static-files.js";
 import { sessionAttachmentPath } from "../desktop-web/session-attachment.js";
 import { connectionLogin, historyLogin, isHubHistoryMethod } from "./hub-session-history.js";
 import { createHubAuth } from "../hub/auth-http.js";
+import { WORKER_EPOCH_ENV } from "@cjhyy/code-shell-core/session-v2";
 import { answerHubBackground } from "./hub-run-settings.js";
+import { hubWorkerNotice, HUB_WORKER } from "./hub-worker-notices.js";
 import { declinePrivateApproval, finishHubDecision, routeHubDecision } from "./hub-session-decisions.js";
 import { ApprovalLeases, type HubApproval, type HubSubmission } from "../hub/approval-lease.js";
 import { HubUploads, hubJson, type PreparedHubUploads } from "../hub/uploads.js";
@@ -540,46 +542,8 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
       log("worker.frame_dropped", { reason: "not json", raw: previewLine(line) });
       return;
     }
-    if (message?.method === "host/sessionSubagents" && message.id === undefined) {
-      liveSource?.updateSubagents(message.params);
-      return;
-    }
-    if (message?.method === "host/sessionBackground" && message.id === undefined) {
-      liveSource?.background(message.params);
-      return;
-    }
-    if (message?.method === "host/teamSessionCreated") {
-      // Private worker frames never enter any client stream, including on failure.
-      if (message.id === undefined && message.jsonrpc === "2.0")
-        hubInputs?.registerMember(message.params);
-      return;
-    }
-    if (message?.method === "host/sessionIndexChanged") {
-      const ids = (message.params as { ids?: unknown } | undefined)?.ids;
-      if (
-        message.jsonrpc === "2.0" &&
-        message.id === undefined &&
-        Array.isArray(ids) &&
-        ids.length <= 512
-      ) {
-        const valid: string[] = [];
-        for (const id of ids) {
-          if (
-            typeof id === "string" &&
-            /^[A-Za-z0-9_.-]{1,128}$/.test(id) &&
-            id !== "." &&
-            !id.includes("..")
-          ) {
-            liveSource?.invalidate(id);
-            void sessionIndex?.changed(id).catch(() => {});
-            valid.push(id);
-          }
-        }
-        hubInputs?.directoryChanged(valid);
-      }
-      return;
-    }
-    if (hubInputs && answerHubBackground(bridge, message, hubInputs.hostRun)) return;
+    if (hubWorkerNotice(message, { live: liveSource, inputs: hubInputs, index: sessionIndex })) return;
+    if (hubInputs && answerHubBackground(bridge, message, hubInputs.hostRun, hubInputs.teams)) return;
     if (interceptWorkerRequest(message, line)) return;
     if (!message || message.id === undefined || message.method !== undefined) {
       if (hubAuth && message?.method === "agent/streamEvent") {
@@ -797,6 +761,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
       headlessWorkerEnv(process.env, {
         CODE_SHELL_BACKGROUND_ADMISSION: hubInputs ? "1" : undefined,
         CODE_SHELL_HUB_TEAM_SESSIONS: hubInputs ? "1" : undefined,
+        [WORKER_EPOCH_ENV]: hubInputs?.teams.workerStarted(HUB_WORKER),
         CODE_SHELL_NOTIFY_SESSION_INDEX: "1",
         CODE_SHELL_DATA_ROOT: workerDataRoot,
         CODE_SHELL_CAPABILITY_MODULES:
@@ -808,6 +773,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
     onSpawnFailed: () => workerUnavailable("agent worker could not start"),
     onSpawnError: () => workerUnavailable("agent worker could not start"),
     onExit: (info) => {
+      void hubInputs?.teams.workerExited(HUB_WORKER);
       liveSource?.workerExited();
       failPendingWorkerResponses("agent worker stopped");
       leases.clear();
