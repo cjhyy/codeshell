@@ -79,8 +79,14 @@ export function itemListing(filter: {
   };
 }
 
+// Match items_conversation so a steer never forces a scan through tool steps.
+export function conversationListing(sessionId: string, turnId: string): HistoryListing {
+  const base = itemListing({ sessionId, turnId });
+  return { ...base, where: base.where + " AND type IN ('userMessage','agentMessage')" };
+}
+
 /**
- * `items_summary_pending_v2`: what a summary shows besides the two messages.
+ * `items_summary_pending_v2`: what a summary shows besides the messages.
  * The condition is the index's own, so the planner can prove it applies.
  */
 export function pendingListing(sessionId: string, turnId: string): HistoryListing {

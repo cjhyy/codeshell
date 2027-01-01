@@ -1092,3 +1092,112 @@ test.each(["reconnect", "reload", "accepted", "unknown", "retired port", "change
     }
   },
 );
+
+function visibility(reads: MobileSessionReads, visible: boolean, n: number, extra = {}) {
+  const common = { subscriptionId: "directory", n, directoryVersion: n + 1 };
+  reads.observe({
+    type: "session.v2.notification",
+    ...(visible
+      ? {
+          method: "session-v2/session/upserted",
+          params: { ...common, session: row(sessionId, extra) },
+        }
+      : { method: "session-v2/session/removed", params: { ...common, hostId, sessionId } }),
+  } as MobileServerEvent);
+}
+
+test("a temporarily delisted selection opens afresh on return without replaying input", async () => {
+  const { reads, host, select, binds } = await fixture(true);
+  try {
+    await select();
+    const scope = await reads.inputScope(sessionId);
+    visibility(reads, false, 1);
+    await settle();
+    expect(reads.getSnapshot().selection?.phase).toBe("delisted");
+    expect(reads.getSnapshot().selection?.session).toBeUndefined();
+    expect(reads.isBound(sessionId)).toBe(false);
+    host.park.add(dir + "open");
+    visibility(reads, true, 2);
+    visibility(reads, true, 3);
+    await settle();
+    expect(host.count(dir + "open")).toBe(2);
+    expect(reads.getSnapshot().selection?.session).toBeUndefined();
+    host.release();
+    await settle();
+    expect(reads.isBound(sessionId)).toBe(true);
+    expect(binds).toEqual([sessionId, sessionId]);
+    expect(() => reads.assertInputScope(scope)).toThrow();
+    expect(host.count(dir + "submitInput")).toBe(0);
+  } finally {
+    reads.disconnect(true);
+  }
+});
+
+test("a directory upsert cannot reopen a revoked or replaced selection", async () => {
+  for (const action of ["revoke", "switch", "replace", "refuse"]) {
+    const { reads, host, select, binds } = await fixture(true);
+    try {
+      await select();
+      visibility(reads, false, 1);
+      await settle();
+      if (action === "revoke") reads.queueClient.revoke(sessionId);
+      if (action === "switch") await select("other");
+      if (action === "refuse")
+        host.answers[dir + "open"] = () => fail(-32010, "Session access revoked");
+      visibility(reads, true, 2, action === "replace" ? { createdAt: 99 } : {});
+      await settle();
+      visibility(reads, true, 3);
+      await settle();
+      expect(host.count(dir + "open")).toBe(action === "switch" || action === "refuse" ? 2 : 1);
+      expect(binds).toEqual(action === "switch" ? [sessionId, "other"] : [sessionId]);
+      if (action !== "switch") {
+        expect(reads.getSnapshot().selection?.phase).toBe("denied");
+        expect(reads.getSnapshot().selection?.session).toBeUndefined();
+        expect(reads.isBound(sessionId)).toBe(false);
+      }
+    } finally {
+      reads.disconnect(true);
+    }
+  }
+});
+
+test("an explicit full message read upgrades phone search without overwriting summary rows", async () => {
+  const { reads, host, select } = await fixture(true);
+  try {
+    const preview = { ...answer, text: { text: "头", truncated: true, totalLength: 6 } };
+    host.answers[dir + "open"] = () => ({
+      result: opened(sessionId, [{ ...turn, items: [user, preview] }]),
+    });
+    const offsets: number[] = [];
+    host.answers["session-v2/items/read"] = ({ range: { offset } }) => {
+      offsets.push(offset);
+      return {
+        result: {
+          data: [preview],
+          missing: [],
+          range: {
+            status: "ok",
+            field: "text",
+            text: offset ? "尾" : "头",
+            offset,
+            totalLength: 6,
+            end: !!offset,
+          },
+        },
+      };
+    };
+    await select();
+    const state = () => reads.getSnapshot().selection!.session!;
+    const message = state().visibleItems[1]!;
+    expect(offsets).toEqual([]);
+    expect(await reads.readMessage(message)).toEqual({ status: "ok", text: "头尾" });
+    expect(offsets).toEqual([0, 3]);
+    expect(state().visibleItems[1]).toMatchObject({ text: { text: "头尾" } });
+    expect(state().items[1]).toMatchObject({ text: { text: "头", truncated: true } });
+    reads.deselect();
+    await select();
+    expect(state().visibleItems[1]).toMatchObject({ text: { text: "头", truncated: true } });
+  } finally {
+    reads.disconnect(true);
+  }
+});

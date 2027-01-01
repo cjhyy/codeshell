@@ -345,6 +345,7 @@ test("a truncated answer reads its full UTF-8 text by address, discarding stale 
   });
   const value = feed({ items: [long], readRange });
   await render(controller(value));
+  expect(buttons("复制回复")).toHaveLength(0);
   await click(buttons("显示完整内容")[0]);
   await act(async () => {
     replies[0]!({
@@ -363,6 +364,10 @@ test("a truncated answer reads its full UTF-8 text by address, discarding stale 
     ["first-turn", "answer", { field: "text", offset: 6, length: 262144 }],
   ]);
   expect(text(byClass("msg", "assistant")[0])).toContain("你好世界");
+  expect(buttons("复制回复")).toHaveLength(1);
+  await render(controller({ ...value, items: [{ ...long, updatedOrdinal: 4 }] }));
+  expect(text(container)).not.toContain("你好世界");
+  expect(buttons("复制回复")).toHaveLength(0);
 
   await render(controller({ ...value, generation: "incarnation-2" }));
   await click(buttons("显示完整内容")[0]);

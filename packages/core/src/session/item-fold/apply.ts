@@ -282,15 +282,21 @@ export function listChildren(
   return ordered(snapshot, turnId).filter((item) => item.parentItemId === parentItemId);
 }
 
+/** Top-level messages beyond the original prompt include steers and in-run answers. */
+export function hasFollowUps(turn: Pick<TurnRow, "stats" | "firstUserItemId">): boolean {
+  return (turn.stats.byType.userMessage ?? 0) > (turn.firstUserItemId ? 1 : 0);
+}
+
 /**
- * The `summary` view of one turn: its first non-steer user message, its final
- * reply, and every question or approval still waiting. Message text is cut to
- * the summary budget; the full text stays behind `items/read`.
+ * A summary normally pairs the initial prompt and final reply. After a follow-up,
+ * keep the conversation in order so the final reply cannot answer the wrong prompt.
+ * Message text stays bounded; full text remains available through `items/read`.
  */
 export function summarizeTurn(snapshot: FoldSnapshot, turnId: string): SessionItem[] {
   const turn = snapshot.turns[turnId];
   if (!turn) return [];
   const items = ordered(snapshot, turnId);
+  const conversation = hasFollowUps(turn);
   let replyId = turn.finalAgentItemId;
   for (
     let i = items.length - 1;
@@ -301,9 +307,17 @@ export function summarizeTurn(snapshot: FoldSnapshot, turnId: string): SessionIt
     if (item.type === "agentMessage" && !item.parentItemId) replyId = item.itemId;
   }
   return items.flatMap((item): SessionItem[] => {
-    if (item.itemId === turn.firstUserItemId && item.type === "userMessage")
+    if (
+      item.type === "userMessage" &&
+      !item.parentItemId &&
+      (conversation || item.itemId === turn.firstUserItemId)
+    )
       return [{ ...item, text: summaryText(item.text, sessionItemLimits.summaryUserText) }];
-    if (item.itemId === replyId && item.type === "agentMessage")
+    if (
+      item.type === "agentMessage" &&
+      !item.parentItemId &&
+      (conversation || item.itemId === replyId)
+    )
       return [{ ...item, text: summaryText(item.text, sessionItemLimits.summaryAgentText) }];
     if (item.type === "notice" && !item.parentItemId && item.level === "error") return [item];
     return (item.type === "question" &&

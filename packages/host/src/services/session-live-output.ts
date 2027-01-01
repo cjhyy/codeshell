@@ -1,6 +1,7 @@
 import { CommandTails, type CommandChunk } from "./session-live-command.js";
 import {
   foldEvent,
+  hasFollowUps,
   sessionStatus,
   sessionSubagentControls,
   type SessionSubagentControl,
@@ -363,10 +364,15 @@ export class LiveOutput {
       };
       switch (item.type) {
         case "userMessage":
-          if (parentItemId || (turn && turn.firstUserItemId !== itemId)) return;
+          if (parentItemId || (turn && turn.firstUserItemId !== itemId && !hasFollowUps(turn)))
+            return;
           break;
         case "agentMessage":
-          if (parentItemId || (turn?.finalAgentItemId && turn.finalAgentItemId !== itemId)) return;
+          if (
+            parentItemId ||
+            (turn?.finalAgentItemId && turn.finalAgentItemId !== itemId && !hasFollowUps(turn))
+          )
+            return;
           break;
         case "notice":
           if (item.level !== "error") return;
