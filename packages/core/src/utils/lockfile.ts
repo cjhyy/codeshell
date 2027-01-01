@@ -126,24 +126,6 @@ export function isLockHeldInProcess(file: string, options?: LockfilePathOptions)
   return localLocks.has(lockKey(file, options));
 }
 
-/** Short synchronous CAS holders in another process may finish between attempts.
- * Never wait for this process: its async holder needs our event loop to release. */
-export function lockSyncWithBoundedRetry(file: string, options?: LockOptions): () => void {
-  const key = lockKey(file, options);
-  const delays = [5, 10, 20, 40];
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return lockSync(file, options);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      const delay = delays[attempt];
-      if ((code !== "ELOCKED" && code !== "EEXIST") || delay === undefined || localLocks.has(key))
-        throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
-    }
-  }
-}
-
 export async function unlock(file: string, options?: UnlockOptions): Promise<void> {
   const key = lockKey(file, options);
   await getLockfile().unlock(file, options);

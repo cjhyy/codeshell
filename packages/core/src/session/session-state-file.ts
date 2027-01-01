@@ -29,7 +29,7 @@ import { replaceFileAtomically } from "../utils/file-mutex.js";
 
 const stateCommitted = channel("codeshell.session.state-committed");
 const SESSION_STATE_LOCK_STALE_MS = 10_000;
-const FIELD_LOCK_WAIT_MS = 500;
+const PUBLICATION_LOCK_WAIT_MS = 500;
 /** Lock retry delays; CAS loops also make `length + 1` attempts. */
 export const SESSION_STATE_LOCK_RETRY_DELAYS_MS = [5, 10, 20, 40] as const;
 const syncSleepCell = new Int32Array(new SharedArrayBuffer(4));
@@ -92,18 +92,19 @@ export function writeStateAtomically(
 export function acquireStateLock(
   target: string,
   lockFs?: object,
-  mode: "default" | "fields" = "default",
+  mode: "default" | "fields" | "journal" = "default",
 ): (() => void) | undefined {
   // A reentrant/asynchronous holder in this process cannot release while we
   // synchronously wait, including when recording an output failure barrier.
   if (isLockHeldInProcess(target, { realpath: false })) return undefined;
   const lockPath = `${target}.lock`;
-  // Frequent title and usage saves can repeatedly overtake a field writer
+  // Frequent title and usage saves can repeatedly overtake a publisher
   // sleeping on the same exponential schedule. Spread short probes over a
   // bounded window. Keep run admission's existing asynchronous retry budget.
-  const deadline = mode === "fields" ? performance.now() + FIELD_LOCK_WAIT_MS : undefined;
+  const deadline = mode === "default" ? undefined : performance.now() + PUBLICATION_LOCK_WAIT_MS;
   for (let attempt = 0; ; attempt++) {
-    if (prepareLegacyStateLock(lockPath)) {
+    // Journal publication never removes a legacy file on the lock path.
+    if (mode === "journal" || prepareLegacyStateLock(lockPath)) {
       try {
         return lockSync(target, {
           ...(lockFs && { fs: lockFs }),
@@ -124,6 +125,13 @@ export function acquireStateLock(
     if (delay === undefined || delay <= 0) return undefined;
     sleepSync(delay);
   }
+}
+
+/** Keep contention retryable by the output policy without replaying an append. */
+export function acquireJournalStateLock(target: string): () => void {
+  const release = acquireStateLock(target, undefined, "journal");
+  if (!release) throw Object.assign(new Error("Session state lock contention"), { code: "ELOCKED" });
+  return release;
 }
 
 /** Recover only the old implementation's regular-file orphan lock. */

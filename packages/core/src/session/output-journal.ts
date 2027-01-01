@@ -28,7 +28,7 @@ import {
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { StreamEvent, TerminalReason, TranscriptEvent } from "../types.js";
-import { lockSyncWithBoundedRetry } from "../utils/lockfile.js";
+import { acquireJournalStateLock } from "./session-state-file.js";
 import {
   acknowledgeOutputCoverageAnchor,
   outputCoverageIncarnation,
@@ -1218,7 +1218,7 @@ export class SessionOutputJournal {
     let fd: number | undefined;
     let storage: SegmentedOutputFile | undefined;
     try {
-      release = lockSyncWithBoundedRetry(this.location.statePath, { realpath: false, retries: 0 });
+      release = acquireJournalStateLock(this.location.statePath);
       this.location.state = this.assertOwner(true).state;
       // Resolve the volume before materializing any output file. A platform
       // lookup failure must not strand a newly created, unadmitted journal.
@@ -1626,10 +1626,7 @@ export class SessionOutputJournal {
     events: readonly StreamEvent[],
     values: ReadonlyArray<Pick<RecordValue, "event" | "fragment"> & { eventEnd: boolean }>,
   ): string[] {
-    const release = lockSyncWithBoundedRetry(this.location.statePath, {
-      realpath: false,
-      retries: 0,
-    });
+    const release = acquireJournalStateLock(this.location.statePath);
     let fd: number | undefined;
     let storage: SegmentedOutputFile | undefined;
     let activeFd: number | undefined;
