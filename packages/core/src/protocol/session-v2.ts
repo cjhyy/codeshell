@@ -908,3 +908,4 @@ export * from "../session/digital-human-team.js";
 export * from "../session/digital-human-team-briefing.js";
 export * from "../session/team-mentions.js";
 export * from "../session/team-receipts.js";
+export * from "../session/work-order.js";
