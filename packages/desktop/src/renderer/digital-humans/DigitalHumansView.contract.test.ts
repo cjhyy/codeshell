@@ -17,6 +17,7 @@ const memorySection = readFileSync(
   "utf-8",
 );
 const libraryHook = readFileSync(join(import.meta.dir, "useDigitalHumansLibrary.ts"), "utf-8");
+const launch = readFileSync(join(import.meta.dir, "useDigitalHumanLaunch.ts"), "utf-8");
 const app = readFileSync(join(import.meta.dir, "..", "App.tsx"), "utf-8");
 const topBar = readFileSync(join(import.meta.dir, "..", "TopBar.tsx"), "utf-8");
 const sessionIdentity = readFileSync(
@@ -94,15 +95,21 @@ describe("DigitalHumansView contract", () => {
   test("summoning a team briefs every member with the roster it can reach", () => {
     // Members used to be created in mutual ignorance: no teammate Session ids
     // meant SendMessageToSession was unusable and a "team" saved only clicks.
-    expect(app).toContain("buildTeamBriefings");
+    expect(app).toContain("const startDigitalHuman = useDigitalHumanLaunch(");
+    expect(app).toContain("onUse={startDigitalHuman}");
+    expect(launch).toContain("buildTeamBriefings(team, roster, starterPrompt)");
     // The brief goes to the prompt (SessionState.sessionBrief), not the composer:
     // pre-filling the input box read as if the user had typed a spec, and one
     // stray edit or Enter destroyed it.
-    expect(app).toContain("sessionBrief: brief");
+    expect(launch).toContain("sessionBrief: brief");
     expect(app).not.toContain("text: briefing.text");
-    expect(app).toContain("teamRole: profileName === team.lead");
+    expect(launch).not.toContain("text: briefing.text");
+    const composer = launch.slice(launch.indexOf("setComposerDrafts(("));
+    expect(composer).toContain("text: starterPrompt");
+    expect(composer).not.toMatch(/text:\s*brief\b/);
+    expect(launch).toContain("teamRole: profileName === team.lead");
     // The lead is the Session the user talks to, so it gets activated.
-    expect(app).toContain("activate: index === leadIndex");
+    expect(launch).toContain("activate: index === leadIndex");
   });
 
   test("supports a discover-download-configure-start journey", () => {
@@ -116,8 +123,8 @@ describe("DigitalHumansView contract", () => {
     expect(source).toContain("downloadCuratedTeam");
     expect(source).toContain("marketplaceMode");
     expect(source).not.toContain("installAndSummon");
-    expect(app).toContain("workspaceProfile: profileName");
-    expect(app).toContain("setComposerDrafts");
+    expect(launch).toContain("workspaceProfile: profileName");
+    expect(launch).toContain("setComposerDrafts");
   });
 
   test("creates and edits a digital human with installed Skill assignment", () => {
@@ -336,15 +343,22 @@ describe("DigitalHumansView contract", () => {
     expect(app).toContain("digitalHumans.sessionBinding.cleared");
     // Non-chat full-screen views (sessions / approvals / runs / settings) reuse
     // this TopBar; session chrome must be absent there, not merely disabled.
-    // One flag drives project name, title, status dot and the switcher so they
-    // cannot drift apart again.
+    // Bot has its own contact header. Session settings only appear in
+    // local chat without that header, while workspace status stays available.
     // The IPC guard must not reject "" — a bare `!profileName` check made the
     // unbind path throw before the service ever saw it.
     expect(main).toContain('if (typeof profileName !== "string") {');
     expect(main).not.toContain('typeof profileName !== "string" || !profileName');
     expect(app).toContain("const sessionChromeVisible = !isPetSurface && isChatView;");
+    expect(app).toContain(
+      "const showSessionBinding = sessionChromeVisible && !cloudSelected && !botHeader;",
+    );
     expect(app).toMatch(
-      /workspaceProfiles={\s*sessionChromeVisible && !cloudSelected \? sessionWorkspaceProfiles : \[\]\s*}/,
+      /workspaceProfiles={\s*showSessionBinding \? sessionWorkspaceProfiles : \[\]\s*}/,
+    );
+    expect(app).toContain("showSessionBinding ? activeSessionSummary?.workspaceProfile : null");
+    expect(app).toContain(
+      "showSessionBinding ? sessionProfileChoice(activeSessionSummary) : undefined",
     );
     expect(app).toContain("statusAvailable={sessionChromeVisible && !cloudSelected}");
     expect(app).toMatch(
