@@ -22,12 +22,33 @@ const report = "手机号和昵称保留，只清空失效的验证码。";
 const answer = "注册页保留已填信息，错误提示放在验证码下方。";
 const review = "只检查输入框的错误提示，给我一版修改建议。";
 const summary = "在验证码框下方说明原因，焦点回到输入框。";
+const workflowGoal = "请按检查流程复核注册表单。";
+const verification = "请验证重试是否保留手机号和昵称。";
+const verified = "重试验证通过，已保留两项输入。";
+const reviewed = "前端检查和测试复核都已完成。";
 const calls = [];
-const textModels = { lead: "gpt-4o", web: "gpt-4.1-mini" };
+let workflowTurn = 0;
+const textModels = { lead: "gpt-4o", web: "gpt-4.1-mini", qa: "gpt-4o-mini" };
 const models = [];
 const scripted = {
   textModels,
   async seed(home) {
+    const team = join(home, "digital-human-teams", "review");
+    await mkdir(team, { recursive: true });
+    await writeFile(
+      join(team, "team.json"),
+      JSON.stringify({
+        id: "review",
+        name: "注册上线检查",
+        mode: "auto",
+        lead: "lead",
+        members: ["lead", "web", "qa"],
+        workflow: [
+          { members: ["web"], task: "检查注册表单实现。" },
+          { members: ["qa"], task: "复核表单重试。" },
+        ],
+      }),
+    );
     for (const [name, label] of Object.entries(people)) {
       const path = join(home, "profiles", name);
       await mkdir(path, { recursive: true });
@@ -65,6 +86,24 @@ const scripted = {
     models.push(body.model);
     if (role === "web" && all.includes(issue)) return { marker: "direct", text: answer };
     if (role === "web" && all.includes(assignment)) return { marker: "member", text: report };
+    if (role === "qa" && all.includes(verification)) return { marker: "verified", text: verified };
+    if (role === "lead" && all.includes(workflowGoal)) {
+      const turn = workflowTurn++;
+      const tool = (name, args) => ({ marker: name, call: { id: "review_" + turn, name, args } });
+      if (turn === 0) return tool("ToolSearch", { query: "select:SendMessageToSession" });
+      if (turn === 1 || (all.includes(report) && !all.includes(verification))) {
+        const actor = turn === 1 ? "web" : "qa";
+        const id = new RegExp(
+          people[actor] + " — Session id " + String.fromCharCode(96) + "([a-zA-Z0-9_.-]+)",
+        ).exec(all)?.[1];
+        assert(id, "Workflow lead is bound to its member");
+        return tool("CallTool", {
+          name: "SendMessageToSession",
+          args: { target_session_id: id, message: actor === "web" ? assignment : verification },
+        });
+      }
+      return { marker: "review", text: all.includes(verified) ? reviewed : "等待检查结果。" };
+    }
     if (role === "lead" && all.includes("再确认一次"))
       return { marker: "follow-up", text: "已核对，原有表单信息会保留。" };
     if (role === "lead") {
@@ -224,13 +263,47 @@ try {
   await shot("private");
   assert.equal(calls.filter((role) => role === "web").length, 2);
   assert(!calls.includes("qa"));
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await button("发起群聊").click();
+  await button("我的团队").click();
+  await shot("templates");
+  await sheet.getByText("注册上线检查", { exact: true }).click();
+  await box.fill(workflowGoal);
+  assert.equal(await button("选择回复成员").count(), 0);
+  await button("发送").click();
+  await page
+    .locator(".messages")
+    .getByText(reviewed, { exact: false })
+    .first()
+    .waitFor({ timeout: 40000 });
+  await button("停止").waitFor({ state: "hidden" });
+  await page.locator(".bc-title").click();
+  await sheet.locator(".bc-steps").waitFor();
+  assert.deepEqual(await sheet.locator(".bc-steps li").allTextContents(), [
+    "1前端工程师",
+    "2测试工程师",
+  ]);
+  assert.equal(await sheet.locator("[data-bot-task]").count(), 2);
+  await shot("workflow");
+  await sheet.locator('[data-bot-task="qa"]').click();
+  await page.locator(".messages").getByText(verified, { exact: false }).first().waitFor();
+  await shot("task");
+  await page.getByRole("button", { name: /返回群聊/ }).click();
+  await page.locator(".messages").getByText(reviewed, { exact: false }).first().waitFor();
+  await page.locator(".bc-title").click();
+  await sheet.getByRole("button", { name: "单聊 · 前端工程师", exact: true }).click();
+  await page.locator(".messages").getByText(answer, { exact: false }).first().waitFor();
+  assert.deepEqual(
+    calls.filter((role) => role !== "lead"),
+    ["web", "web", "web", "qa"],
+  );
   assert.deepEqual(
     models,
     calls.map((role) => textModels[role]),
   );
   assert.deepEqual(
     inputs.map((i) => i.kind),
-    ["direct", "group", "reply"],
+    ["direct", "group", "reply", "team"],
   );
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);

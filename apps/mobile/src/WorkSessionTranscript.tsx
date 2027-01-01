@@ -16,7 +16,7 @@ import { ActivityIndicator, StyleSheet, FlatList, Pressable, Text, View } from "
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { usePhoneLanguage } from "./phone-language";
 import { ReadStatus } from "./ReadStatus";
-import { BotContext, BotItem } from "./BotChats";
+import { BotContext, BotItem, botOutgoing } from "./BotChats";
 import { WorkItem, type WorkItemProps } from "./WorkItemView";
 import { workScreen } from "./work-session-state";
 import { MarkdownBody } from "./MarkdownBody";
@@ -345,9 +345,10 @@ function Turns({
 
 function PendingInput({ input, verify }: { input: Optimistic; verify?: () => void }) {
   const { t } = usePhoneLanguage();
+  const bot = useContext(BotContext);
   return (
     <View style={[styles.row, styles.owner]}>
-      <View style={styles.bubble}>
+      <View style={[styles.bubble, bot && botOutgoing]}>
         {typeof input.input.text === "string" && <MarkdownBody text={input.input.text} done />}
         <Text style={ui.muted}>
           {input.status === "accepted"
@@ -440,7 +441,7 @@ const Turn = memo(function Turn({
             {t("incomingTask")}
           </Text>
         )}
-        {first && <WorkItem item={first} {...shared} />}
+        {first && <WorkItem item={first} incoming={turn.trigger === "hostMessage"} {...shared} />}
         {(missing > 0 || unplaced) && (
           <GroupLine
             title={[

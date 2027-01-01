@@ -13,6 +13,7 @@ import {
   matchingChats,
   chatMentions,
   groupChoice,
+  groupInfo,
   contactLabels,
   templateChoice,
   type BotPerson,
@@ -554,6 +555,106 @@ export function BotTaskBar({ chat, open }: { chat: BotChat; open(id: string): vo
   );
 }
 
+function GroupDetails({
+  bots,
+  chat,
+  open,
+  start,
+  close,
+}: Navigation & { chat: BotChat; close(): void }) {
+  const t = useCopy();
+  const { members, steps, tasks } = groupInfo(chat, bots.chats, bots.unavailable, t);
+  return (
+    <>
+      <View style={styles.infoHeading}>
+        <Text style={styles.name} accessibilityRole="header">
+          {t("群成员", "Members")}
+        </Text>
+        <Text style={[ui.muted, { flexShrink: 1 }]}>
+          {t("点击头像单聊", "Tap a member to message")}
+        </Text>
+      </View>
+      <View style={styles.people}>
+        {members.map(({ person, label, direct, role }) => {
+          const disabled = !direct?.enabled && !direct?.row;
+          return (
+            <Pressable
+              key={person.name}
+              accessibilityRole="button"
+              accessibilityLabel={[t("单聊", "Message"), label, role].filter(Boolean).join(" · ")}
+              accessibilityState={{ disabled }}
+              disabled={disabled}
+              onPress={() => {
+                close();
+                if (direct?.row) open(direct.row.sessionId);
+                else if (direct?.resumeKey && direct.draft)
+                  start(bots.projectId!, direct.draft, direct.title, direct.resumeKey);
+                else start(bots.projectId!, { kind: "direct", profile: person.name }, label);
+              }}
+              style={({ pressed }) => [
+                styles.person,
+                pressed && styles.pressed,
+                disabled && { opacity: 0.5 },
+              ]}
+            >
+              <Portrait people={[person]} size={46} />
+              <Text numberOfLines={2} style={styles.personName}>
+                {label}
+              </Text>
+              {!!role && <Text style={[styles.highlight, styles.role]}>{role}</Text>}
+            </Pressable>
+          );
+        })}
+      </View>
+      {!!steps?.length && (
+        <>
+          <View style={styles.infoHeading}>
+            <Text style={styles.name} accessibilityRole="header">
+              {t("协作顺序", "Workflow")}
+            </Text>
+          </View>
+          {steps.map((step, i) => (
+            <View key={i} style={[ui.row, { marginHorizontal: 18, marginBottom: 8, gap: 10 }]}>
+              <Text style={[styles.highlight, styles.role]}>{i + 1}</Text>
+              <Text style={[ui.text, { flexShrink: 1 }]}>{step}</Text>
+            </View>
+          ))}
+        </>
+      )}
+      {!!tasks.length && (
+        <>
+          <View style={styles.infoHeading}>
+            <Text style={styles.name} accessibilityRole="header">
+              {t("群内任务", "Group tasks")}
+            </Text>
+          </View>
+          {tasks.map(({ person, label, row, status, waiting }) => (
+            <PersonRow
+              key={row.sessionId}
+              title={label}
+              people={[person]}
+              caption={"@" + person.name}
+              hint={t("群内任务", "Group task") + " · " + status}
+              end={
+                <View style={[ui.row, { maxWidth: "45%", gap: 2 }]}>
+                  <Text style={[ui.muted, { flexShrink: 1 }, waiting && { color: colors.warn }]}>
+                    {status}
+                  </Text>
+                  <Feather name="chevron-right" color={colors.muted} size={14} />
+                </View>
+              }
+              onPress={() => {
+                close();
+                open(row.sessionId);
+              }}
+            />
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+
 export function BotInfo({ bots, start, open }: Navigation) {
   const t = useCopy();
   const [shown, show] = useState(false);
@@ -583,55 +684,29 @@ export function BotInfo({ bots, start, open }: Navigation) {
               <Text style={ui.title}>{chat.title}</Text>
               {!!chat.description && <Text style={ui.muted}>{chat.description}</Text>}
             </View>
-            {group
-              ? chat.people.map((actor, i) => {
-                  const direct = bots.chats.find(
-                    (c) => c.kind === "direct" && c.people[0]?.name === actor.name,
-                  );
-                  return (
-                    <PersonRow
-                      key={actor.name}
-                      people={[actor]}
-                      title={actor.label}
-                      caption={"@" + actor.name}
-                      end={
-                        <Text style={ui.muted}>
-                          {!i
-                            ? t("团长", "Lead")
-                            : bots.unavailable.includes(actor.name)
-                              ? t("不可用", "Unavailable")
-                              : t("单聊", "Message")}
-                        </Text>
-                      }
-                      disabled={!direct?.enabled && !direct?.row}
-                      onPress={() => {
-                        show(false);
-                        if (direct?.row) open(direct.row.sessionId);
-                        else if (direct?.resumeKey && direct.draft)
-                          start(bots.projectId!, direct.draft, direct.title, direct.resumeKey);
-                        else
-                          start(
-                            bots.projectId!,
-                            { kind: "direct", profile: actor.name },
-                            actor.label,
-                          );
-                      }}
-                    />
-                  );
-                })
-              : chat.history.map((row) => (
-                  <PersonRow
-                    key={row.sessionId}
-                    title={row.title}
-                    caption={botStamp(row.lastActivityAt)}
-                    people={chat.people}
-                    active={row.sessionId === chat.row?.sessionId}
-                    onPress={() => {
-                      show(false);
-                      open(row.sessionId);
-                    }}
-                  />
-                ))}
+            {group ? (
+              <GroupDetails
+                bots={bots}
+                start={start}
+                open={open}
+                chat={chat}
+                close={() => show(false)}
+              />
+            ) : (
+              chat.history.map((row) => (
+                <PersonRow
+                  key={row.sessionId}
+                  title={row.title}
+                  caption={botStamp(row.lastActivityAt)}
+                  people={chat.people}
+                  active={row.sessionId === chat.row?.sessionId}
+                  onPress={() => {
+                    show(false);
+                    open(row.sessionId);
+                  }}
+                />
+              ))
+            )}
           </ScrollView>
           {!group && chat.enabled && (
             <Action
@@ -727,6 +802,14 @@ export function BotMentions({
   );
 }
 
+/** Pending and confirmed messages keep the same colour during delivery. */
+export const botOutgoing = {
+  backgroundColor: light ? "#c5f2d5" : "#23553f",
+  borderRadius: 13,
+  borderTopRightRadius: 3,
+  borderBottomRightRadius: 13,
+};
+
 export const BotContext = createContext<BotTranscript | undefined>(undefined);
 export function BotWelcome({ chat }: { chat: BotChat }) {
   const t = useCopy();
@@ -819,6 +902,36 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
 }
 
 const styles = StyleSheet.create({
+  infoHeading: {
+    ...ui.row,
+    justifyContent: "space-between",
+    gap: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    marginHorizontal: 16,
+    marginTop: 10,
+    paddingTop: 16,
+    paddingBottom: 10,
+  },
+  people: { flexDirection: "row", flexWrap: "wrap", paddingHorizontal: 12, paddingBottom: 6 },
+  person: {
+    width: "25%",
+    minWidth: 76,
+    paddingHorizontal: 3,
+    paddingVertical: 7,
+    gap: 5,
+    alignItems: "center",
+    borderRadius: 10,
+  },
+  personName: { color: colors.text, fontSize: 14, textAlign: "center" },
+  role: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.ok,
+    paddingHorizontal: 6,
+    borderRadius: 5,
+    overflow: "hidden",
+  },
   taskBar: {
     minHeight: 44,
     paddingHorizontal: 14,

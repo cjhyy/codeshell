@@ -1801,29 +1801,37 @@ export function Workbench({
                   className="composer-run-status"
                   role="status"
                   data-state={
-                    blockingApprovals.length ? "waiting" : running ? "running" : undefined
+                    bots?.awaiting
+                      ? undefined
+                      : blockingApprovals.length
+                        ? "waiting"
+                        : running
+                          ? "running"
+                          : undefined
                   }
                 >
-                  {controller.sendBlockedReason ||
-                    (controller.uncertain
-                      ? translate("checkingDelivery")
-                      : uploading
-                        ? controller.host === "desktop"
-                          ? translate("sending")
-                          : translate("uploadingAttachments")
-                        : blockingApprovals.length
-                          ? queuedCount
-                            ? translate("awaitingApprovalQueued", { count: queuedCount })
-                            : translate("awaitingApproval")
-                          : running
+                  {bots?.awaiting
+                    ? ""
+                    : controller.sendBlockedReason ||
+                      (controller.uncertain
+                        ? translate("checkingDelivery")
+                        : uploading
+                          ? controller.host === "desktop"
+                            ? translate("sending")
+                            : translate("uploadingAttachments")
+                          : blockingApprovals.length
                             ? queuedCount
-                              ? translate("processingQueued", { count: queuedCount })
-                              : queueing
-                                ? translate("processingCanQueue")
-                                : translate("processing")
-                            : approvals.length
-                              ? translate("questionsLater")
-                              : "")}
+                              ? translate("awaitingApprovalQueued", { count: queuedCount })
+                              : translate("awaitingApproval")
+                            : running
+                              ? queuedCount
+                                ? translate("processingQueued", { count: queuedCount })
+                                : queueing
+                                  ? translate("processingCanQueue")
+                                  : translate("processing")
+                              : approvals.length
+                                ? translate("questionsLater")
+                                : "")}
                 </span>
                 {controller.compaction?.message && (
                   <span role="status">{controller.compaction.message}</span>

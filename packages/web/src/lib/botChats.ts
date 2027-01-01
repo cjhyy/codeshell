@@ -35,6 +35,7 @@ export type BotChat = {
   enabled: boolean;
   active: boolean;
   stepCount?: number;
+  steps?: string[][];
   preview?: string;
   draft?: BotStart;
   /** Presence only. The text and files never leave the device's draft store. */
@@ -110,6 +111,48 @@ export function botMemberChat(chats: readonly BotChat[], activeId?: string): Bot
       active: true,
     };
   }
+}
+
+/** Keep two destinations per member distinct. A contact always opens
+ * privately. A task opens only its listed address within the active group.
+ * The workflow is the announced sequence, not an inferred progress bar. */
+export function groupInfo(
+  chat: BotChat,
+  chats: readonly BotChat[],
+  unavailable: readonly string[],
+  t: (zh: string, en: string) => string,
+) {
+  const names = contactLabels(chat.people);
+  const members = chat.people.map((person, index) => {
+    const direct = chats.find((c) => c.kind === "direct" && c.people[0]?.name === person.name);
+    const label = names.get(person.name) ?? person.label;
+    const role = !index
+      ? t("团长", "Lead")
+      : unavailable.includes(person.name)
+        ? t("不可用", "Unavailable")
+        : "";
+    return { person, direct, label, role };
+  });
+  const steps = chat.steps?.map((step) =>
+    step.map((id) => names.get(id) ?? id).join(t("、", ", ")),
+  );
+  const tasks = members.flatMap(({ person, label }) => {
+    const row = chat.tasks?.find((task) => task.name === person.name)?.row;
+    if (!row || unavailable.includes(person.name)) return [];
+    const status = row.pendingApprovals
+      ? t("等待审批", "Needs approval")
+      : row.pendingQuestions
+        ? t("等待回答", "Needs an answer")
+        : row.runState === "running"
+          ? t("正在回复…", "Replying…")
+          : row.runState === "waiting"
+            ? t("等待中", "Waiting")
+            : row.runState === "failed"
+              ? t("任务失败", "Failed")
+              : t("查看记录", "View history");
+    return [{ person, label, row, status, waiting: !!botPending(row) }];
+  });
+  return { members, steps, tasks };
 }
 
 export function groupChoice(
@@ -279,6 +322,7 @@ export function projectChats({
             }
           : undefined,
       stepCount: active ? group?.steps?.length : undefined,
+      steps: active ? group?.steps : undefined,
       preview: excerpt?.(row),
     });
   }

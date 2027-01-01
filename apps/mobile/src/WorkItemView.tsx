@@ -1,5 +1,5 @@
 import { readHubField, type HubFieldRead } from "@codeshell/account-ui/hub-session/range";
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { memo, useContext, useEffect, useState, type ReactNode } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
@@ -19,9 +19,8 @@ import {
   itemTitle,
   workItemKind,
 } from "./work-turns";
-import { BotContext } from "./BotChats";
-import { useContext } from "react";
-import { colors, ui, light } from "./theme";
+import { BotContext, botOutgoing } from "./BotChats";
+import { colors, ui } from "./theme";
 
 type Read = Pick<RemoteApp["workSessionRead"], "readItem" | "readRange" | "readMessage">;
 type Of<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
@@ -29,6 +28,7 @@ type ChangedFile = NonNullable<Of<"fileChange">["files"]>[number];
 
 export type WorkItemProps = {
   item: SessionItem;
+  incoming?: boolean;
   read: Read;
   sessionId: string;
   hostId?: string;
@@ -60,6 +60,7 @@ export const WorkItem = memo(function WorkItem(props: WorkItemProps) {
 
 function Message({
   item,
+  incoming,
   read,
   sessionId,
   hostId,
@@ -90,16 +91,7 @@ function Message({
     >
       <View
         style={
-          owner
-            ? [
-                styles.bubble,
-                bot && {
-                  backgroundColor: light ? "#c5f2d5" : "#23553f",
-                  borderRadius: 13,
-                  borderTopRightRadius: 3,
-                },
-              ]
-            : undefined
+          owner ? [styles.bubble, bot && (incoming ? styles.incoming : botOutgoing)] : undefined
         }
       >
         <MarkdownBody
@@ -480,6 +472,7 @@ const styles = StyleSheet.create({
   fullMessage: { minHeight: 44, justifyContent: "center", alignSelf: "flex-start" },
   row: { paddingHorizontal: 16, paddingVertical: 7 },
   owner: { alignItems: "flex-end" },
+  incoming: { backgroundColor: colors.panelAlt, borderRadius: 12, borderBottomRightRadius: 12 },
   bubble: {
     maxWidth: "92%",
     backgroundColor: colors.userBubble,

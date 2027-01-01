@@ -10,6 +10,7 @@ import {
   chatMentions,
   contactLabels,
   groupChoice,
+  groupInfo,
   matchingChats,
   templateChoice,
   type BotChat,
@@ -434,6 +435,78 @@ export function BotTaskBar({ bots, open }: Go) {
   );
 }
 
+function GroupDetails({ bots, start, open, chat, close }: Go & { chat: BotChat; close(): void }) {
+  const t = useCopy();
+  const { members, steps, tasks } = groupInfo(chat, bots.chats, bots.unavailable, t);
+  return (
+    <>
+      <h3 className="bc-info-heading">
+        {t("群成员", "Members")}
+        <small>{t("点击头像单聊", "Choose a member to message")}</small>
+      </h3>
+      <div className="bc-people">
+        {members.map(({ person, label, direct, role }) => (
+          <button
+            key={person.name}
+            type="button"
+            disabled={!direct?.enabled && !direct?.row}
+            title={label + " · @" + person.name}
+            aria-label={[t("单聊", "Message"), label, role].filter(Boolean).join(" · ")}
+            onClick={() => {
+              if (direct?.row) open(direct.row.sessionId);
+              else if (direct?.resumeKey && direct.draft)
+                start(bots.projectId!, direct.draft, direct.title, direct.resumeKey);
+              else start(bots.projectId!, { kind: "direct", profile: person.name }, label);
+              close();
+            }}
+          >
+            <BotAvatar people={[person]} />
+            <span>{label}</span>
+            {role && <small>{role}</small>}
+          </button>
+        ))}
+      </div>
+      {steps?.length ? (
+        <>
+          <h3 className="bc-info-heading">{t("协作顺序", "Workflow")}</h3>
+          <ol className="bc-steps">
+            {steps.map((step, i) => (
+              <li key={i}>
+                <span aria-hidden="true">{i + 1}</span>
+                {step}
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : null}
+      {!!tasks.length && (
+        <>
+          <h3 className="bc-info-heading">{t("群内任务", "Group tasks")}</h3>
+          {tasks.map(({ person, label, row, status, waiting }) => (
+            <button
+              type="button"
+              key={row.sessionId}
+              data-bot-task={person.name}
+              className="bc-row bc-task"
+              onClick={() => {
+                open(row.sessionId);
+                close();
+              }}
+            >
+              <BotAvatar people={[person]} />
+              <span>
+                <b>{label}</b>
+                <small>@{person.name}</small>
+              </span>
+              <small data-waiting={waiting}>{status} ›</small>
+            </button>
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+
 export function BotTitle({ bots, start, open }: Go) {
   const t = useCopy();
   const [details, setDetails] = React.useState(false);
@@ -494,61 +567,33 @@ export function BotTitle({ bots, start, open }: Go) {
             {chat.description && <p>{chat.description}</p>}
           </div>
           <div className="bc-scroll">
-            {group
-              ? chat.people.map((actor, i) => {
-                  const direct = bots.chats.find(
-                    (c) => c.kind === "direct" && c.people[0]?.name === actor.name,
-                  );
-                  return (
-                    <button
-                      className="bc-row"
-                      key={actor.name}
-                      disabled={!direct?.enabled && !direct?.row}
-                      onClick={() => {
-                        if (direct?.row) open(direct.row.sessionId);
-                        else if (direct?.resumeKey && direct.draft)
-                          start(bots.projectId!, direct.draft, direct.title, direct.resumeKey);
-                        else
-                          start(
-                            bots.projectId!,
-                            { kind: "direct", profile: actor.name },
-                            actor.label,
-                          );
-                        setDetails(false);
-                      }}
-                    >
-                      <BotAvatar people={[actor]} />
-                      <span>
-                        <b>{actor.label}</b>
-                        <small>@{actor.name}</small>
-                      </span>
-                      <small>
-                        {i === 0
-                          ? t("团长", "Lead")
-                          : bots.unavailable.includes(actor.name)
-                            ? t("不可用", "Unavailable")
-                            : t("单聊", "Message")}
-                      </small>
-                    </button>
-                  );
-                })
-              : chat.history.map((row) => (
-                  <button
-                    className="bc-row"
-                    key={row.sessionId}
-                    aria-current={row.sessionId === chat.row?.sessionId || undefined}
-                    onClick={() => {
-                      open(row.sessionId);
-                      setDetails(false);
-                    }}
-                  >
-                    <WorkbenchIcon name="history" />
-                    <span>
-                      <b>{row.title}</b>
-                    </span>
-                    <small>{botStamp(row.lastActivityAt)}</small>
-                  </button>
-                ))}
+            {group ? (
+              <GroupDetails
+                bots={bots}
+                start={start}
+                open={open}
+                chat={chat}
+                close={() => setDetails(false)}
+              />
+            ) : (
+              chat.history.map((row) => (
+                <button
+                  className="bc-row"
+                  key={row.sessionId}
+                  aria-current={row.sessionId === chat.row?.sessionId || undefined}
+                  onClick={() => {
+                    open(row.sessionId);
+                    setDetails(false);
+                  }}
+                >
+                  <WorkbenchIcon name="history" />
+                  <span>
+                    <b>{row.title}</b>
+                  </span>
+                  <small>{botStamp(row.lastActivityAt)}</small>
+                </button>
+              ))
+            )}
           </div>
           {!group && chat.enabled && (
             <footer>

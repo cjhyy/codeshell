@@ -6,6 +6,7 @@ import {
   botWaiting,
   chatMentions,
   groupChoice,
+  groupInfo,
   matchingChats,
   projectChats,
 } from "./botChats.js";
@@ -190,4 +191,21 @@ test("a group's caption includes its live member work without losing the draft m
     running: false,
     preview: "Needs your attention",
   });
+});
+
+test("group details separate contact chats and their actual tasks, and show only the announced order", () => {
+  const chats = projectChats({
+    ...source,
+    activeId: "group",
+    rows: [lead, member, row("private", "web", 2)],
+    group: { ...group, steps: [["qa", "web"], ["web"]] },
+  });
+  const active = chats.find((c) => c.active)!;
+  const t = (_zh: string, en: string) => en;
+  const info = groupInfo(active, chats, [], t);
+  expect(info.members.map(({ label }) => label)).toEqual(["负责人", "工程师 · qa", "工程师 · web"]);
+  expect(info.members.at(-1)?.direct?.row?.sessionId).toBe("private");
+  expect(info.tasks.map(({ row }) => row.sessionId)).toEqual(["member"]);
+  expect(info.steps).toEqual(["工程师 · qa, 工程师 · web", "工程师 · web"]);
+  expect(groupInfo(active, chats, ["web"], t).tasks).toEqual([]);
 });

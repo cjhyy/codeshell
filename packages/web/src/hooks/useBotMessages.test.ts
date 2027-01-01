@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
 import type { WorkSelection } from "./mobileSessionReads.js";
-import { withBotMessages } from "./useBotMessages.js";
+import { botReceiptIds, withBotMessages } from "./useBotMessages.js";
 
 const roster = {
   leadSessionId: "lead",
@@ -59,4 +59,29 @@ test("folded mobile groups surface only identified top-level receipts without re
     const changed = { ...selection, phase };
     expect(withBotMessages(changed, roster)).toBe(changed);
   }
+});
+
+test("deferred member results are requested once by verified address, excluding other work", () => {
+  const deferred = { ...reply, result: undefined } as SessionItem;
+  const rows = [
+    {
+      ...deferred,
+      itemId: "other",
+      description: "Reply to message session-message-1 from Session stranger: hello",
+    },
+    { ...deferred, itemId: "nested", parentItemId: "x" },
+    { ...deferred, itemId: "busy", status: "inProgress" },
+    { ...reply, itemId: "complete" },
+    deferred,
+    { type: "toolCall", itemId: "unrelated", toolName: "Bash", args: { value: {} } },
+    {
+      type: "toolCall",
+      itemId: "dispatch",
+      toolName: "CallTool",
+      args: { value: { name: "SendMessageToSession" } },
+    },
+  ] as SessionItem[];
+  expect(botReceiptIds(rows, roster)).toEqual(["dispatch", "reply"]);
+  const many = Array.from({ length: 80 }, (_, i) => ({ ...deferred, itemId: String(i) }));
+  expect(botReceiptIds(many, roster)).toHaveLength(8);
 });

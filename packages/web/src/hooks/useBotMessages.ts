@@ -48,6 +48,26 @@ function isDispatch(item: SessionItem) {
   );
 }
 
+/** A deferred list page can omit the member's result as well as the
+ * dispatch. Only fetch replies addressed to this group's verified roster. */
+export function botReceiptIds(items: readonly SessionItem[], receipts: Receipts) {
+  const dispatches: string[] = [];
+  const replies: string[] = [];
+  for (const item of items) {
+    if (item.parentItemId) continue;
+    if (dispatches.length < 8 && isDispatch(item)) dispatches.push(item.itemId);
+    else if (
+      replies.length < 8 &&
+      item.type === "subAgent" &&
+      !item.result?.text &&
+      !item.error?.text &&
+      teamExchange(item, receipts)?.report
+    )
+      replies.push(item.itemId);
+  }
+  return [...dispatches, ...replies];
+}
+
 /** A group needs the member's reply even on a phone with folded process
  * details. Read a bounded recent window through the selected Session view.
  * No subscription changes, no new reader, no full results of unrelated tools. */
@@ -70,21 +90,22 @@ export function useBotMessages(client: SessionClient, selection?: WorkSelection,
       .filter(
         (turn) =>
           turn.stats.subAgents &&
-          (turn.itemsView === "summary" || turn.itemsView === "notLoaded") &&
+          turn.itemsView !== "full" &&
           !state.expanded.includes(turn.turnId),
       );
   const key =
     turns &&
-    JSON.stringify(
+    JSON.stringify([
+      receipts?.roster.map((actor) => actor.sessionId),
       turns.map((turn) => [
         turn.turnId,
         turn.stats.subAgents,
         turn.stats.backgroundRunning,
         turn.status,
       ]),
-    );
+    ]);
   useEffect(() => {
-    if (!turns || !turns.length || client.selectedSessionId !== id) return;
+    if (!receipts || !turns || !turns.length || client.selectedSessionId !== id) return;
     const view = client.current;
     if (!view) return;
     let live = true;
@@ -97,10 +118,7 @@ export function useBotMessages(client: SessionClient, selection?: WorkSelection,
       for (const { turnId } of turns) {
         if (!current()) break;
         const page = await view.listItems({ turnId, deferOutput: true });
-        const itemIds = page.data
-          .filter(isDispatch)
-          .slice(0, 8)
-          .map((item) => item.itemId);
+        const itemIds = botReceiptIds(page.data, receipts);
         if (current() && itemIds.length) await view.readItems({ turnId, itemIds });
       }
     };

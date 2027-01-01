@@ -743,7 +743,13 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   if (botMode && parallel) await checkBotMode(group, composer, draft);
   await win.reload();
   await group.getByText(decision).first().waitFor({ timeout: 25_000 });
-  await showProject();
+  // The full parallel-mode tour explicitly switches back to Session.
+  // The remaining Bot cases must restore their compact chat and sidebar.
+  if (botMode && !parallel) {
+    await win.locator('[data-navigation-mode="bot"][aria-pressed="true"]').waitFor();
+    await win.locator('[data-bot-row^="group:"][aria-current="page"]').waitFor();
+    await checkChatBar("group");
+  } else await showProject();
   await group.locator("[data-team-members]").click();
   await win.locator("[data-team-member]").nth(2).waitFor();
   await progress(assignments.length).waitFor();

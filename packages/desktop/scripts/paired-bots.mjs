@@ -164,6 +164,11 @@ export async function checkPairedBots({
     await unopened.waitFor({ state: "hidden" });
     await win.locator("[data-team-member]").filter({ hasText: roles.qa }).waitFor();
     await page.locator(".messages").getByText(decision, { exact: false }).first().waitFor();
+    await page
+      .locator('.bc-exchange[data-kind="reply"]')
+      .filter({ hasText: "已复现。输错一次验证码" })
+      .first()
+      .waitFor();
     await shot("from-desktop");
     const unsent = "断线前的群聊草稿";
     await box.fill(unsent);
@@ -171,7 +176,9 @@ export async function checkPairedBots({
       await page.locator(".bc-list .bc-note[role=status]").waitFor();
       await page.locator("[data-bot-mode] .composer textarea:visible").waitFor();
       assert.equal(await box.inputValue(), unsent);
-      assert(await button("发送").isDisabled());
+      const submit = page.locator(".composer-submit-group button:visible");
+      assert((await submit.count()) > 0);
+      assert.equal(await page.locator(".composer-submit-group button:visible:enabled").count(), 0);
       assert.equal(await page.locator(".turn-line:visible").count(), 0);
       assert.doesNotMatch(
         await page.locator(".messages").innerText(),
@@ -180,6 +187,23 @@ export async function checkPairedBots({
       await shot("offline");
     });
     await button("选择回复成员").waitFor({ timeout: 30000 });
+    assert.equal(await box.inputValue(), unsent);
+    await page.locator(".bc-title").click();
+    const task = sheet.locator('[data-bot-task="qa"]');
+    await task.waitFor();
+    await shot("members");
+    await task.click();
+    const back = page.getByRole("button", { name: /返回群聊/ });
+    await back.waitFor();
+    await page
+      .locator(".messages")
+      .getByText("已复现。输错一次验证码", { exact: false })
+      .first()
+      .waitFor();
+    assert.equal(await box.inputValue(), "");
+    await shot("task");
+    await back.click();
+    await button("选择回复成员").waitFor();
     assert.equal(await box.inputValue(), unsent);
     await box.fill("");
     await page.locator(".messages").getByText(decision, { exact: false }).first().waitFor();
@@ -278,6 +302,12 @@ async function verifyExpo({
     await capture("group");
     await button("群聊信息").click();
     await capture("members");
+    await button(roles.qa).click();
+    await phone.getByText("已复现。输错一次验证码", { exact: false }).first().waitFor();
+    await capture("task");
+    await phone.getByRole("button", { name: /返回群聊/ }).click();
+    await button("选择回复成员").waitFor();
+    await button("群聊信息").click();
     await button("关闭面板").click();
     await button("选择回复成员").click();
     await phone.getByRole("checkbox", { name: roles.web, exact: true }).click();
