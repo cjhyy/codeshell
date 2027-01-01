@@ -4,6 +4,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Engine } from "../engine/engine.js";
 import { readOutputJournal } from "../session/output-journal.js";
+import {
+  applyFoldOps,
+  createFoldSnapshot,
+  createFoldState,
+  foldEvents,
+  type FoldEvent,
+} from "../session/item-fold/index.js";
 import { saveWorkspaceProfile } from "../profile/store.js";
 import { LLMClientBase } from "../llm/client-base.js";
 import { registerProvider } from "../llm/client-factory.js";
@@ -472,6 +479,29 @@ test("an out-of-order step is refused, and a new worker goes on with the next st
       "completed",
     ]);
     await wait(() => host.events.at(-1)?.kind === "replied");
+
+    // Clients find both sides of an order in the lead's history by its ids
+    // alone, for a refused one and through the CallTool wrapper as well.
+    const { frames } = readOutputJournal(sessionStorageDir, "lead", { maxFrames: 512 });
+    const snapshot = createFoldSnapshot();
+    applyFoldOps(
+      snapshot,
+      foldEvents(
+        createFoldState("lead"),
+        frames.map(({ event }, index) => ({ event: event as FoldEvent, ordinal: index + 1 })),
+      ),
+    );
+    for (const { sourceRunId, toolCallId, messageId, status } of host.orders) {
+      expect(snapshot.items[sourceRunId!]?.[toolCallId!]).toMatchObject({
+        type: "toolCall",
+        itemId: toolCallId!,
+        toolName: "SendMessageToSession",
+      });
+      const replies = Object.values(snapshot.items)
+        .flatMap((items) => Object.values(items))
+        .filter((item) => item.type === "subAgent" && item.agentId === messageId);
+      expect(replies).toHaveLength(status === "completed" ? 1 : 0);
+    }
   } finally {
     release.resolve();
     await worker?.close();

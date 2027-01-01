@@ -41,6 +41,12 @@ export type WorkOrderReason =
   | (typeof undeliveredReasons)[number]
   | (typeof failureReasons)[number]
   | (typeof cancelReasons)[number];
+export const workOrderReasons = [
+  ...dispatchRefusals,
+  ...undeliveredReasons,
+  ...failureReasons,
+  ...cancelReasons,
+] as const;
 
 /** One order of the round that is being judged. */
 export interface RoundOrder {
@@ -263,6 +269,50 @@ export function roundIsSettled(team: TeamRound): boolean {
     !team.orders.some(({ reason, reported }) => reason === "worker_lost" && !reported) &&
     (blocked || finished === total)
   );
+}
+
+export const teamPhases = ["idle", "working", "reports_complete", "replied", "blocked"] as const;
+export type TeamPhase = (typeof teamPhases)[number];
+
+/** Where the round stands, for people to see. `replied`: the lead answered after its reports. */
+export function roundPhase(team: TeamRound, replied: boolean): TeamPhase {
+  if (roundProgress(team).blocked) return "blocked";
+  if (team.orders.every(neverReleased)) return "idle";
+  if (replied) return "replied";
+  return roundIsSettled(team) ? "reports_complete" : "working";
+}
+
+export const teamMemberStates = [
+  "idle",
+  "queued",
+  "running",
+  "finished",
+  "reported",
+  "failed",
+  "cancelled",
+] as const;
+export type TeamMemberState = (typeof teamMemberStates)[number];
+
+/** A member's latest order in the round. `finished`: done, but the lead does not have it yet. */
+export function roundMemberState(team: TeamRound, member: string): TeamMemberState {
+  const order = team.orders
+    .filter((one) => one.targetSessionId === member && !neverReleased(one))
+    .at(-1);
+  if (!order) return "idle";
+  switch (order.status) {
+    case "accepted":
+    case "queued":
+      return "queued";
+    case "started":
+      return "running";
+    case "completed":
+      return order.reported ? "reported" : "finished";
+    case "cancelled":
+      return "cancelled";
+    case "failed":
+    case "refused":
+      return "failed";
+  }
 }
 
 // ─── What a worker and its Host say to each other ────────────────────────────

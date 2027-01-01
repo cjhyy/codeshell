@@ -5,6 +5,8 @@ import {
   dispatchRefusals,
   dispatchRefusalText,
   roundIsSettled,
+  roundMemberState,
+  roundPhase,
   roundProgress,
   type DispatchRequest,
   type RoundOrder,
@@ -192,6 +194,40 @@ test("an answer settles a round only when nothing is out and no step is left", (
   expect(roundIsSettled(fixed(order("web", { ...broken, reported: true })))).toBe(true);
   expect(roundIsSettled(free(done("web")))).toBe(true);
   expect(roundIsSettled(free(order("web")))).toBe(false);
+});
+
+test("the phase people see follows the same progress", () => {
+  const refused = order("ops", { status: "refused", reason: "not_in_step" });
+  const phases: [TeamRound, string, boolean?][] = [
+    [fixed(), "idle"],
+    [fixed(refused), "idle"],
+    [fixed(order("web"), refused), "working"],
+    [fixed(done("web"), done("qa")), "working"],
+    [fixed(done("web"), done("qa"), done("ops", { step: 1 })), "reports_complete"],
+    [fixed(done("web"), done("qa"), done("ops", { step: 1 })), "replied", true],
+    [free(done("web"), order("qa", { status: "completed" })), "working"],
+    [free(done("web")), "reports_complete"],
+    [fixed(done("web"), order("qa", broken)), "blocked"],
+    [fixed(order("web", { ...broken, reported: true })), "blocked", true],
+  ];
+  for (const [team, phase, replied = false] of phases)
+    expect(roundPhase(team, replied)).toBe(phase);
+});
+
+test("a member shows its latest order of the round", () => {
+  const state = (...orders: RoundOrder[]) => roundMemberState(free(...orders), "web");
+  const undelivered = { status: "refused", reason: "member_unavailable" } as const;
+  expect(state(order("qa"))).toBe("idle");
+  expect(state(order("web", { status: "refused", reason: "already_sent" }))).toBe("idle");
+  expect(state(order("web", { status: "accepted" }))).toBe("queued");
+  expect(state(order("web", { status: "queued" }))).toBe("queued");
+  expect(state(order("web"))).toBe("running");
+  expect(state(order("web", { status: "completed" }))).toBe("finished");
+  expect(state(done("web"))).toBe("reported");
+  expect(state(done("web"), order("web"))).toBe("running");
+  expect(state(order("web", broken))).toBe("failed");
+  expect(state(order("web", undelivered))).toBe("failed");
+  expect(state(order("web", { status: "cancelled", reason: "stopped" }))).toBe("cancelled");
 });
 
 describe("advanceWorkOrder", () => {

@@ -17,7 +17,7 @@ import {
 export function createWorkOrderHost(team: { members: string[]; steps?: string[][] }) {
   let round = 1;
   let version = 0;
-  const all: (RoundOrder & { round: number })[] = [];
+  const all: (RoundOrder & { round: number; toolCallId?: string })[] = [];
   const events: WorkOrderEvent[] = [];
   const rows = (received: readonly WorkOrderReport[] = []) =>
     all
@@ -38,8 +38,9 @@ export function createWorkOrderHost(team: { members: string[]; steps?: string[][
     settle(received);
     const { opensRound, ...ruling } = arbitrateDispatch({ ...team, orders: rows() }, request);
     if (opensRound) round++;
-    const { messageId, targetSessionId, sourceRunId } = request;
-    all.push({ messageId, targetSessionId, sourceRunId, ...ruling, round, reported: false });
+    const { messageId, targetSessionId, sourceRunId, toolCallId } = request;
+    const order = { messageId, targetSessionId, sourceRunId, toolCallId };
+    all.push({ ...order, ...ruling, round, reported: false });
     return {
       ...ruling,
       version: ++version,

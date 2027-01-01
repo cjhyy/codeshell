@@ -1,6 +1,6 @@
 # 团队运行与工作单：由 Host 保存和裁决
 
-状态：A1（Host 记录、裁决、恢复和清理）已在本分支实施，其余阶段未实施。基线是 `codex/session/team-runs` 的 `9b2e44ec9`，叠在未合并的 `bot-cross-client` 上，行号以此为准。标「推断」的地方没有直接读到证据，实施前先核实。
+状态：A1（Host 记录、裁决、恢复和清理）和 A2（读口和 session-client）已在本分支实施，其余阶段未实施。基线是 `codex/session/team-runs` 的 `9b2e44ec9`，叠在未合并的 `bot-cross-client` 上，行号以此为准。标「推断」的地方没有直接读到证据，实施前先核实。
 
 已定，不再讨论：
 
@@ -188,28 +188,34 @@ worker 必须在一次工具调用内拒绝越序派单。这不要求裁决在 
     version, round,
     phase: "idle" | "working" | "reports_complete" | "replied" | "blocked",
     steps?: { total, finished },
-    members: [{ profileName, state: "idle"|"queued"|"running"|"reported"|"failed"|"cancelled"|"unavailable" }],
-    orders: [{ messageId, toolCallId?, member, round, step?, status, reason?,
+    members: [{ profileName, state: "idle"|"queued"|"running"|"finished"|"reported"|"failed"|"cancelled"|"unavailable" }],
+    orders: [{ messageId, turnId?, toolCallId?, member?, round, step?, status, reason?,
                createdAt, startedAt?, finishedAt?, reportedAt? }],
     before?: string } }
 ```
 
 - `run: null` 表示没有可核实的记录，不是错误。
-- `orders` 先给本轮全部，再按时间补较早的，每页最多 200 条。界面用 `toolCallId` 找派单条目，用 `messageId` 找回报条目。回报条目的 `agentId` 就是 `messageId`（现有代码在 `team-receipts.ts:41-45` 依赖这一点）。派单条目的 `itemId` 等于 `toolCallId` 是推断，依据是 `core/src/protocol/decision-journal.ts:84`；A2 用测试固定，若有例外就在条目上显式给出。
+- `members` 按名册顺序，不含团长。状态取该成员本轮最后一张已放行的单；`finished` 表示成员已完成、团长还没收到，收到后才是 `reported`。
+- `orders` 从新到旧：先是本轮全部，再是较早的，每页最多 200 条。`before` 是上一页最后一张单的 `messageId`，用它继续读更早的；新增工作单不影响翻页。
+- 派单条目：已核实，顶层工具条目的 `itemId` 等于 `toolCallId`，经 CallTool 转发的也一样。但条目 id 只在一轮内唯一，有的供应商会重复使用，所以工作单另带 `turnId`（团长运行的 id），界面用 `turnId` 加 `toolCallId` 定位。测试在 `core/src/protocol/session-workflow.integration.test.ts`。
+- 回报条目的 `agentId` 就是 `messageId`。成员在工具调用内就完成时没有单独的回报条目。
+- 团长派给名册以外的会话时，`member` 缺省，不透露那个会话是谁。
+- `blocked` 优先于 `replied`：团长说明失败原因后，本轮仍显示为阻塞。
 - **刷新**不加新通知。Host 队列已有做法：队列版本变化时重发同一行，旧客户端不受影响（`session-directory-subscriptions.ts:254-257`）。团队 `version` 用同样方式触发团长行更新，客户端收到后重读 `run`。
 
 ### 授权
 
 - 与 `group` 走同一检查：项目授权、团长可见、范围未变（`session-directory-service.ts:360-377`）。能力仍跟随 `sessions/list` 授权（`session-v2.ts:831`）。
+- 读取途中授权范围有变化时，`run` 按最新授权重读，最多三次，仍在变就回可重试的忙，与会话列表一致；项目或团长真的失去授权才回拒绝。别的会话显示或隐藏也会改变范围，按撤权处理会让客户端误清已知进度。
 - 遵守 `bot-conversation.ts` 中 `botGroup` 的公开规则：不含成员会话 id、私有提示、凭据、模型和路径。成员只用 `profileName`；打开成员会话仍靠目录里已授权的行。
-- 配对设备可以看进度、成员状态和原因码。它看不到的成员标为 `unavailable`，不给该成员的状态细节。
+- 配对设备可以看进度、成员状态和原因码。它看不到的成员标为 `unavailable`，不给该成员的状态细节，`orders` 里也不含该成员的单；本轮阶段和步骤数仍按全队计算。归档或删除的成员同样处理。已启动、尚未登记的成员还没有可隐藏的会话，照常显示。
 - `leadOnly` 不改变可读范围，只影响代答和等待。代答授权继续用 `relayFor`，不能凭 `run` 获得。
 
 ### session-client
 
-`SessionClient.teamRun(row)` 校验 `hostId`、`projectId`、`teamId`，与 `botGroup`（`session-client/src/index.ts:726`）同一套路；再提供一个随目录更新重读的订阅。已知值先显示，刷新失败不清空。Host 不支持时按 `run: null` 处理。
+`SessionClient.teamRun(row, before?)` 校验 `hostId`、`projectId`、`teamId`，与 `botGroup` 同一套路。`TeamRunWatch` 随目录更新重读：已知值先显示，刷新失败不清空，失去团长的访问权才清空。收到团长行、有成员被移除，或有成员不可见而同队成员行出现时重读；没有目录推送的连接每 5 秒重读一次。Host 不认识 `kind: "run"` 时按 `null` 处理；同一连接答过一次之后，同样的错误码算读取失败。
 
-`tests/fixtures/session-v3.schema.json` 在 A2 按 `session-v2.ts` 末尾注释中的命令重新生成一次，检查差异只含 `kind: "run"`。
+`tests/fixtures/session-v3.schema.json` 在 A2 按 `session-v2.ts` 末尾注释中的命令重新生成一次。引用编号会整体后移，展开引用后核对，差异只含 `kind: "run"`。
 
 ## 5. 分阶段交付
 
