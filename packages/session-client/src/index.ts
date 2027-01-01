@@ -29,6 +29,22 @@ import { RevokedSessions } from "./revoked.js";
 import { TeamRuns, type KnownTeamRun } from "./team-run.js";
 export { sessionApproval, type SessionApprovalAnswer } from "./approvals.js";
 export { TeamRunWatch, type KnownTeamRun } from "./team-run.js";
+export {
+  memberDelivery,
+  teamEntries,
+  teamProgress,
+  teamReasonDetail,
+  type DispatchStatus,
+  type ReportStatus,
+  type TeamActor,
+  type TeamDetail,
+  type TeamDispatch,
+  type TeamEntries,
+  type TeamEntry,
+  type TeamProgress,
+  type TeamReport,
+  type TeamScope,
+} from "./team-view.js";
 export { QueueRetries } from "./queue-retries.js";
 export { SessionQueue, type QueueAction, type QueueItem, type QueueSnapshot } from "./queue.js";
 
@@ -717,9 +733,14 @@ export class SessionClient {
   private async readBots<T>(
     projectId: string,
     sessionId: string | undefined,
-    read: (request: (
-      params: { kind: "catalog"; offset: number; revision?: string } | { kind: "run"; sessionId: string; before?: string } | { kind: "group"; sessionId: string; relayFor?: { teamId: string; sessionId: string } },
-    ) => Promise<SessionV3Result<"session-v2/sessions/bots">>) => Promise<T>,
+    read: (
+      request: (
+        params:
+          | { kind: "catalog"; offset: number; revision?: string }
+          | { kind: "run"; sessionId: string; before?: string }
+          | { kind: "group"; sessionId: string; relayFor?: { teamId: string; sessionId: string } },
+      ) => Promise<SessionV3Result<"session-v2/sessions/bots">>,
+    ) => Promise<T>,
   ): Promise<T> {
     const c = this.connection();
     const scope = { projectId, sessionId };
@@ -734,7 +755,9 @@ export class SessionClient {
       const value = await read(async (query) => {
         current();
         const result = await c.wire.request("session-v2/sessions/bots", {
-          ...query, hostId: c.hostId, projectId,
+          ...query,
+          hostId: c.hostId,
+          projectId,
         });
         current();
         check(result.hostId === c.hostId && result.projectId === projectId, "Wrong Bot directory");
@@ -753,37 +776,68 @@ export class SessionClient {
       let revision: string | undefined;
       for (;;) {
         const page = await request({ kind: "catalog", offset, ...(revision && { revision }) });
-        check(page.kind === "catalog" && (!revision || page.revision === revision), "Bot directory changed");
+        check(
+          page.kind === "catalog" && (!revision || page.revision === revision),
+          "Bot directory changed",
+        );
         revision = page.revision;
         catalog.contacts.push(...page.contacts);
         catalog.teams.push(...page.teams);
         if (page.next === undefined) break;
-        check(page.next > offset && page.next <= 100_000 &&
-          page.next === offset + Math.max(page.contacts.length, page.teams.length), "Invalid Bot directory cursor");
+        check(
+          page.next > offset &&
+            page.next <= 100_000 &&
+            page.next === offset + Math.max(page.contacts.length, page.teams.length),
+          "Invalid Bot directory cursor",
+        );
         offset = page.next;
       }
       const names = new Set(catalog.contacts.map((c) => c.name));
-      check(names.size === catalog.contacts.length &&
-        new Set(catalog.teams.map((t) => t.id)).size === catalog.teams.length &&
-        catalog.teams.every((team) => team.members.includes(team.lead) &&
-          team.members.length === new Set(team.members).size && team.members.every((id) => names.has(id))),
-        "Invalid Bot directory");
+      check(
+        names.size === catalog.contacts.length &&
+          new Set(catalog.teams.map((t) => t.id)).size === catalog.teams.length &&
+          catalog.teams.every(
+            (team) =>
+              team.members.includes(team.lead) &&
+              team.members.length === new Set(team.members).size &&
+              team.members.every((id) => names.has(id)),
+          ),
+        "Invalid Bot directory",
+      );
       return catalog;
     });
   }
   botGroup(row: SessionDirectoryEntry, relay?: SessionDirectoryEntry) {
     const { projectId, sessionId, team, hostId } = row;
-    check(hostId === this.connection().hostId && team?.role === "lead" &&
-      !row.parentSessionId && row.archivedAt === undefined, "Invalid group");
+    check(
+      hostId === this.connection().hostId &&
+        team?.role === "lead" &&
+        !row.parentSessionId &&
+        row.archivedAt === undefined,
+      "Invalid group",
+    );
     return this.readBots(projectId, sessionId, async (request) => {
-      if (relay) check(this.selectedSessionId === sessionId && relay.team?.id === team.id &&
-        relay.team.role === "member" && relay.projectId === projectId && relay.hostId === hostId &&
-        !relay.parentSessionId && relay.archivedAt === undefined && !this.isRevoked(relay.sessionId),
-        "Invalid member request");
-      const result = await request({ kind: "group", sessionId,
-        ...(relay && {relayFor: {teamId: team.id, sessionId: relay.sessionId}}) });
-      check(result.kind === "group" && result.sessionId === sessionId && result.teamId === team.id,
-        "Wrong group");
+      if (relay)
+        check(
+          this.selectedSessionId === sessionId &&
+            relay.team?.id === team.id &&
+            relay.team.role === "member" &&
+            relay.projectId === projectId &&
+            relay.hostId === hostId &&
+            !relay.parentSessionId &&
+            relay.archivedAt === undefined &&
+            !this.isRevoked(relay.sessionId),
+          "Invalid member request",
+        );
+      const result = await request({
+        kind: "group",
+        sessionId,
+        ...(relay && { relayFor: { teamId: team.id, sessionId: relay.sessionId } }),
+      });
+      check(
+        result.kind === "group" && result.sessionId === sessionId && result.teamId === team.id,
+        "Wrong group",
+      );
       return result;
     });
   }
@@ -798,13 +852,20 @@ export class SessionClient {
   async teamRun(row: SessionDirectoryEntry, before?: string): Promise<TeamRunView | null> {
     const c = this.connection();
     const { projectId, sessionId, team, hostId } = row;
-    check(hostId === c.hostId && team?.role === "lead" &&
-      !row.parentSessionId && row.archivedAt === undefined, "Invalid team");
+    check(
+      hostId === c.hostId &&
+        team?.role === "lead" &&
+        !row.parentSessionId &&
+        row.archivedAt === undefined,
+      "Invalid team",
+    );
     const run = await this.readBots(projectId, sessionId, async (request) => {
       try {
         const result = await request({ kind: "run", sessionId, ...(before && { before }) });
-        check(result.kind === "run" && result.sessionId === sessionId && result.teamId === team.id,
-          "Wrong team");
+        check(
+          result.kind === "run" && result.sessionId === sessionId && result.teamId === team.id,
+          "Wrong team",
+        );
         this.teamHosts.add(c);
         return result.run;
       } catch (error) {
