@@ -1492,6 +1492,13 @@ require("node:module").syncBuiltinESMExports();
   const mentioned = "Check the evidence @Critical Reviewer ";
   assert(await composer.inputValue() === mentioned, "mention changed or sent the lead's draft");
   await screenshot(win, "digital-human-team-mention.png");
+  // Accept immediately when the option is visible, then open a fresh query.
+  await composer.fill("Read @Rev");
+  const reviewOption = win.getByRole("option", { name: /Critical Reviewer/i });
+  await reviewOption.waitFor();
+  await composer.press("Tab");
+  assert(await composer.inputValue() === "Read @Critical Reviewer ", "Tab missed a visible member");
+  await reviewOption.waitFor({ state: "hidden" });
   await composer.fill("Verify @Crit");
   await win.getByRole("option", { name: /Critical Reviewer/i }).waitFor();
   await screenshot(win, "digital-human-team-picker.png");

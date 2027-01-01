@@ -815,10 +815,10 @@ export function ChatView({
   // @-mention state. `mention` is non-null while the caret sits inside
   // an @-token (no whitespace between the `@` and caret); `start` marks
   // the position of the `@` itself, `query` is everything typed after it.
-  // `selected` is the index into the popover's flat item list and is
-  // clamped by `mentionItems` (the popover bubbles its list back up).
+  // The popover publishes the visible choices and clamps the keyboard
+  // selection in the same commit, including when an async search returns.
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
-  const [mentionItems, setMentionItems] = useState<MentionItem[]>([]);
+  const mentionChoices = useRef<MentionItem[]>([]);
   const [mentionSelected, setMentionSelected] = useState(0);
   const [slash, setSlash] = useState<{ query: string } | null>(null);
   const [slashSelected, setSlashSelected] = useState(0);
@@ -993,7 +993,7 @@ export function ChatView({
     // A mode change keeps the field mounted. Never carry an open file
     // search or its keyboard selection over into the group picker.
     setMention(null);
-    setMentionItems([]);
+    mentionChoices.current = [];
     setMentionSelected(0);
   }, [inBotMode]);
   const sessionModelError = modelError ?? (teamChat?.dispatchUnavailable && teamChat.team.steps
@@ -1031,6 +1031,7 @@ export function ChatView({
             );
 
   const closeMention = (): void => {
+    mentionChoices.current = [];
     setMention(null);
     setMentionSelected(0);
   };
@@ -1692,6 +1693,7 @@ export function ChatView({
         closeMention();
         return;
       }
+      const mentionItems = mentionChoices.current;
       if (mentionItems.length > 0) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -2484,7 +2486,7 @@ export function ChatView({
                   selected={mentionSelected}
                   onPick={applyMentionPick}
                   onItemsChange={(items) => {
-                    setMentionItems(items);
+                    mentionChoices.current = items;
                     // Clamp selection if the list shrank under us.
                     setMentionSelected((s) =>
                       items.length === 0 ? 0 : Math.min(s, items.length - 1),
