@@ -3984,6 +3984,25 @@ describe("useRemoteApp model questions", () => {
       expect(hook.result.current.approvals[0]!.expiresAt).toBeUndefined();
       expect(hook.result.current.approvals[0]!.keepWaitable).toBeUndefined();
       await keeping;
+      // A team lookup already in flight can replay the earlier timed copy.
+      await act(async () => {
+        ws.message({
+          method: "agent/approvalRequest",
+          params: { ...route, expiresAt: Date.now() + 120_000, request },
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals[0]!.expiresAt).toBeUndefined();
+      expect(hook.result.current.approvals[0]!.keepWaitable).toBeUndefined();
+      // A new worker generation may ask again with the same request id.
+      await act(async () => {
+        ws.message({
+          method: "agent/approvalRequest",
+          params: { ...route, generation: 3, expiresAt: Date.now() + 120_000, request },
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals[0]!.keepWaitable).toBe(true);
     } finally {
       await hook.unmount();
     }
