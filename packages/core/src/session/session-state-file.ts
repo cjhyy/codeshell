@@ -107,7 +107,10 @@ export function acquireStateLock(
   // bounded window. Keep run admission's existing asynchronous retry budget.
   let deadline: number | undefined;
   for (let attempt = 0; ; attempt++) {
-    if (canAttemptStateLock(lockPath, mode)) {
+    // Keep uncontended journal batches at one atomic lock attempt. Only
+    // poll the directory after a collision. State writers also check for
+    // legacy regular-file locks on the first attempt.
+    if ((mode === "journal" && attempt === 0) || canAttemptStateLock(lockPath, mode)) {
       try {
         return lockSync(target, {
           ...(lockFs && { fs: lockFs }),

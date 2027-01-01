@@ -132,7 +132,9 @@ for (const [phase, holdMs] of [
         }
         wrapped(phase === "append" ? { type: "turn_complete", reason: "completed" } : started);
         wrapped.finish();
-        expect(busyProbes).toBe(0);
+        // The first journal attempt can collide. Subsequent probes must
+        // wait for the directory to disappear before another mkdir.
+        expect(busyProbes).toBeLessThanOrEqual(phase === "title" ? 0 : 1);
       } finally {
         probe.mockRestore();
       }
