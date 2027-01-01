@@ -109,3 +109,37 @@ test("older replies give way before the first turn of a full page loses its text
   const whole = turnsPage(pages, { sessionId: s.id }).data[0]!;
   expect(spoken(whole).length).toBeGreaterThan(texts.length);
 });
+
+test("a long steered turn keeps every user message while its oldest replies give way", () => {
+  const h = home();
+  const s = session(h, "steered-long");
+  const talk = Array.from({ length: 60 }, (_, n) => [
+    say(R, n + ":" + "y".repeat(1500)),
+    call(R, "c" + n),
+    result(R, "c" + n, "ok"),
+  ]).flat();
+  const steer = (n: number) => ({
+    type: "steer_injected",
+    runId: R,
+    text: "follow-up " + n,
+    clientMessageId: "steer-" + n,
+  });
+  s.write([
+    started(R),
+    user(R, "ask"),
+    ...talk.slice(0, 30),
+    steer(1),
+    ...talk.slice(30),
+    steer(2),
+    say(R, "end"),
+    done(R, "end"),
+  ]);
+  const { pages } = reader(h);
+  const [turn] = openPage(pages, s.id).turns;
+  expect(turn!.itemsView).toBe("summary");
+  expect(plain(turn!)).toEqual(expectedTurns(reference(h, s.id), "summary")[0]!);
+  const texts = spoken(turn!);
+  expect(texts.slice(0, 2)).toEqual(["ask", "follow-up 1"]);
+  expect(texts.slice(-3)).toEqual(["59:" + "y".repeat(1500), "follow-up 2", "end"]);
+  expect(texts.length).toBeLessThan(3 + 61);
+});

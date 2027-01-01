@@ -25,6 +25,7 @@ import { hasEvidence, turnFileSummary } from "./session-history-turn-files.js";
 import {
   sessionItemLimits as limits,
   sessionV3,
+  hasFollowUps,
   summarizeTurn,
   summaryReplies,
   type ItemsView,
@@ -43,6 +44,7 @@ import {
   historyJsonBytes,
 } from "./session-history-item-size.js";
 import {
+  userMessageListing,
   itemListing,
   pendingListing,
   readItem,
@@ -526,11 +528,12 @@ function topLevelItems(
 }
 
 /**
- * The summary of a turn from its few candidates: the first user message by id,
- * its replies and what is waiting or failed. Core's `summarizeTurn` cuts and
- * orders them; the turn's other items are never read. With `squeeze` the older
- * replies also give way to `room`: the first turn of a page has no next page
- * to move to, and part of its text is better than none.
+ * The summary of a turn from its few candidates: the first user message by id
+ * (with follow-ups, every user message in order), its replies and what is
+ * waiting or failed. Core's `summarizeTurn` cuts and orders them; the turn's
+ * other items are never read. With `squeeze` the older replies also give way to
+ * `room`: the first turn of a page has no next page to move to, and part of its
+ * text is better than none.
  */
 function summaryItems(
   db: StorageDatabase,
@@ -541,8 +544,17 @@ function summaryItems(
 ): SizedList | undefined {
   const { turnId } = turn;
   const candidates = new Map<number, SessionItem>();
-  const first = turn.firstUserItemId && readItemById(db, sessionId, turnId, turn.firstUserItemId);
-  if (first) candidates.set(first.rowid, first.item);
+  if (hasFollowUps(turn)) {
+    const listing = userMessageListing(sessionId, turnId);
+    for (const key of scanRows<ItemKey>(db, listing, "asc", undefined, ITEM_CHUNK)) {
+      // Leave a place for the reply; a longer conversation is read by items.
+      if (candidates.size === limits.itemsPageMax - 1) return;
+      candidates.set(key.rowid, readItem(db, key.rowid));
+    }
+  } else if (turn.firstUserItemId) {
+    const first = readItemById(db, sessionId, turnId, turn.firstUserItemId);
+    if (first) candidates.set(first.rowid, first.item);
+  }
   let pending = 0;
   for (const key of scanRows<ItemKey>(
     db,

@@ -2634,6 +2634,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       },
       hostId: sessionReads.hostId,
       readRange: sessionReads.readRange,
+      readMessage: sessionReads.readMessage,
       readItem: sessionReads.readItem,
       readFile: sessionReads.readFile,
       retry: sessionReads.retry,

@@ -1488,3 +1488,19 @@ test("a turn keeps the model that answered it, and nothing from its sub-agents o
   const { snapshot: old } = project([start(), user("before models were recorded")]);
   expect(listTurns(old)[0]).not.toHaveProperty("model");
 });
+
+test("a summary keeps both sides of a steer in their original order", () => {
+  const { snapshot } = project([
+    user("original"),
+    text("first answer"),
+    { type: "steer_injected", runId: R1, text: "follow-up", clientMessageId: "steer" },
+    text("second answer"),
+    done(R1, { text: "second answer" }),
+  ]);
+  expect(summarizeTurn(snapshot, R1).map((i) => "text" in i && i.text.text)).toEqual([
+    "original",
+    "first answer",
+    "follow-up",
+    "second answer",
+  ]);
+});

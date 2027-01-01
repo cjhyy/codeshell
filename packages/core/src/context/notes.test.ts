@@ -396,3 +396,42 @@ describe("SessionContextNotes", () => {
     expect(notes.read("../../other-session")).toBeUndefined();
   });
 });
+
+test.each(["external", "fork"])(
+  "a %s reset separates working notes without erasing searchable history",
+  (kind) => {
+    const transcript = Transcript.inMemory("reset");
+    seedHistory(transcript);
+    const notes = new SessionContextNotes(transcript);
+    notes.markModelBoundary();
+    const noteId = notes.save("older handoff");
+    const cursor = transcript.getEvents("context_note")[0]!.data.coveredThroughEventId as string;
+    notes.requestRollover();
+    if (kind === "external") transcript.append("session_meta", { externalContextReset: true });
+    else transcript.append("range_archive", { throughMarker: true });
+    transcript.appendMessage("user", "new request " + "new detail ".repeat(300));
+    expect(notes.applyRollover()).toBeUndefined();
+    expect(() => notes.requestRollover()).toThrow("Save a continuation note");
+    expect(() => notes.save("late note")).toThrow("No model context boundary");
+    expect(
+      transcript.appendContextCheckpoint({
+        version: 1,
+        noteId,
+        coveredThroughEventId: cursor,
+        messages: [{ role: "user", content: "older handoff" }],
+        clientMessageIds: [],
+      }),
+    ).toBeUndefined();
+    expect(transcript.getEvents("context_checkpoint")).toHaveLength(0);
+    expect(notes.search("original delivery marker")).toHaveLength(1);
+    notes.markModelBoundary();
+    notes.save("current handoff");
+    transcript.appendMessage("user", "continue");
+    notes.requestRollover();
+    const after = notes.applyRollover();
+    expect(after).toEqual(transcript.toMessages());
+    expect(JSON.stringify(after)).toContain("current handoff");
+    expect(JSON.stringify(after)).not.toContain("older handoff");
+    expect(notes.read(noteId)?.text).toContain("older handoff");
+  },
+);

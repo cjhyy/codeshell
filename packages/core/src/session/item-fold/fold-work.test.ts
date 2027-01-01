@@ -852,7 +852,7 @@ test("every folded turn and item satisfies the strict v3 schema", () => {
   }
 });
 
-test("the summary view is the first user message, the replies and what still waits", () => {
+test("a steered summary retains the conversation and limits each message independently", () => {
   const long = "y".repeat(5000);
   const { snapshot } = project([
     start(),
@@ -867,16 +867,18 @@ test("the summary view is the first user message, the replies and what still wai
   const summary = summarizeTurn(snapshot, R1) as Record<string, any>[];
   expect(summary.map((entry) => entry.itemId)).toEqual([
     "client-1",
+    "steer-1",
     "run-1:agentMessage:0",
     "run-1:agentMessage:1",
   ]);
+  expect(summary[1]!.text).toEqual({ text: "steer" });
+  expect(summary[2]!.text).toEqual({ text: "intermediate" });
   expect(summary[0]!.text).toEqual({
     text: long.slice(0, 1024),
     truncated: true,
     totalLength: 5000,
   });
-  expect(summary[1]!.text).toEqual({ text: "intermediate" });
-  expect(summary[2]!.text).toEqual({
+  expect(summary[3]!.text).toEqual({
     text: long.slice(0, 2048),
     truncated: true,
     totalLength: 5000,

@@ -45,6 +45,7 @@ import type {
   WiredMimiCommand,
 } from "./mimi-dispatch-contract.js";
 import { readMimiList } from "./mimi-records.js";
+import { memoryRecallInput } from "./pet-memory-host.js";
 import type { HostedMimiTasks } from "./mimi-tasks.js";
 import type { SessionDirectoryReader } from "../index.disclosure.js";
 
@@ -133,6 +134,7 @@ export class HostedMimiDispatch {
     const event = envelope.event as { type?: string; result?: { toolName?: string } } | null;
     if (
       event?.type === "steer_injected" ||
+      event?.type === "context_compact" ||
       (event?.type === "tool_result" && event.result?.toolName === "NewContext")
     )
       this.stream?.("", envelope);
@@ -318,23 +320,16 @@ export class HostedMimiDispatch {
             ) as Promise<Record<string, unknown>>,
         },
         worldContext: async (input) => {
+          const settingsTask = this.readUserSettings();
           const [memory, remote, settings] = await Promise.all([
-            this.runRecord(
-              {
-                action: "memoryRecall",
-                args: [
-                  {
-                    message: input.message,
-                    originRef: input.originRef,
-                    groundedObjectives: input.groundedTasks.map((t) => t.objective),
-                    taskIds: input.groundedTasks.map((t) => t.taskId),
-                  },
-                ],
-              },
-              admission(),
-            ) as Promise<ReturnType<MimiRecords["memoryRecall"]>>,
+            settingsTask.then((current) =>
+              this.runRecord(
+                { action: "memoryRecall", args: [memoryRecallInput(input, current)] },
+                admission(),
+              ) as Promise<ReturnType<MimiRecords["memoryRecall"]>>,
+            ),
             native("remoteContext")(),
-            this.readUserSettings(),
+            settingsTask,
           ]);
           return {
             ...memory,
