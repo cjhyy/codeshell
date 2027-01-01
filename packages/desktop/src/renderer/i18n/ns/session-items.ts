@@ -66,8 +66,17 @@ export const sessionItemsNs = {
       kept: "已保留",
       discarded: "已丢弃",
       detached: "已分离",
-      processSummary: {
-        commands: "{count} 条命令",
+      steps: {
+        commandSteps: "执行 {count} 条命令",
+        readSteps: "读取 {count} 次",
+        searchSteps: "搜索 {count} 次",
+        webSteps: "网页 {count} 次",
+        editSteps: "改动文件 {count} 次",
+        callSteps: "调用工具 {count} 次",
+        thinkingSteps: "思考过程",
+        runningSteps: "进行中",
+        failedSteps: "{count} 步失败",
+        declinedSteps: "{count} 步未执行",
       },
       tasks: {
         subagent: "{count} 个子代理",
@@ -209,8 +218,17 @@ export const sessionItemsNs = {
       kept: "Kept",
       discarded: "Discarded",
       detached: "Detached",
-      processSummary: {
-        commands: "Commands: {count}",
+      steps: {
+        commandSteps: "Commands: {count}",
+        readSteps: "Reads: {count}",
+        searchSteps: "Searches: {count}",
+        webSteps: "Web: {count}",
+        editSteps: "Edits: {count}",
+        callSteps: "Tool calls: {count}",
+        thinkingSteps: "Reasoning",
+        runningSteps: "Running",
+        failedSteps: "{count} failed",
+        declinedSteps: "{count} not run",
       },
       tasks: {
         subagent: "Subagents · {count}",

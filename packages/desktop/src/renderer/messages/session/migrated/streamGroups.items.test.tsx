@@ -89,12 +89,13 @@ const goalDone = (id = "goal", text = "ok", extra: object = {}) => [
   reply(id, "complete_goal", text, extra),
 ];
 const later = (frames: Frame[], runId = "second") => frames.map((f) => ({ ...f, runId }));
+const line = (f: Awaited<ReturnType<typeof mount>>) => f.find("data-process-summary").map(content);
 const expanded = (f: Awaited<ReturnType<typeof mount>>, turn = "run") =>
   props(f.find("data-process", turn)[0])["aria-expanded"];
 
 // ── interrupted turn (stopped) ──────────────────────────────────────────────
 
-test("an interrupted-then-continued turn folds under its stop header, apart from the next turn", async () => {
+test("an interrupted-then-continued turn folds its steps, apart from the next turn", async () => {
   const f = await mount([
     user("do a long thing"),
     delta("working…"),
@@ -114,7 +115,7 @@ test("an interrupted-then-continued turn folds under its stop header, apart from
 
 // ── outer process card vs final answer ──────────────────────────────────────
 
-test("lead-in, mid-run narration and five tools share one process card; the final summary stays outside", async () => {
+test("lead-in, mid-run narration and the final summary keep their places; five tools fold into two groups", async () => {
   const f = await mount([
     user("hi"),
     delta("我先查一下。"),
@@ -127,17 +128,14 @@ test("lead-in, mid-run narration and five tools share one process card; the fina
     delta("总结如下。"),
     done("总结如下。"),
   ]);
-  expect(f.find("data-process")).toHaveLength(1);
-  expect(expanded(f)).toBe(false);
-  expect(f.text()).toContain("总结如下。");
-  expect(f.text()).not.toContain("我先查一下。");
-  expect(f.text()).not.toContain("目录比较大");
-  await f.click("data-process");
-  expect(f.text()).toContain("我先查一下。");
-  expect(f.text()).toContain("目录比较大");
-  // Only the newest group is open.
+  expect(line(f)).toEqual(["读取 1 次 · 搜索 2 次", "读取 2 次"]);
+  expect(f.ids()).toHaveLength(4);
+  expect(f.text()).toMatch(/我先查一下。.*搜索 2 次.*目录比较大.*读取 2 次.*总结如下。/s);
+  // One group opens by itself.
+  await f.click("data-process", undefined, 1);
+  expect(f.ids()).toContain("r3");
   expect(f.ids()).not.toContain("glob");
-  await f.click("data-disclosure", "operations");
+  await f.click("data-process");
   expect(f.ids().filter((id) => ["glob", "grep", "r1", "r2", "r3"].includes(id))).toHaveLength(5);
   // Order: process content, then the final reply exactly once, last.
   expect(f.ids().at(-1)).toBe(f.ids("agentMessage").at(-1));
@@ -145,7 +143,7 @@ test("lead-in, mid-run narration and five tools share one process card; the fina
   expect(f.text().indexOf("目录比较大")).toBeLessThan(f.text().indexOf("总结如下。"));
 });
 
-test("DIFFERS: a trailing bookkeeping tool keeps the report outside, but the tool itself folds behind the header", async () => {
+test("DIFFERS: a trailing bookkeeping tool keeps the report in place, and folds behind a line of its own", async () => {
   const f = await mount([
     user("hi"),
     ...ran("ws", "WebSearch", { query: "spx" }),
@@ -154,14 +152,13 @@ test("DIFFERS: a trailing bookkeeping tool keeps the report outside, but the too
     ...ran("mem", "UpdateAutomationMemory"),
     done("## 每日美股晨报\n标普500 +0.30%"),
   ]);
-  expect(f.find("data-process")).toHaveLength(1);
-  // Report visible outside the collapsed card (same as old).
+  expect(line(f)).toEqual(["网页 2 次", "调用工具 1 次"]);
   expect(f.text()).toContain("每日美股晨报");
-  // Old: the bookkeeping tool rendered inline after the report. New: it joins
-  // the turn's process region and is hidden until the card is opened.
+  // Old: the bookkeeping tool rendered inline after the report. New: it is
+  // hidden until its own group is opened.
   expect(f.ids()).not.toContain("mem");
   await f.click("data-process");
-  await f.click("data-disclosure", "operations");
+  await f.click("data-process", undefined, 1);
   expect(f.ids()).toEqual(["request", "ws", "wf", "run:agentMessage:0", "mem"]);
   expect(f.text().split("每日美股晨报")).toHaveLength(2);
 });
@@ -190,10 +187,11 @@ test("DIFFERS: a successful trailing goal completion keeps the report outside bu
     ...goalDone(),
     done(report),
   ]);
-  expect(f.find("data-process")).toHaveLength(1);
+  expect(f.find("data-process")).toHaveLength(2);
   expect(f.text()).toContain("原来的完整输出应保持可见。");
   expect(f.ids()).toEqual(["request", "run:agentMessage:0"]);
   await f.click("data-process");
+  await f.click("data-process", undefined, 1);
   // Old: complete_goal removed entirely. New: listed after the report.
   expect(f.ids()).toEqual(["request", "read", "run:agentMessage:0", "goal"]);
 });
@@ -220,7 +218,8 @@ test("DIFFERS: completion metadata after the goal tool keeps the report visible;
     delta(" \n "),
     { type: "task_update", tasks: [] },
     { type: "goal_progress", status: "met", round: 3 },
-    done("完整最终报告。"),
+    // The engine reports what the model last said, which was blank.
+    done(" \n "),
   ]);
   expect(f.text()).toContain("完整最终报告。");
   expect(f.text()).toContain("目标已达成");
@@ -363,7 +362,7 @@ test("diagnostics and goal continuation after completion remain visible", async 
 
 // ── inner grouping ──────────────────────────────────────────────────────────
 
-test("inside the card, adjacent tools group together and narration splits the groups", async () => {
+test("adjacent tools group together and narration splits the groups", async () => {
   const f = await mount([
     user("hi"),
     ...ran("glob", "Glob"),
@@ -374,14 +373,9 @@ test("inside the card, adjacent tools group together and narration splits the gr
     delta("结束。"),
     done("结束。"),
   ]);
+  expect(line(f)).toEqual(["搜索 2 次", "读取 2 次"]);
   await f.click("data-process");
-  const groups = f.find("data-disclosure", "operations");
-  expect(groups).toHaveLength(2);
-  for (const g of groups) expect(content(g)).toContain("已处理 2 条命令");
-  const text = f.text();
-  expect(text.indexOf("中间说明。")).toBeGreaterThan(0);
-  expect(groups.map((g) => props(g)["aria-expanded"])).toEqual([false, true]);
-  await f.click("data-disclosure", "operations");
+  await f.click("data-process", undefined, 1);
   expect(f.ids()).toEqual([
     "request",
     "glob",
@@ -393,7 +387,7 @@ test("inside the card, adjacent tools group together and narration splits the gr
   ]);
 });
 
-test("granted approvals and the to-do list leave one process, with only its newest group open", async () => {
+test("granted approvals and the to-do list leave the group they fall in whole", async () => {
   const gate = (decision: string, id: string): Frame[] => [
     {
       type: "approval_requested",
@@ -423,13 +417,9 @@ test("granted approvals and the to-do list leave one process, with only its newe
     ...gate("approved", "e"),
     reply("e", "Bash"),
   ]);
-  // One frame: neither the list nor the granted approval cuts it in two.
-  expect(f.find("data-process")).toHaveLength(1);
-  const groups = f.find("data-disclosure", "operations");
-  expect(groups.map((g) => [content(g).slice(0, 9), props(g)["aria-expanded"]])).toEqual([
-    ["已处理 2 条命令", false],
-    ["已处理 3 条命令", true],
-  ]);
+  // Neither the list nor a granted approval cuts a group in two.
+  expect(line(f)).toEqual(["读取 1 次 · 搜索 1 次", "执行 2 条命令 · 读取 1 次"]);
+  await f.click("data-process", undefined, 1);
   // Any number of approvals takes one row; its details are a click away.
   expect(f.find("data-approval-granted")).toHaveLength(0);
   expect(content(f.find("data-disclosure", "approvals")[0])).toBe("已批准 2 项");
@@ -441,8 +431,8 @@ test("granted approvals and the to-do list leave one process, with only its newe
   // The to-do list keeps its own place, open while the turn runs.
   expect(props(f.find("data-disclosure", "todoList")[0])["aria-expanded"]).toBe(true);
   expect(f.text()).toContain("盘点");
-  await f.click("data-process");
-  expect(f.ids()).toEqual(["request", "run:todoList"]);
+  await f.click("data-process", undefined, 1);
+  expect(f.ids()).toEqual(["request", "run:agentMessage:0", "run:todoList"]);
   expect(f.find("data-approval-granted")).toHaveLength(0);
   // A refusal explains why the work changed course, so it stays in view.
   const refused = await mount([
@@ -477,17 +467,16 @@ test("a finished to-do list folds to its count above the answer; an empty one sh
   expect(cleared.ids()).toEqual(["request", "run:agentMessage:0"]);
 });
 
-test("a tools-first live process keeps its header node when the first tool becomes a group", async () => {
+test("a live group keeps its line's node, and stays as the reader left it, when a step joins", async () => {
   const frames: Frame[] = [user("Inspect the files"), ...ran("read", "Read")];
   const f = await mount(frames);
   const header = f.find("data-process")[0];
-  expect(expanded(f)).toBe(true);
-  expect(f.find("data-disclosure", "operations")).toHaveLength(0);
+  expect(expanded(f)).toBe(false);
   const second = project([...frames, call("grep", "Grep")]).open.turns[0]!.items!.at(-1)!;
   await act(async () => f.send("session-v2/item/started", { item: second }));
   expect(f.find("data-process")[0] === header).toBe(true);
-  expect(expanded(f)).toBe(true);
-  expect(content(f.find("data-disclosure", "operations")[0])).toContain("已处理 2 条命令");
+  expect(expanded(f)).toBe(false);
+  expect(line(f)).toEqual(["进行中 · 读取 1 次 · 搜索 1 次"]);
 });
 
 test("a completed turn is folded with the whole-turn duration", async () => {
@@ -500,10 +489,10 @@ test("a completed turn is folded with the whole-turn duration", async () => {
   ]);
   expect(props(f.find("data-turn-id", "run")[0])["data-turn-status"]).toBe("completed");
   expect(expanded(f)).toBe(false);
-  expect(content(f.find("data-process-time")[0])).toBe("已处理 3s");
+  expect(f.text()).toContain("本轮用时 3s");
 });
 
-test("a real new user turn folds the prior completed turn while the new one is live", async () => {
+test("a new user turn and the one before it each fold their own steps", async () => {
   const f = await mount([
     user("first task"),
     ...ran("bash", "Bash"),
@@ -512,44 +501,30 @@ test("a real new user turn folds the prior completed turn while the new one is l
   ]);
   expect(f.find("data-turn-id")).toHaveLength(2);
   expect(expanded(f, "run")).toBe(false);
-  expect(expanded(f, "second")).toBe(true);
-  expect(content(f.find("data-process", "second")[0])).toContain("处理中");
+  expect(content(f.find("data-process", "second")[0])).toContain("进行中");
 });
 
 // ── activity labels ─────────────────────────────────────────────────────────
 
-test("DIFFERS: the closed live process names the latest tool, but not from its arguments", async () => {
-  const f = await mount([
+test("a folded running group names its current step; a settled one says only what it did", async () => {
+  const command = "bun test streamGroups.test.ts";
+  const frames = [
     user("hi"),
-    ...ran("read", "Read", { file_path: "/repo/src/index.ts" }),
     ...ran("grep", "Grep", { pattern: "runner.permission" }),
-  ]);
-  // Open, the rows name each step, so the header stays still.
-  expect(content(f.find("data-process")[0])).toBe("处理中");
+    call("bash", "Bash", { command }),
+  ];
+  const f = await mount(frames);
+  expect(content(f.find("data-process")[0])).toBe("进行中 · 执行 1 条命令 · 搜索 1 次" + command);
   await f.click("data-process");
-  const label = content(f.find("data-process")[0]);
-  // Old: "已搜索 runner.permission" (parsed from args). New: type + tool name.
-  expect(label).toContain("搜索");
-  expect(label).toContain("Grep");
-  expect(label).not.toContain("runner.permission");
-});
-
-test("the tool group label shows the latest concrete command", async () => {
-  const f = await mount([
-    user("hi"),
-    ...ran("read", "Read", { file_path: "/repo/src/index.ts" }),
-    ...ran("bash", "Bash", { command: "bun test streamGroups.test.ts" }),
-  ]);
-  // Closed, the label names the command it hides.
-  await f.click("data-disclosure", "operations");
-  const label = content(f.find("data-disclosure", "operations")[0]);
-  expect(label).toContain("已处理 2 条命令");
-  expect(label).toContain("bun test streamGroups.test.ts");
+  // Open, the rows name each step.
+  expect(f.find("data-process-current")).toHaveLength(0);
+  const settled = await mount([...frames, reply("bash", "Bash")]);
+  expect(content(settled.find("data-process")[0])).toBe("执行 1 条命令 · 搜索 1 次");
 });
 
 // ── turn process duration ───────────────────────────────────────────────────
 
-test("the process duration spans the whole turn, not the near-zero tool span", async () => {
+test("the duration spans the whole turn, not the near-zero tool span", async () => {
   const f = await mount([
     { ...user("帮我查一下"), timestamp: 100_000 },
     call("skill", "Skill", {}, 105_000),
@@ -557,7 +532,7 @@ test("the process duration spans the whole turn, not the near-zero tool span", a
     delta("查完了。"),
     done("查完了。", { completedAt: 108_000 }),
   ]);
-  expect(content(f.find("data-process-time")[0])).toBe("已处理 8s");
+  expect(f.text()).toContain("本轮用时 8s");
 });
 
 // ── live sub-agent updates (old reconcileStreamItems) ───────────────────────

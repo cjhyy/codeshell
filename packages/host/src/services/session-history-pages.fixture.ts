@@ -33,7 +33,11 @@ import {
   listTurns,
   sessionItemLimits as limits,
   sessionV3,
+  stepFact,
+  stepGroups,
+  stepIndex,
   summarizeTurn,
+  summaryAgent,
   type FoldSnapshot,
   type ItemsView,
   type SessionDirectoryEntry,
@@ -92,11 +96,14 @@ export function session(h: Home, id: string) {
   return s;
 }
 
+/** The journal position each reference was folded up to. */
+const heads = new WeakMap<FoldSnapshot, number>();
 /** The reference: the journal read from its start and folded in memory by core. */
 export function reference(h: Home, id: string): FoldSnapshot {
   const state = createFoldState(id);
   const snapshot = createFoldSnapshot();
   const read = readPublishedOutputStream(h.root, id, {}, (entry) => {
+    heads.set(snapshot, entry.through.sequence);
     const { ops } = foldHistoryEvent(state, {
       event: entry.event,
       ordinal: entry.through.sequence,
@@ -329,12 +336,31 @@ export const expectedTurn = (
 ): SessionTurn => {
   const { items, ...turn } = listTurns(snapshot).find((row) => row.turnId === turnId)!;
   if (view === "notLoaded") return { ...turn, itemsView: view };
-  return {
-    ...turn,
-    items: view === "full" ? items : summarizeTurn(snapshot, turnId),
-    itemsView: view,
-  };
+  if (view === "full") return { ...turn, items, itemsView: view };
+  const summary = summarizeTurn(snapshot, turnId);
+  const replies = summary.filter((item) => item.type === "agentMessage");
+  const steps = stepIndex(
+    expectedGroups(items),
+    items.filter((item) => item.type === "subAgent").map(summaryAgent),
+    heads.get(snapshot)!,
+    replies.length < (turn.stats.byType.agentMessage ?? 0) ? replies[0] : undefined,
+  );
+  return { ...turn, ...(steps && { steps }), items: summary, itemsView: view };
 };
+/** A group's time runs from its first member to its last one, once that has ended. */
+function expectedGroups(items: SessionItem[]) {
+  const last = new Map<object, SessionItem>();
+  const groups = stepGroups(
+    items.map((item) => ({ ...item, fact: stepFact(item), item })),
+    (group, row) => last.set(group, row.item),
+  );
+  for (const group of groups) {
+    delete group.completedAt;
+    const end = last.get(group)!.completedAt;
+    if (end && !group.open) group.completedAt = end;
+  }
+  return groups;
+}
 export const expectedTurns = (
   snapshot: FoldSnapshot,
   view: ItemsView,

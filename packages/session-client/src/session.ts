@@ -859,8 +859,11 @@ export class Session {
     return this.page(undefined, (c, h, guard) => this.wholeTurn(turnId, c, h, guard));
   }
   async collapse(turnId: string) {
+    const expanded = this.expanded.delete(turnId);
+    // Later changes of this turn come without their contents again.
+    if (expanded && this.mobile) this.history?.whole(turnId, false);
     if (
-      this.expanded.delete(turnId) &&
+      expanded &&
       !this.inspectionProject &&
       this.mobile &&
       this.owner.connection().push() &&
@@ -1000,6 +1003,8 @@ export class Session {
     let page = await this.itemPage(request, c, h, guard);
     for (let n = 1; page.nextCursor && n < MAX_TURN_PAGES; n++)
       page = await this.itemPage({ ...request, cursor: page.nextCursor }, c, h, guard);
+    if (!page.nextCursor) h.whole(turnId, true);
+    this.owner.changed();
     return page;
   }
   private async itemPage(

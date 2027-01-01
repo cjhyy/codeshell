@@ -340,7 +340,10 @@ test("the three turn views read only what they return", () => {
   const summary = read("summary");
   const bodies = summary.filter(({ sql }) => sql.includes(" json FROM items"));
   const returned = summarizeTurn(snapshot, RICH).length + summarizeTurn(snapshot, run(0)).length;
-  expect(bodies.length).toBe(returned);
+  // The one sub-agent is read for its task and state; no other body is.
+  const agents = snapshot.turns[RICH]!.stats.subAgents;
+  expect(agents).toBe(1);
+  expect(bodies.length).toBe(returned + agents);
   expect(summary.some(listsItems)).toBe(false);
 });
 

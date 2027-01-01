@@ -343,6 +343,16 @@ export function summarizeTurn(snapshot: FoldSnapshot, turnId: string): SessionIt
   return [...others, ...replies].sort(compareItems);
 }
 
+/** A sub-agent as a summary lists it: its task and state. The rest is read with the item. */
+export function summaryAgent(item: SessionItem): SessionItem {
+  if (item.type !== "subAgent") return item;
+  const { result: _result, error: _error, worktree: _worktree, cwd: _cwd, ...agent } = item;
+  return {
+    ...agent,
+    description: utf8Prefix(item.description, sessionItemLimits.summaryAgentTask),
+  };
+}
+
 function summaryText(text: LargeText, limit: number): LargeText {
   return text.truncated
     ? { ...text, text: utf8Prefix(text.text, limit) }

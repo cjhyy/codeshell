@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
-import type { SessionItem, SessionSubagentControl } from "@cjhyy/code-shell-core/session-v2";
-import type { MobileSessionReads, WorkSelection } from "./mobileSessionReads.js";
+import type {
+  SessionItem,
+  SessionItemOf,
+  SessionSubagentControl,
+} from "@cjhyy/code-shell-core/session-v2";
+import { errorCode, type MobileSessionReads, type WorkSelection } from "./mobileSessionReads.js";
 import type { ChatItem } from "../lib/streamReducer.js";
 
 /** Desktop's subagent list groups, in its order. */
@@ -43,6 +47,11 @@ function catalog(rows: readonly SessionItem[]): SubagentListItem[] {
   );
 }
 
+const taskOf = (rows: readonly SessionItem[] | undefined, id: string | undefined) =>
+  rows?.find(
+    (row): row is SessionItemOf<"subAgent"> => row.type === "subAgent" && row.itemId === id,
+  );
+
 /** CLI rooms: Desktop's per-agent view is the Agent/Task request card. */
 export function roomAgentItems(items: readonly ChatItem[]): ToolRow[] {
   return items.filter(
@@ -57,6 +66,10 @@ export interface SubagentView {
   parentSessionId: string;
   /** Child being shown; undefined shows the list. */
   selectedId?: string;
+  /** The child being shown as its parent recorded it: the task, and how it ended. */
+  task?: SessionItemOf<"subAgent">;
+  /** The Host refused the last read, as opposed to a read that failed. */
+  denied?: boolean;
   catalog: SubagentListItem[];
   listLoading: boolean;
   listError?: string;
@@ -119,7 +132,19 @@ export function useRemoteSubagents(
         transcriptError: undefined,
         transcriptOffline: false,
         listOffline: false,
+        denied: false,
+        task:
+          taskOf(reads.getSnapshot().selection?.session?.items, selectedId) ??
+          (current.task?.itemId === selectedId ? current.task : undefined),
       });
+      // What it concluded is read with the item: the lists carry only its task and state.
+      const conclude = async (task: SessionItemOf<"subAgent">) => {
+        const full = await reads.readItem(task.turnId, task.itemId).catch(() => undefined);
+        const latest = viewRef.current;
+        if (token !== sequence.current || latest?.kind !== "session") return;
+        if (full?.type === "subAgent" && latest.selectedId === full.itemId)
+          setView({ ...latest, task: full });
+      };
       try {
         const page = await reads.listItems(parentSessionId, selectedId, cursor);
         const latest = viewRef.current;
@@ -134,6 +159,7 @@ export function useRemoteSubagents(
             ? { transcript: { items } }
             : { catalog: [...(cursor ? latest.catalog : []), ...catalog(page.data)] }),
         });
+        if (latest.task && !cursor) void conclude(latest.task);
       } catch (error) {
         const latest = viewRef.current;
         if (token !== sequence.current || latest?.kind !== "session") return;
@@ -146,6 +172,8 @@ export function useRemoteSubagents(
           nextCursor: undefined,
           catalog: [],
           transcript: undefined,
+          task: undefined,
+          denied: errorCode(error) === -32010,
           ...(selectedId ? { transcriptError: message } : { listError: message }),
         });
       }
@@ -176,6 +204,7 @@ export function useRemoteSubagents(
         kind: "session",
         parentSessionId: v.parentSessionId,
         selectedId: id,
+        task: taskOf(v.transcript?.items, id),
         trail: v.selectedId ? [...v.trail, v.selectedId] : v.trail,
         catalog: [...v.catalog, ...catalog(v.transcript?.items ?? [])],
         listLoading: false,

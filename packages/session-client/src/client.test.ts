@@ -1108,7 +1108,10 @@ test("recovery never turns a summary into an eager list of tool bodies", async (
   });
   w.fire();
   await tick();
-  expect(s.state.items).toEqual([]);
+  // The step has its place and state in the folded turn, without what it returned.
+  expect(s.state.items).toHaveLength(1);
+  expect(s.state.items[0]).toMatchObject({ itemId: "a", type: "toolCall", status: "inProgress" });
+  expect(s.state.items[0]).not.toHaveProperty("result");
   expect(w.requests("items/list")).toEqual([]);
   expect(w.requests("items/read")).toEqual([]);
   c.dispose();

@@ -64,8 +64,7 @@
   --bg: light-dark(#fcfcf9, #102025);
   background: var(--bg);
 }
-.website-workbench-root .shell .rail-head .brand-mark,
-.website-workbench-root .web-author span {
+.website-workbench-root .shell .rail-head .brand-mark {
   background: #ed5021;
   color: white;
   box-shadow: none;

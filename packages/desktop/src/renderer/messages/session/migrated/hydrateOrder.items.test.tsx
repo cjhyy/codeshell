@@ -79,6 +79,8 @@ test("never truncates earlier history because a new reply starts with the same t
 test("a stable tool id shows once when a live notice arrives before the repeated tool", async () => {
   const frames: Frame[] = [user("question"), tool("call-1", "fileRead", { path: "a" })];
   const f = await mount(frames);
+  const heading = f.find("data-process")[0];
+  await act(async () => props(heading).onClick({ currentTarget: heading }));
   const node = f.find("data-item-id", "call-1")[0];
   const next = itemsOf([
     ...frames,

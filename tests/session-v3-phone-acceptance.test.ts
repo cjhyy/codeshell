@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { MobileServerEvent } from "@cjhyy/code-shell-core";
-import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import { SessionClient } from "@cjhyy/code-shell-session-client";
 import { MobileSessionReads } from "../packages/web/src/hooks/mobileSessionReads.js";
 import { historyPorts } from "../packages/desktop/src/main/desktop-host/session-history-ports.fixture.js";
@@ -115,7 +115,8 @@ test("phone and desktop read identical items from one fixture after a network dr
     desktopState().turns.map((t) => t.turnId),
   );
   // `itemsView` is how much each client loaded: summary on the phone, full on the desktop.
-  const turn = ({ itemsView: _view, ...rest }: { itemsView?: string }) => rest;
+  // A summary says where the steps are that it leaves out.
+  const turn = ({ itemsView: _view, steps: _steps, ...rest }: SessionTurn) => rest;
   expect(phoneState()!.turns.map(turn)).toEqual(desktopState().turns.map(turn));
 
   // The phone opens every turn (deferred output), then each item.

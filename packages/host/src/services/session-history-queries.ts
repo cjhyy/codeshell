@@ -15,7 +15,7 @@
  */
 import type { SqlValue, StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import type { ChangeKey } from "./session-history-change-cursor.js";
-import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import type { SessionItem, StepRow } from "@cjhyy/code-shell-core/session-v2";
 import { historyItemOf, SUMMARY_PENDING, TURN_COLUMNS } from "./session-history-store.js";
 
 export type PageDirection = "asc" | "desc";
@@ -229,6 +229,37 @@ export function* readReplies(
   };
   for (const key of scanRows<ItemKey>(db, listing, "desc", undefined, chunk))
     yield readItem(db, key.rowid);
+}
+
+/**
+ * What the step rule reads of a turn's top-level items, in display order. No
+ * body leaves SQLite: only short types are looked into, and never a step.
+ */
+export function* readStepRows(
+  db: StorageDatabase,
+  sessionId: string,
+  turnId: string,
+  chunk: number,
+): Generator<StepRow & ItemKey> {
+  const listing: HistoryListing = {
+    ...itemListing({ sessionId, turnId }),
+    select:
+      ITEM_KEY +
+      ", type, status, CASE type WHEN 'fileChange' THEN json_extract(json, '$.scope')" +
+      " WHEN 'approval' THEN json_extract(json, '$.decision')" +
+      " WHEN 'notice' THEN json_extract(json, '$.level')" +
+      " WHEN 'agentMessage' THEN substr(json_extract(json, '$.text.text'), 1, 1)" +
+      " ELSE CASE WHEN json_extract(json, '$.cancelled') THEN 'cancelled' END END AS fact",
+  };
+  yield* scanRows<StepRow & ItemKey>(db, listing, "asc", undefined, chunk);
+}
+
+/** When one listed item ran. */
+export function readItemTimes(db: StorageDatabase, rowid: number) {
+  return db.get<{ startedAt: number | null; completedAt: number | null }>(
+    "SELECT startedAt, completedAt FROM items WHERE rowid = ?",
+    [rowid],
+  );
 }
 
 const kinds = ["turns", "items", "removed"] as const;

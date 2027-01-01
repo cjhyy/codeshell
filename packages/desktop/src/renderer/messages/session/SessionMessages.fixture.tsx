@@ -48,8 +48,15 @@ async function mount(
       props(node).onClick({ currentTarget: node, stopPropagation() {} });
     });
   };
+  /** Opens every group of steps that is folded. */
+  const steps = async () => {
+    for (const node of find("data-process"))
+      if (!props(node)["aria-expanded"])
+        await act(async () => props(node).onClick({ currentTarget: node }));
+  };
   return {
     ...f,
+    steps,
     detach: () => act(() => root.render(null)),
     el,
     text: () => content(el),

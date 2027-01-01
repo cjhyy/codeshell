@@ -119,7 +119,7 @@ export class MobileModelMoved extends MobileInputNotSent {
   }
 }
 
-const errorCode = (error: unknown) =>
+export const errorCode = (error: unknown) =>
   error && typeof error === "object" && "code" in error ? error.code : undefined;
 const notSent = (error: unknown) =>
   error instanceof MobileSessionTransportError && error.delivery === "notSent";

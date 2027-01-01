@@ -9,7 +9,8 @@ import {
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { WorkspaceFilePreview, type FileRequest } from "./WorkspaceFilePreview";
 import { WorkItem } from "./WorkItemView";
-import { ui } from "./theme";
+import { MarkdownBody } from "./MarkdownBody";
+import { colors, ui } from "./theme";
 
 import type { PhoneMessageKey } from "./phone-messages";
 
@@ -112,7 +113,9 @@ export function SubagentScreen({
   const offline = view.selectedId ? view.transcriptOffline : view.listOffline;
   const error = offline
     ? t("agentOffline")
-    : view.selectedId
+    : view.denied
+      ? t("agentDenied")
+      : view.selectedId
       ? view.transcriptError
       : view.listError;
   return (
@@ -150,6 +153,18 @@ export function SubagentScreen({
               <Text accessibilityLiveRegion="polite" style={ui.text}>
                 {view.controlStatus ? t(notices[view.controlStatus]) : view.controlNotice}
               </Text>
+            )}
+            {view.task && (
+              <View style={{ gap: 6 }}>
+                <Text style={ui.muted}>{view.task.description}</Text>
+                {view.task.error ? (
+                  <Text accessibilityRole="alert" style={{ color: colors.err }}>
+                    {view.task.error.text}
+                  </Text>
+                ) : (
+                  view.task.result && <MarkdownBody text={view.task.result.text} done />
+                )}
+              </View>
             )}
             {view.transcript?.items.map((item) => (
               <WorkItem

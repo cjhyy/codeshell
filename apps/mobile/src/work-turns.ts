@@ -5,25 +5,37 @@ import type { WorkSelection } from "./work-session-state";
 import {
   missingReplies,
   shortDuration,
+  stepsLine,
   turnLine,
+  turnParts,
   turnState,
+  unplacedSteps,
+  type StepsPart,
+  type TurnPart,
 } from "@cjhyy/code-shell-session-client";
 import { roomDiffLines } from "@codeshell/web/lib/itemDiff";
 
 type State = NonNullable<WorkSelection["session"]>;
 export type WorkTurnView = {
   turn: SessionTurn;
-  /** Items to draw for this turn, in display order. */
+  /** The held items of this turn, in display order. */
   items: SessionItem[];
+  /** The question that began it, above everything else. */
+  first?: SessionItem;
+  /** The rest as it reads: each text in place, the steps between two of them folded. */
+  parts: TurnPart[];
+  /** The diffs of the whole turn, once they were read. */
+  changes?: Of<"fileChange">;
   expanded: boolean;
-  /** Earlier replies the summary left out; opening the turn shows them. */
+  /** Earlier replies the summary left out; reading the turn shows them. */
   missing: number;
+  /** An older computer did not say where the steps are. */
+  unplaced: boolean;
 };
 
 /**
- * Turns newest first, each with its visible items. A folded turn keeps only
- * what the shared client selects for the summary: the user messages and the
- * replies in order, waiting requests and errors.
+ * Turns newest first, each with its texts, requests and errors in place and the
+ * steps between them as groups. The shared client decides what a group is.
  */
 export function workTurns(state: State): WorkTurnView[] {
   const byTurn = new Map<string, SessionItem[]>();
@@ -38,22 +50,21 @@ export function workTurns(state: State): WorkTurnView[] {
     .map((turn) => {
       const items = byTurn.get(turn.turnId) ?? [];
       const open = expanded.has(turn.turnId);
-      return { turn, items, expanded: open, missing: open ? 0 : missingReplies(turn, items) };
+      const first = items.find((item) => item.itemId === turn.firstUserItemId);
+      const changes = turn.stats.changedFiles?.count
+        ? items.find(
+            (item): item is Of<"fileChange"> => item.type === "fileChange" && item.scope === "turn",
+          )
+        : undefined;
+      const parts = turnParts(
+        turn,
+        items.filter((item) => item !== first && item !== changes),
+      );
+      const missing = missingReplies(turn, items);
+      const unplaced = !missing && unplacedSteps(turn, parts);
+      return { turn, items, first, parts, changes, expanded: open, missing, unplaced };
     })
     .reverse();
-}
-
-/** Whether a turn has anything beyond its summary to open. */
-export function hasProcess(turn: SessionTurn) {
-  const { operations, subAgents, byType } = turn.stats;
-  return (
-    operations > 0 ||
-    subAgents > 0 ||
-    !!byType.reasoning ||
-    !!byType.todoList ||
-    !!byType.goal ||
-    !!byType.contextCompaction
-  );
 }
 
 const stateWords = {
@@ -69,23 +80,25 @@ export function turnStatusLine({ turn, items }: WorkTurnView, t: PhoneTranslate)
   return turnLine(turn, turnState(turn, items), (word) => t(stateWords[word]));
 }
 
-/** The folded line: elapsed time, operation and subagent counts, all from `stats`. */
-export function turnSummary(turn: SessionTurn, t: PhoneTranslate, missing = 0) {
-  const { operations, subAgents, backgroundRunning } = turn.stats;
+/** What a turn without a recorded model says instead, and the work it left running. */
+export function turnSummary(turn: SessionTurn, t: PhoneTranslate, status?: string) {
+  const { backgroundRunning } = turn.stats;
   return [
-    turn.status === "inProgress"
-      ? t("workTurnRunning")
-      : turn.durationMs !== undefined
-        ? t("workTurnRan", { time: shortDuration(turn.durationMs) })
-        : undefined,
-    operations ? t("workTurnOperations", { count: operations }) : undefined,
-    subAgents ? t("workTurnSubAgents", { count: subAgents }) : undefined,
+    status ??
+      (turn.status === "inProgress"
+        ? t("workTurnRunning")
+        : turn.durationMs !== undefined
+          ? t("workTurnRan", { time: shortDuration(turn.durationMs) })
+          : undefined),
     backgroundRunning ? t("workTurnBackground", { count: backgroundRunning }) : undefined,
-    missing ? t("workTurnMissingReplies", { count: missing }) : undefined,
   ]
     .filter(Boolean)
     .join(" · ");
 }
+
+/** One group's line. */
+export const stepsTitle = (part: StepsPart, t: PhoneTranslate) =>
+  stepsLine(part, (text, params) => t(text, params));
 
 const labels: Partial<Record<SessionItem["type"], PhoneMessageKey>> = {
   userMessage: "you",
@@ -163,15 +176,6 @@ export function itemText(item: SessionItem): string | undefined {
   }
 }
 
-/** Requests and errors that must stay visible while their turn is folded. */
-export function alwaysVisible(item: SessionItem) {
-  return (
-    item.type === "notice" ||
-    (item.type === "approval" && item.status === "waiting") ||
-    (item.type === "question" && (item.status === "waiting" || item.status === "inProgress"))
-  );
-}
-
 type Of<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
 type ChangedFile = NonNullable<Of<"fileChange">["files"]>[number];
 export type WorkItemKind = "message" | "command" | "fileChange" | "subAgent" | "generic";
@@ -179,14 +183,13 @@ export type WorkItemKind = "message" | "command" | "fileChange" | "subAgent" | "
 /**
  * Which drawing an item gets, decided by its type alone: messages as chat,
  * commands as terminals, file changes as diffs, subagents as rows that open
- * the subagent screen, everything else as one generic row. Inside an opened
- * turn the messages fold to one line like the steps around them.
+ * the subagent screen, everything else as one generic row.
  */
-export function workItemKind(item: SessionItem, compact = false): WorkItemKind {
+export function workItemKind(item: SessionItem): WorkItemKind {
   switch (item.type) {
     case "userMessage":
     case "agentMessage":
-      return compact ? "generic" : "message";
+      return "message";
     case "commandExecution":
       return "command";
     case "fileChange":

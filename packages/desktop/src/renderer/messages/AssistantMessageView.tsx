@@ -1,5 +1,5 @@
 import React, { memo } from "react";
-import { Copy, Check, Terminal } from "lucide-react";
+import { Copy, Check } from "lucide-react";
 import { StreamingMarkdown } from "./StreamingMarkdown";
 import { stripMarkdownToPlain } from "../markdown/stripMarkdown";
 import { formatMessageTime } from "../messages/time";
@@ -57,15 +57,11 @@ function AssistantMessageViewImpl({
   return (
     <div
       className="group min-w-0 max-w-full px-4 py-2 text-sm"
+      role="group"
+      aria-label={t("msg.assistant.reply")}
       data-message-kind="assistant"
       data-message-state={message.done ? "done" : "streaming"}
     >
-      <div className="cs-response-label mb-2 items-center gap-2 text-xs font-semibold">
-        <span className="inline-flex size-5 items-center justify-center rounded-md bg-primary text-primary-foreground">
-          <Terminal size={14} aria-hidden="true" />
-        </span>
-        CodeShell
-      </div>
       <StreamingMarkdown
         text={message.text}
         done={message.done}

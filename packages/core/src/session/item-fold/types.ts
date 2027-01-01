@@ -7,7 +7,7 @@ import type {
 import type { BackgroundWorktree } from "./events.js";
 import type { SessionItemChannel, SessionItemType } from "./limits.js";
 
-export type TurnRow = Omit<SessionTurn, "items" | "itemsView">;
+export type TurnRow = Omit<SessionTurn, "items" | "itemsView" | "steps">;
 
 type KeysOfUnion<T> = T extends T ? keyof T : never;
 type FieldOf<K extends PropertyKey> =

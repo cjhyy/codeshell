@@ -301,16 +301,24 @@ try {
           paragraphs[1].getBoundingClientRect().top - paragraphs[0].getBoundingClientRect().bottom,
       };
     });
-    assert.deepEqual(ordered.kinds, ["user", "tool", "assistant"]);
+    // Every text of the turn is there, with the steps between two of them folded.
+    assert.deepEqual(ordered.kinds, [
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+    ]);
     assert.deepEqual(ordered.paragraphs, ["Final first paragraph.", "Final second paragraph."]);
     assert.ok(ordered.gap >= 9, "existing paragraph margins remain visible");
     assert.equal(reads.length, priorReads);
     assert.equal(await page.evaluate(() => window.sends), 0);
     await page.screenshot({ path: path.join(output, `${theme}-ordered-paragraphs.png`) });
-    assert.equal(await page.getByText("Before first tool.", { exact: true }).count(), 0);
-    assert.equal(await page.getByRole("button", { name: "复制回复", exact: true }).count(), 1);
+    for (const text of ["Before first tool.", "Between tools."])
+      await page.getByText(text, { exact: true }).waitFor();
     await page.evaluate(() => window.beginLiveProcess());
-    const process = page.locator(".message-process");
+    const process = page.locator(".message-process").last();
     const processHeading = process.locator(".message-process-heading");
     await page.getByRole("button", { name: "正在处理，展开全部过程" }).waitFor();
     assert.equal(await processHeading.getAttribute("aria-expanded"), "false");
@@ -320,19 +328,21 @@ try {
       1,
     );
     await page.evaluate(() => window.completeLiveProcess());
-    await page.getByRole("button", { name: "处理完成，展开全部过程" }).waitFor();
+    await page.getByRole("button", { name: "处理完成，展开全部过程" }).last().waitFor();
     assert.equal(await processHeading.getAttribute("aria-expanded"), "false");
-    assert.equal(await process.getByText("Before first tool.", { exact: true }).count(), 0);
     await page.evaluate(() => window.beginLiveProcess());
     await processHeading.tap();
-    await process.getByText("Before first tool.", { exact: true }).waitFor();
+    assert.equal(
+      await page.locator(".message-process-heading").first().getAttribute("aria-expanded"),
+      "false",
+      "opening one group leaves the other folded",
+    );
     await page.evaluate(() => window.completeLiveProcess());
     await page.getByRole("button", { name: "处理完成，收起全部过程" }).waitFor();
     await page.getByText("Final second paragraph.", { exact: true }).waitFor();
     assert.equal(await processHeading.getAttribute("aria-expanded"), "true");
-    assert.equal(await process.getByText("Between tools.", { exact: true }).count(), 1);
-    assert.equal(await process.getByRole("button", { name: "复制回复", exact: true }).count(), 0);
-    assert.equal(await page.getByRole("button", { name: "复制回复", exact: true }).count(), 1);
+    assert.equal(await process.getByText("Between tools.", { exact: true }).count(), 0);
+    assert.equal(await page.getByText("Between tools.", { exact: true }).count(), 1);
     assert.deepEqual(errors, []);
     await page.screenshot({ path: path.join(output, `${theme}-expanded-process.png`) });
     reports.push({

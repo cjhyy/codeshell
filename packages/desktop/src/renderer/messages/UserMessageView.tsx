@@ -47,7 +47,7 @@ export const UserMessageView = memo(function UserMessageView({
       )}
       <div
         className={
-          "min-w-0 max-w-[80%] rounded-2xl rounded-br-md border px-4 py-2.5 text-sm " +
+          "min-w-0 max-w-[80%] rounded-2xl rounded-br-md border px-4 py-2.5 text-[length:var(--cs-prose-size,0.875rem)] leading-[var(--cs-prose-line,1.25rem)] " +
           (message.isGoal
             ? "border-status-running/50 bg-status-running/10"
             : "border-primary/5 bg-primary/[0.07]")
