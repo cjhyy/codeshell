@@ -53,6 +53,7 @@ export function mobileDeviceGrant(deviceId: string, assertCurrent: () => void) {
   const identity = gatewayAuthority(deviceId);
   return {
     key: "mobile:" + deviceId,
+    dispatchId: "mobile:" + deviceId,
     principal: identity?.principal ?? "mobile:" + deviceId,
     queueGrant: identity?.grant,
     assertGrant: identity

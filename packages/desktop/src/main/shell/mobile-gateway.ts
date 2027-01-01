@@ -65,6 +65,7 @@ import {
   submitPhoneSessionInput,
 } from "../mobile-remote/session-v2-input.js";
 import { sessionUnavailable } from "../mobile-remote/output-recovery-authority.js";
+import { mobileQueueDispatcher } from "../mobile-remote/queue-dispatch.js";
 import { bindNativeRooms } from "../mobile-remote/native-rooms.js";
 import { resolveMobileStaticRoot } from "../mobile-remote/mobile-static-root.js";
 import { startMobileExternalRuntime } from "../mobile-remote/start-external-runtime.js";
@@ -165,6 +166,22 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     key: SessionInputKey,
     signal: AbortSignal,
   ) => mobileOrchestrator.captureSessionV2Input(viewer, device, key, signal);
+  const phoneCommands: Parameters<typeof submitPhoneSessionInput>[0] = {
+    lookup: lookupPhoneInput,
+    uploads: mobileUploads,
+    reserve: (deviceId, params, signal, draft) =>
+      desktopHost.callBusiness(
+        "mobile/sessionV2Reserve",
+        { deviceId, params, draft },
+        signal,
+      ),
+    renew: (token, signal) => desktopHost.callBusiness("mobile/sessionV2Renew", token, signal),
+    reject: (key, token, message, signal) =>
+      desktopHost.callBusiness("mobile/sessionV2Reject", [key, token, message], signal),
+    capture: capturePhoneInput,
+    dispatch: (command, token, authority) =>
+      mobileOrchestrator.submitSessionInput(command, token, authority),
+  };
   const queueViews = new WeakSet<AbortSignal>();
   const quickView = phoneQuickChatView({
     capture: (...args) => mobileOrchestrator.captureDirectoryWrite(...args),
@@ -274,26 +291,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
             lifetime,
           );
         }
-        return submitPhoneSessionInput(
-          {
-            lookup: lookupPhoneInput,
-            uploads: mobileUploads,
-            reserve: (deviceId, params, signal, draft) =>
-              desktopHost.callBusiness(
-                "mobile/sessionV2Reserve",
-                { deviceId, params, draft },
-                signal,
-              ),
-            renew: (token, signal) => desktopHost.callBusiness("mobile/sessionV2Renew", token, signal),
-            reject: (key, token, message, signal) =>
-              desktopHost.callBusiness("mobile/sessionV2Reject", [key, token, message], signal),
-            capture: capturePhoneInput,
-            dispatch: (command, token, authority) =>
-              mobileOrchestrator.submitSessionInput(command, token, authority),
-          },
-          input,
-          lifetime,
-        );
+        return submitPhoneSessionInput(phoneCommands, input, lifetime);
       },
     },
     describeHost: async () => ({
@@ -554,6 +552,10 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   mobileRemote.on("viewers-changed", () =>
     getBridge()?.mobileOutput.setViewers(mobileRemote.onlineViewerIds()),
   );
+  const dispatcher = mobileQueueDispatcher(
+    desktopHost.callBusiness, mobileOrchestrator, mobileRemote, phoneCommands,
+  );
+  dispatcher.start();
   mobileRemote.on("viewer-offline", ({ viewerId }) => mobileOrchestrator.releaseViewer(viewerId));
 
   return {
@@ -588,6 +590,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       });
     },
     async stop() {
+      dispatcher.close();
       backgroundTasks.dispose();
       releaseMobileKeepAwake();
       await Promise.allSettled([

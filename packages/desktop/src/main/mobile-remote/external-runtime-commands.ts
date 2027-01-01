@@ -167,6 +167,20 @@ export class MobileExternalRuntimeCommands {
   private readonly preparing = new Map<string, Promise<void>>();
   constructor(private readonly deps: MobileExternalRuntimeCommandsDeps) {}
 
+  /** One private queue selection. It can neither change a connected tab's view
+   * nor acquire a view's Goal consent or receive its private prompts. */
+  async queuedSelection(viewerId: string, deviceId: string, sessionId: string, valid: () => boolean) {
+    const commands = new MobileExternalRuntimeCommands({
+      ...this.deps,
+      authenticated: (viewer, device) => viewer === viewerId && device === deviceId && valid(),
+      goalConsentEvent: () => {},
+      approvalEvent: () => {},
+    });
+    await commands.observe({ type: "session.select", sessionId, viewerId, deviceId });
+    commands.captureSelectedAuthority(viewerId, deviceId, sessionId);
+    return commands;
+  }
+
   /** Only the Host's successful session.create path may grant a fresh, unpersisted ID. */
   created(
     viewer: string | undefined,

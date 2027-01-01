@@ -646,6 +646,10 @@ const messages = {
   ],
   expandQueue: ["展开 {count} 条待发送消息", "Show {count} queued messages"],
   collapseQueue: ["收起待发送消息", "Collapse queued messages"],
+  sessionQueueHost: [
+    "电脑会自动发送，手机可以离线。请保持电脑上的 CodeShell 运行。",
+    "Your computer will send the message even if your phone goes offline. Keep CodeShell running on the computer.",
+  ],
   sessionQueueKeepOpen: [
     "请保持本机在线并打开此会话。",
     "Keep this chat open and this device online.",

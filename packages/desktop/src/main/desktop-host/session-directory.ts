@@ -38,6 +38,7 @@ function samePath(left: string, right: string) {
 
 export interface DesktopDirectory {
   service: SessionDirectoryService;
+  dispatchQueue?: boolean;
   interrupt?: DirectoryAuthority["interrupt"];
   writers?: import("@cjhyy/code-shell-host/session-v2").SessionWriters;
   decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
@@ -153,6 +154,10 @@ export function desktopDirectoryAuthority(
     principal: ctx.principal,
     ...((ctx.principal === "desktop" || ctx.writable) && { interrupt: directory.interrupt }),
     ...(ctx.principal === "desktop" && { retainQueuedAttachments }),
+    dispatchId: directory.dispatchQueue
+      ? ctx.principal === "desktop" ? "desktop" : ctx.dispatchId
+      : undefined,
+    hostClaim: ctx.hostClaim,
     queueGrant: ctx.queueGrant,
     connection: ctx.connection,
     permit: ctx.permit,

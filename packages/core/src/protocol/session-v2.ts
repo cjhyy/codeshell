@@ -446,6 +446,8 @@ const queueAction = z.discriminatedUnion("kind", [
   }),
 ]);
 const queueSnapshot = z.strictObject({
+  dispatchInfo: z.literal(1).optional(),
+  hostDispatch: z.literal(true).optional(),
   hostId: id,
   sessionId: id,
   generation: id,
@@ -637,6 +639,7 @@ export const sessionV3 = {
       hostId: id,
       sessionId: id,
       accessInfo: z.literal(1).optional(),
+      dispatchInfo: z.literal(1).optional(),
       action: queueAction,
     }),
     result: queueSnapshot,

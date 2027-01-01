@@ -489,6 +489,8 @@ export interface MobileTurnQueueEntry {
 }
 
 export interface MobileTurnQueueState {
+  /** The registered work Session head is dispatched independently of this client. */
+  hostDispatch?: true;
   target: MobileTurnQueueTarget;
   /** Host process lifetime; a different value means a restarted Host. */
   epoch: string;

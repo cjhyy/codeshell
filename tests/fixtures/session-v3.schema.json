@@ -1426,6 +1426,10 @@
                   "type": "number",
                   "const": 1
                 },
+                "dispatchInfo": {
+                  "type": "number",
+                  "const": 1
+                },
                 "action": {
                   "oneOf": [
                     {
@@ -1684,6 +1688,14 @@
             "result": {
               "type": "object",
               "properties": {
+                "dispatchInfo": {
+                  "type": "number",
+                  "const": 1
+                },
+                "hostDispatch": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "hostId": {
                   "$ref": "#/$defs/__schema1"
                 },

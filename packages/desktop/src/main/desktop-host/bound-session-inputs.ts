@@ -37,7 +37,7 @@ export interface BoundInputNotice {
   text: string;
 }
 
-function openAnswer(id: string) {
+export function openAnswer(id: string) {
   const goal = new SessionManager().readSessionState(id)?.goalLifecycle;
   // A question is visible before the original run finishes parking.
   if (!goal || goal.phase === "terminal" || goal.phase === "paused" || goal.question?.answer)

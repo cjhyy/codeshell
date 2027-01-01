@@ -159,7 +159,7 @@ class QueueView {
     return result;
   }
   send(item: QueuedItem, start: (accepted: () => void, unsent: () => void) => Promise<void>) {
-    if (this.sending || this.retry || this.closed) return;
+    if (this.queue.state?.hostDispatch || this.sending || this.retry || this.closed) return;
     this.sending = true;
     void this.queue.claim(item.id, "send").then(async resolve => {
       if (this.closed) return;

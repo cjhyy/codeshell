@@ -6,6 +6,7 @@ import {
   type LiveParams,
   type LiveBatch,
 } from "./services/session-live-subscriptions.js";
+import { SessionQueueDispatcher, type DispatchHead } from "./services/session-queue-dispatch.js";
 import { readSessionLive } from "./services/session-live-read.js";
 import { EndedShells } from "./services/session-ended-shells.js";
 import {
@@ -116,6 +117,8 @@ export {
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
 export {
+  SessionQueueDispatcher,
+  type DispatchHead,
   SessionWriters,
   SessionApprovals,
   type ApprovalRoute,

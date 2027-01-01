@@ -46,6 +46,9 @@ export interface DirectoryAuthority {
     attachments: readonly unknown[],
     assertCurrent: () => void,
   ): Promise<void>;
+  /** Private transport binding, never taken from a queue RPC. */
+  dispatchId?: string;
+  hostClaim?: true;
   queueGrant?: string;
   principal: string;
   /** Physical port, socket or selected phone view, never an individual RPC. */
@@ -325,6 +328,12 @@ export class SessionDirectoryService {
     }
   }
 
+  async dispatchHeads() {
+    const reply = await this.deps.request({ kind: "dispatchHeads" });
+    if (reply?.kind !== "dispatchHeads") throw busy();
+    return reply.heads;
+  }
+
   async pendingQueues(principal: string): Promise<string[]> {
     const reply = await this.deps.request({ kind: "pendingQueues", principal });
     if (reply?.kind !== "pendingQueues") throw busy();
@@ -537,6 +546,8 @@ export class SessionDirectoryService {
                 ...(change.method === "queue" && {
                   ownership: {
                     ...this.queueOwnership(authority.connection),
+                    dispatchId: authority.dispatchId,
+                    hostClaim: authority.hostClaim,
                     grant: authority.queueGrant,
                     access: this.deps.gatewayAccess?.(),
                   },

@@ -33,6 +33,7 @@ type WorkQueue = {
 function displayQueue(snapshot: QueueSnapshot): MobileTurnQueueState {
   return {
     target: { kind: "session", sessionId: snapshot.sessionId },
+    ...(snapshot.hostDispatch && { hostDispatch: true as const }),
     epoch: snapshot.generation,
     revision: snapshot.version,
     paused: snapshot.paused ? "stopped" : undefined,
@@ -65,7 +66,7 @@ function displayQueue(snapshot: QueueSnapshot): MobileTurnQueueState {
 }
 
 /** A selected, authorized work session. No room state, no offline spool.
- * Each submission stays on the connection and principal that claimed it. */
+ * Only older queues need a live client to claim and submit the head. */
 export function useSessionQueue(
   client: SessionClient | undefined,
   sessionId: string | undefined,
@@ -92,7 +93,7 @@ export function useSessionQueue(
   const submitting = useRef(new Set<SessionQueue>()).current;
   useEffect(() => {
     const entry = bound?.state.items[0];
-    if (!bound || blocked || bound.state.paused || !entry?.mine || entry.status !== "queued")
+    if (!bound || bound.state.hostDispatch || blocked || bound.state.paused || !entry?.mine || entry.status !== "queued")
       return;
     const { queue, state } = bound;
     const currentSelection = () =>

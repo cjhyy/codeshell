@@ -809,11 +809,12 @@ export class MobileRemoteOrchestrator {
     deviceId: string,
     { sessionId, projectId }: SessionInputKey,
     lifetime: AbortSignal,
+    commands = this.externalCommands,
   ): Promise<SelectedSessionInput> {
     lifetime.throwIfAborted();
     const admission = captureMobileRunAdmission(this.deps.remote, sessionId);
     try {
-      const selection = await this.externalCommands.captureInputSelection(
+      const selection = await commands.captureInputSelection(
         viewerId,
         deviceId,
         sessionId,
@@ -853,7 +854,7 @@ export class MobileRemoteOrchestrator {
             getPersistedTrustSync(workspace.mainRoot) !== "trusted")
         )
           throw new Error("Session project is no longer trusted");
-        const current = this.externalCommands.captureSelectedAuthority(
+        const current = commands.captureSelectedAuthority(
           viewerId,
           deviceId,
           sessionId,
@@ -892,6 +893,10 @@ export class MobileRemoteOrchestrator {
     }
   }
 
+  queuedSelection(viewerId: string, deviceId: string, sessionId: string, valid: () => boolean) {
+    return this.externalCommands.queuedSelection(viewerId, deviceId, sessionId, valid);
+  }
+
   async submitSessionInput(
     {
       sessionVersion,
@@ -908,10 +913,16 @@ export class MobileRemoteOrchestrator {
     },
     token: string,
     authority: SelectedSessionInput,
+    queued?: MobileExternalRuntimeCommands,
   ) {
-    this.turnQueue.observeViewer(viewerId, deviceId);
+    if (!queued) this.turnQueue.observeViewer(viewerId, deviceId);
     const state = this.mobileDeviceStates.get(deviceId);
-    return dispatchSessionInput(this.ctx(), {
+    const ctx = this.ctx();
+    if (queued) {
+      ctx.externalCommands = queued;
+      ctx.nativeSubmissions = new MobileNativeSubmissions(queued);
+    }
+    return dispatchSessionInput(ctx, {
       deviceId,
       viewerId,
       sessionVersion,

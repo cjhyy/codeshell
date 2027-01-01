@@ -95,8 +95,109 @@ export function hubDirectory(options: Options) {
     /** After state.json commits: prove those Sessions so lists follow. */
     refresh: (ids: string[]) => service.refresh(ids),
     onRestore: service.onRestore.bind(service),
+    heads: () => service.dispatchHeads(),
+    queue: async (
+      head: import("@cjhyy/code-shell-host/session-v2").DispatchHead,
+      assertCurrent: () => void,
+      live: Socket["live"],
+      action: import("@cjhyy/code-shell-core/session-v2").SessionV3Params<"session-v2/sessions/queue">["action"],
+    ) => {
+      const result = await service.read(
+        directoryMethods.queue,
+        {
+          hostId: directory.hostId,
+          sessionId: head.sessionId,
+          action,
+        },
+        {
+          ...directoryAuthority(head.principal, assertCurrent, live, head.dispatchId),
+          hostClaim: true,
+          verifyIdle: options.idle,
+        },
+      );
+      return sessionV3[directoryMethods.queue].result.parse(result);
+    },
     holdQueue: (sessionId: string) => service.decideQueue(sessionId, "hold"),
   });
+  function directoryAuthority(
+    principal: string,
+    assertCurrent: () => void,
+    live: Socket["live"],
+    dispatchId?: string,
+  ): DirectoryAuthority {
+    let defaults: SessionSettingDefaults | undefined;
+    const unavailable = new Map<string, string[]>();
+    const canonicalPaths = new Map<string, string | undefined>();
+    const canonical = (path: string) => {
+      if (!canonicalPaths.has(path)) {
+        let actual: string | undefined;
+        try {
+          actual = realpathSync(path);
+        } catch {
+          actual = undefined;
+        }
+        canonicalPaths.set(path, actual);
+      }
+      return canonicalPaths.get(path);
+    };
+    const present = (row: DirectoryCandidate, model?: string): DirectoryView => {
+      defaults ??= options.defaults();
+      const cacheKey = JSON.stringify([model, row.model]);
+      const unavailableModels =
+        unavailable.get(cacheKey) ??
+        directoryModels(workspaceCwd, [
+          model,
+          row.model,
+          defaults.user?.model,
+          defaults.project?.model,
+        ]);
+      unavailable.set(cacheKey, unavailableModels);
+      return { ...row, ...live(row.sessionId), defaults, unavailableModels };
+    };
+    return {
+      principal,
+      dispatchId,
+      assertCurrent,
+      async projects(id) {
+        assertCurrent();
+        defaults = undefined;
+        unavailable.clear();
+        canonicalPaths.clear();
+        if (id !== undefined && id !== projectId)
+          throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
+        return { ids: [projectId], scope: JSON.stringify([principal, projectId, rootId]) };
+      },
+      async authorize(row, write, model) {
+        if (write && isHostQuickChatId(row.sessionId)) return;
+        if (row.projectId !== projectId || row.rootId !== rootId) return;
+        try {
+          const root = realpathSync(workspaceCwd);
+          if (realpathSync(row.cwd) !== root || realpathSync(row.mainRoot) !== root) return;
+        } catch {
+          return;
+        }
+        return { view: present(row, model), assertCurrent };
+      },
+      async present(row) {
+        // Committed facts only; the fixed workspace is this Hub's grant.
+        const root = canonical(workspaceCwd);
+        if (
+          row.projectId !== projectId ||
+          row.rootId !== rootId ||
+          root === undefined ||
+          canonical(row.cwd) !== root ||
+          canonical(row.mainRoot) !== root
+        )
+          return;
+        return present(row);
+      },
+      async release(row) {
+        // Independent Hub accepts only its fixed main workspace.
+        assertCurrent();
+        if (live(row.sessionId).running) throw new DirectoryError(-32012, "会话仍在运行");
+      },
+    };
+  }
   function connect(connection: HubSessionConnection, socket: Socket) {
     const lifetime = new AbortController();
     const quickChat: HubViewConnection = { login: socket.login, signal: lifetime.signal };
@@ -104,82 +205,14 @@ export function hubDirectory(options: Options) {
     const principal = "hub:" + socket.login.username;
     function authority(method: string): DirectoryAuthority {
       const grant = connection.negotiation?.readGrant(method);
-      let defaults: SessionSettingDefaults | undefined;
-      const unavailable = new Map<string, string[]>();
       const assertCurrent = () => {
         if (!grant || !current() || connection.negotiation?.readGrant(method) !== grant)
           throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
       };
-      const canonicalPaths = new Map<string, string | undefined>();
-      const canonical = (path: string) => {
-        if (!canonicalPaths.has(path)) {
-          let actual: string | undefined;
-          try {
-            actual = realpathSync(path);
-          } catch {
-            actual = undefined;
-          }
-          canonicalPaths.set(path, actual);
-        }
-        return canonicalPaths.get(path);
-      };
-      const present = (row: DirectoryCandidate, model?: string): DirectoryView => {
-        defaults ??= options.defaults();
-        const cacheKey = JSON.stringify([model, row.model]);
-        const unavailableModels =
-          unavailable.get(cacheKey) ??
-          directoryModels(workspaceCwd, [
-            model,
-            row.model,
-            defaults.user?.model,
-            defaults.project?.model,
-          ]);
-        unavailable.set(cacheKey, unavailableModels);
-        return { ...row, ...socket.live(row.sessionId), defaults, unavailableModels };
-      };
       return {
-        principal,
+        ...directoryAuthority(principal, assertCurrent, socket.live, socket.login.loginId),
         interrupt: socket.interrupt,
         connection: lifetime.signal,
-        assertCurrent,
-        async projects(id) {
-          assertCurrent();
-          defaults = undefined;
-          unavailable.clear();
-          canonicalPaths.clear();
-          if (id !== undefined && id !== projectId)
-            throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
-          return { ids: [projectId], scope: JSON.stringify([principal, projectId, rootId]) };
-        },
-        async authorize(row, write, model) {
-          if (write && isHostQuickChatId(row.sessionId)) return;
-          if (row.projectId !== projectId || row.rootId !== rootId) return;
-          try {
-            const root = realpathSync(workspaceCwd);
-            if (realpathSync(row.cwd) !== root || realpathSync(row.mainRoot) !== root) return;
-          } catch {
-            return;
-          }
-          return { view: present(row, model), assertCurrent };
-        },
-        async present(row) {
-          // Committed facts only; the fixed workspace is this Hub's grant.
-          const root = canonical(workspaceCwd);
-          if (
-            row.projectId !== projectId ||
-            row.rootId !== rootId ||
-            root === undefined ||
-            canonical(row.cwd) !== root ||
-            canonical(row.mainRoot) !== root
-          )
-            return;
-          return present(row);
-        },
-        async release(row) {
-          // Independent Hub accepts only its fixed main workspace.
-          assertCurrent();
-          if (socket.live(row.sessionId).running) throw new DirectoryError(-32012, "会话仍在运行");
-        },
       };
     }
     const flow = new SessionNoticeFlow({
