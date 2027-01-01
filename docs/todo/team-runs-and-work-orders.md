@@ -1,6 +1,6 @@
 # 团队运行与工作单：由 Host 保存和裁决
 
-状态：设计稿，未实施。基线是 `codex/session/team-runs` 的 `9b2e44ec9`，叠在未合并的 `bot-cross-client` 上，行号以此为准。标「推断」的地方没有直接读到证据，实施前先核实。
+状态：A1（Host 记录、裁决、恢复和清理）已在本分支实施，其余阶段未实施。基线是 `codex/session/team-runs` 的 `9b2e44ec9`，叠在未合并的 `bot-cross-client` 上，行号以此为准。标「推断」的地方没有直接读到证据，实施前先核实。
 
 已定，不再讨论：
 
@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS team_runs (
   projectId TEXT NOT NULL,
   groupJson TEXT NOT NULL,      -- 首次登记时的 botGroup，公开字段
   round INTEGER NOT NULL,       -- 从 1 开始
-  allowedJson TEXT,             -- 本轮可派成员位置；NULL 表示全员
+  allowedJson TEXT,             -- 最近一次用户输入允许的成员位置；NULL 表示全员
   repliedAt INTEGER,            -- 本轮回报收齐后团长给出答复的时间
   version INTEGER NOT NULL,     -- 每次变化加一，供客户端刷新
   createdAt INTEGER NOT NULL
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS work_orders (
   targetSessionId TEXT NOT NULL, targetRunId TEXT,
   teamId TEXT, round INTEGER, step INTEGER,            -- 仅团队单；step 从 0 开始
   status TEXT NOT NULL, reason TEXT,
-  workerEpoch TEXT,             -- Host 启动标识 + worker 代次
+  workerEpoch TEXT,             -- Host 进程标记 + 随机值 + worker 代次
   createdAt INTEGER NOT NULL, queuedAt INTEGER, startedAt INTEGER,
   finishedAt INTEGER, reportedAt INTEGER
 );
@@ -91,7 +91,7 @@ CREATE INDEX IF NOT EXISTS work_order_target ON work_orders(targetSessionId, sta
 - `sessionMessagePlan` 留在 `state.json`，仍是启动时的固定定义和 worker 判断「这是团队会话」的依据。`team_runs` 在团长**首次登记**时由它生成，与 `registerBotPeers` 同一事务，以后不从文件重建。
 - 成员是否首次启动、删除后能否复用，仍由 `session_bot_peers` 判断，新表不复制 `firstIncarnation`。
 - 已登记的旧团长没有 `team_runs` 行，这就是「没有可核实的团队记录」，不补造。旧团队仍可看历史、发消息，但团长不能再派单，提示重新发起群聊。
-- 删除团长时清掉三张表中该团队的行；非团队单随来源或目标会话删除。`session-cleanup.ts:10` 的清单只处理以 `sessionId` 为键的表，其余要显式删除。修复损坏目录库时会通用复制所有表（`session-directory-salvage.ts:55`），无需另写。
+- 删除团长时清掉三张表中该团队的行；非团队单随来源或目标会话删除。`session-cleanup.ts:10` 的清单只处理以 `sessionId` 为键的表，其余要显式删除。修复损坏目录库时会通用复制所有表（`session-directory-salvage.ts:55`）。若三张表中有一张没能读全，就三张都清空：缺了一张单的记录会让团长把同一份工作再派一次。用户接受历史恢复检查点后，团长的登记身份会改变，该团队同样变为没有可核实的记录。
 
 ### 状态
 
@@ -107,7 +107,7 @@ CREATE INDEX IF NOT EXISTS work_order_target ON work_orders(targetSessionId, sta
 
 `reportedAt` 是团长真正收到结果的时间，不是状态。原因只用枚举：
 
-- **拒绝，不阻塞本轮**：`team_unverified`、`outside_team`、`not_allowed`、`not_in_step`、`already_sent`、`awaiting_reply`、`round_blocked`、`steps_finished`。
+- **拒绝，不阻塞本轮**：`team_unverified`、`outside_team`、`not_allowed`、`not_in_step`、`already_sent`、`awaiting_reply`、`step_member_unavailable`、`round_blocked`、`steps_finished`。其中 `step_member_unavailable` 指本步有成员不在本轮名单里；原设计漏了这一种，现有代码会单独拒绝，且不阻塞本轮。`team_unverified` 没有团队可挂，只返回给模型，不写入。
 - **拒绝，阻塞本轮**：`member_unavailable`、`admission_refused`。这两种发生在放行之后、送达之前，与现在路由出错即阻塞一致（`session-message-plan.ts:157-159`）。
 - **失败**：`start_failed`、`run_failed`、`no_reply`、`worker_lost`。**取消**：`stopped`、`source_cancelled`。
 
@@ -161,11 +161,18 @@ worker 必须在一次工具调用内拒绝越序派单。这不要求裁决在 
 - **终态不改**，只有一个例外：`worker_lost` 可以被同一 `messageId` 的真实结果更正。结果可能已写进收件文件，但通知没来得及发出，所以恢复的信封投递时要再报一次终态。
 - **核对来源**：通知里的来源、目标必须与已写入的行一致，代次必须是当前 worker。唯一不查代次的是上面的补报。
 - 不自动重发任何工作单。
+- **先撤销、后裁决**：团长停止时 Host 可能还没回答。worker 会补报这张单已取消；Host 若还没见过这个 `messageId`，就先写一行 `cancelled/source_cancelled`，迟到的裁决不能再放行它。
+
+实施时补充的三点：
+
+- **新一轮的判断**用团长运行的 `sourceRunId`：同一次用户输入里，本轮结束后再派单仍是「已完成」或「已阻塞」，不会自己开新一轮。
+- **@ 范围**另有一个私有事件 `scope`。用户新发一条只 @ 部分成员的消息、但没有派单时，之后的自动唤醒也不能派给被排除的成员。这是现有行为，原来靠内存里的候选名单，现在记在 `allowedJson`。唤醒只能在它之内再缩小，用户输入里的派单会重新设定它。
+- **Host 是否已退出**按 `workerEpoch` 里的进程标记判断。只有确认已退出才改成 `worker_lost`；仍在运行或无法确认的不动，避免两个 Host 同时打开目录时误判。
 
 重启之后：
 
 - **worker 重启**：未完成单变成 `worker_lost`，本轮阻塞，成员已完成的单不受影响。团长被唤醒时，现有 `session.backgroundRun` 的回答附带团队进度和重新核对过的可派名单，因此可以继续下一步。
-- **Host 重启**：桌面 worker 随之结束（推断，实施时用测试确认），处理相同。
+- **Host 重启**：桌面 worker 随之结束，处理相同。依据是 worker 在标准输入断开后自行退出（`core/src/cli/graceful-shutdown.test.ts` 已有测试）；新 Host 也不接受旧 `workerEpoch` 的裁决和通知。
 - **worker 丢失时不自动唤醒团长**。群聊显示谁中断了，用户发下一条消息开新一轮。
 
 ## 4. 读口

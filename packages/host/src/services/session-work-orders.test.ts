@@ -1,0 +1,415 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SessionManager } from "@cjhyy/code-shell-core";
+import { saveWorkspaceProfile } from "@cjhyy/code-shell-core/internal";
+import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
+import type { WorkOrderEvent, WorkOrderRequest } from "@cjhyy/code-shell-core/session-v2";
+import { SessionV2Directory } from "./session-v2-directory.js";
+import { newWorkerEpoch } from "./session-work-orders.js";
+import { TeamWorkOrders } from "./team-work-orders.js";
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+
+const members = ["member-web", "member-qa", "member-ops"];
+const epoch = newWorkerEpoch(1);
+
+function fixture({ steps = true, register = true } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "work-orders-")));
+  const sessions = join(root, "sessions");
+  const path = join(root, "v2");
+  const home = process.env.CODE_SHELL_HOME;
+  process.env.CODE_SHELL_HOME = join(root, "home");
+  const names = ["manager", "web", "qa", "ops"];
+  for (const name of names) saveWorkspaceProfile({ name, label: name, basePreset: "general" });
+  const manager = new SessionManager(sessions);
+  let time = 1000;
+  const open = () => new SessionV2Directory(path, sessions, undefined, () => time++);
+  let store = open();
+  const db = sqliteDriver()!(join(path, "directory.sqlite"));
+  cleanups.push(() => {
+    store.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+    if (home === undefined) delete process.env.CODE_SHELL_HOME;
+    else process.env.CODE_SHELL_HOME = home;
+  });
+  const create = (sessionId: string, fields: object) => {
+    const { state } = manager.create(root, "model", "provider", sessionId);
+    manager.saveStateOrUpdateFields(state, {
+      project: { projectId: "a", mainRootId: "r" },
+      ...fields,
+    });
+    return () =>
+      store.register({
+        sessionId,
+        projectId: "a",
+        createdAt: state.startedAt,
+        source: { origin: "desktop", runtime: "native" },
+      });
+  };
+  const plan = {
+    teamId: "team.example",
+    members,
+    group: {
+      name: "Release",
+      roster: names.map((name) => ({ profileName: name, label: name.toUpperCase() })),
+      ...(steps && { steps: [["web", "qa"], ["ops"]] }),
+    },
+    ...(steps && { steps: [members.slice(0, 2), members.slice(2)] }),
+  };
+  const registerLead = create("lead", { workspaceProfile: "manager", sessionMessagePlan: plan });
+  if (register) expect(registerLead()).toBe(true);
+  let id = 0;
+  const request = (
+    targetSessionId: string,
+    fields: Partial<WorkOrderRequest> = {},
+  ): WorkOrderRequest => ({
+    epoch,
+    messageId: `m${++id}`,
+    toolCallId: `t${id}`,
+    sourceRunId: "run-1",
+    targetSessionId,
+    trigger: "user",
+    allowed: members,
+    received: [],
+    ...fields,
+  });
+  const decide = (value: unknown, sourceSessionId = "lead") =>
+    store.workOrders.run({ kind: "decide", sourceSessionId, request: value });
+  const observe = (event: WorkOrderEvent | object, from = epoch) =>
+    store.workOrders.run({ kind: "observe", epoch: from, event });
+  /** What the worker says about one order. */
+  const say = (asked: WorkOrderRequest, event: object, from = epoch) => {
+    const { messageId, toolCallId, sourceRunId, targetSessionId } = asked;
+    observe(
+      { messageId, toolCallId, sourceRunId, targetSessionId, sourceSessionId: "lead", ...event },
+      from,
+    );
+  };
+  const order = ({ messageId }: { messageId: string }) =>
+    db.get<Record<string, unknown>>("SELECT * FROM work_orders WHERE messageId=?", [messageId]);
+  const team = () => db.get<Record<string, unknown>>("SELECT * FROM team_runs");
+  const count = (table: string) => db.get<{ n: number }>(`SELECT count(*) AS n FROM ${table}`)!.n;
+  const report = (asked: WorkOrderRequest, status = "completed", reason?: string) => ({
+    messageId: asked.messageId,
+    targetSessionId: asked.targetSessionId,
+    status,
+    ...(reason && { reason }),
+  });
+  /** Accepted, run and received. */
+  const complete = (targetSessionId: string, fields: Partial<WorkOrderRequest> = {}) => {
+    const asked = request(targetSessionId, fields);
+    expect(decide(asked)).toMatchObject({ status: "accepted" });
+    say(asked, { kind: "finished", status: "completed" });
+    observe({ kind: "reported", sourceSessionId: "lead", reports: [report(asked)] });
+    return asked;
+  };
+  return {
+    ...{ request, decide, observe, say, order, team, count, report, complete, create },
+    ...{ registerLead, sessions, db, plan },
+    get store() {
+      return store;
+    },
+    reopen() {
+      store.close();
+      store = open();
+    },
+  };
+}
+
+test("the lead's first registration records its team, and nothing else does", () => {
+  const f = fixture();
+  expect(f.team()).toMatchObject({
+    teamId: "team.example",
+    sessionId: "lead",
+    projectId: "a",
+    round: 1,
+    allowedJson: null,
+    repliedAt: null,
+  });
+  expect(
+    f.db.all("SELECT position, memberId, profileName FROM team_run_members ORDER BY position"),
+  ).toEqual(
+    [
+      ["lead", "manager"],
+      ["member-web", "web"],
+      ["member-qa", "qa"],
+      ["member-ops", "ops"],
+    ].map(([memberId, profileName], position) => ({ position, memberId, profileName })) as never,
+  );
+  // A copy carries the same team id in its files. It is not a second lead.
+  f.create("copy", { workspaceProfile: "manager", sessionMessagePlan: f.plan })();
+  expect(f.count("team_runs")).toBe(1);
+  expect(f.decide(f.request("member-web"), "copy")).toMatchObject({ reason: "team_unverified" });
+  f.reopen();
+  expect(f.count("team_runs")).toBe(1);
+  expect(f.decide(f.request("member-web"), "stranger")).toBe("unregistered");
+});
+
+test("parallel dispatches to one member succeed once", () => {
+  const f = fixture();
+  const asked = [f.request("member-web"), f.request("member-web"), f.request("member-qa")];
+  const answers = asked.map((value) => f.decide(value));
+  expect(answers).toMatchObject([
+    { status: "accepted", step: 0, progress: { unassigned: 1, pending: ["m1"] } },
+    { status: "refused", reason: "already_sent", step: 0 },
+    { status: "accepted", step: 0, progress: { unassigned: 0, pending: ["m1", "m3"] } },
+  ]);
+  expect(asked.map((value) => f.order(value)?.status)).toEqual(["accepted", "refused", "accepted"]);
+  expect(f.order(asked[0]!)).toMatchObject({
+    issuer: "team_lead",
+    toolCallId: "t1",
+    sourceRunId: "run-1",
+    round: 1,
+    workerEpoch: epoch,
+  });
+});
+
+test("one id has one answer, and never a second content", () => {
+  const f = fixture();
+  const asked = f.request("member-web");
+  const first = f.decide(asked);
+  expect(f.decide(asked)).toEqual(first);
+  f.say(asked, { kind: "queued" });
+  expect(f.decide(asked)).toMatchObject({ status: "accepted", step: 0 });
+  expect(f.decide({ ...asked, targetSessionId: "member-qa" })).toBeUndefined();
+  expect(f.decide({ ...asked, sourceRunId: "run-2" })).toBeUndefined();
+  const refused = f.request("member-ops");
+  expect(f.decide(refused)).toMatchObject({ status: "refused", reason: "not_in_step" });
+  expect(f.decide(refused)).toMatchObject({ status: "refused", reason: "not_in_step" });
+  expect(f.count("work_orders")).toBe(2);
+  expect(f.decide({ ...f.request("member-qa"), extra: true })).toBeUndefined();
+});
+
+test("events only move an order forward, whatever order they arrive in", () => {
+  const f = fixture();
+  const asked = f.request("member-web");
+  f.decide(asked);
+  f.say(asked, { kind: "started", targetRunId: "target-run" });
+  const started = f.order(asked)!;
+  f.say(asked, { kind: "queued" });
+  expect(f.order(asked)).toMatchObject({ status: "started", startedAt: started.startedAt });
+  expect(f.order(asked)!.queuedAt).not.toBeNull();
+  f.say(asked, { kind: "finished", status: "failed", reason: "run_failed" });
+  const ended = f.order(asked);
+  const { version } = f.team()!;
+  for (const event of [
+    { kind: "finished", status: "failed", reason: "run_failed" },
+    { kind: "finished", status: "completed" },
+    { kind: "queued" },
+    { kind: "refused", reason: "member_unavailable" },
+  ])
+    f.say(asked, event);
+  expect(f.order(asked)).toEqual(ended);
+  expect(f.team()!.version).toBe(version);
+  expect(ended).toMatchObject({ targetRunId: "target-run", reason: "run_failed" });
+});
+
+test("an event must name the order exactly as it was accepted", () => {
+  const f = fixture();
+  const asked = f.request("member-web");
+  f.decide(asked);
+  f.say({ ...asked, targetSessionId: "member-qa" }, { kind: "queued" });
+  f.say(asked, { kind: "queued", sourceSessionId: "member-qa" });
+  f.say(asked, { kind: "queued" }, newWorkerEpoch(1));
+  f.say(asked, { kind: "queued", text: "secret" });
+  f.observe({
+    kind: "reported",
+    sourceSessionId: "member-qa",
+    reports: [f.report(asked)],
+  });
+  expect(f.order(asked)).toMatchObject({ status: "accepted", queuedAt: null });
+});
+
+test("steps advance on received results, and the next input opens a round", () => {
+  const f = fixture();
+  f.complete("member-web");
+  const qa = f.request("member-qa");
+  f.decide(qa);
+  f.say(qa, { kind: "finished", status: "completed" });
+  expect(f.decide(f.request("member-ops"))).toMatchObject({ reason: "not_in_step" });
+  // The next dispatch brings the receipt again, in case the event was lost.
+  const ops = f.request("member-ops", { received: [f.report(qa)] as never });
+  expect(f.decide(ops)).toMatchObject({ status: "accepted", step: 1, progress: { finished: 1 } });
+  f.observe({ kind: "replied", sourceSessionId: "lead" });
+  expect(f.team()!.repliedAt).toBeNull();
+  f.say(ops, { kind: "finished", status: "completed", reported: true });
+  expect(f.decide(f.request("member-web"))).toMatchObject({ reason: "steps_finished" });
+  f.observe({ kind: "replied", sourceSessionId: "lead" });
+  expect(f.team()!.repliedAt).not.toBeNull();
+  const next = f.request("member-web", { sourceRunId: "run-2" });
+  expect(f.decide(next)).toMatchObject({ status: "accepted", step: 0 });
+  expect(f.team()).toMatchObject({ round: 2, repliedAt: null });
+  expect(f.order(next)).toMatchObject({ round: 2 });
+});
+
+test("a lost worker blocks the round, and its real result corrects that once", () => {
+  const f = fixture();
+  f.complete("member-web");
+  const qa = f.request("member-qa");
+  f.decide(qa);
+  f.say(qa, { kind: "started" });
+  f.store.workOrders.run({ kind: "workerExited", epoch: newWorkerEpoch(1) });
+  expect(f.order(qa)).toMatchObject({ status: "started" });
+  f.store.workOrders.run({ kind: "workerExited", epoch });
+  expect(f.order(qa)).toMatchObject({ status: "failed", reason: "worker_lost" });
+  const wake = { sourceRunId: "wake", trigger: "wake" as const };
+  expect(f.decide(f.request("member-ops", wake))).toMatchObject({ reason: "round_blocked" });
+  // The reply was stored before the worker died, and a later one delivers it.
+  const received = [f.report(qa)];
+  expect(f.store.workOrders.run({ kind: "wake", sessionId: "lead", received })).toMatchObject({
+    progress: { finished: 1, total: 2, unassigned: 1, pending: [], blocked: false },
+    targets: members.map((sessionId, at) => ({
+      sessionId,
+      title: ["WEB", "QA", "OPS"][at],
+      workspaceProfile: ["web", "qa", "ops"][at],
+    })),
+  });
+  expect(f.order(qa)).toMatchObject({ reason: "worker_lost", reportedAt: null });
+  const ops = f.request("member-ops", { ...wake, received: received as never });
+  expect(f.decide(ops)).toMatchObject({ status: "accepted", step: 1 });
+  expect(f.order(qa)).toMatchObject({ status: "completed", reason: null });
+  f.observe({
+    kind: "reported",
+    sourceSessionId: "lead",
+    reports: [f.report(qa, "failed", "run_failed")],
+  });
+  expect(f.order(qa)).toMatchObject({ status: "completed" });
+});
+
+test("a Host start closes what a dead Host left open, and nothing a living one owns", () => {
+  const f = fixture();
+  const dead = JSON.stringify({ ...JSON.parse(epoch), pid: 2 ** 22 + 12345 });
+  const web = f.request("member-web", { epoch: dead });
+  const qa = f.request("member-qa");
+  f.decide(web);
+  f.decide(qa);
+  f.reopen();
+  expect(f.order(web)).toMatchObject({ status: "failed", reason: "worker_lost" });
+  expect(f.order(qa)).toMatchObject({ status: "accepted" });
+});
+
+test("a wake never widens whom the last input allowed", () => {
+  const f = fixture({ steps: false });
+  f.complete("member-web", { allowed: ["member-web", "member-qa"] });
+  f.observe({ kind: "scope", sourceSessionId: "lead", allowed: ["member-qa", "member-ops"] });
+  const wake = { sourceRunId: "wake", trigger: "wake" as const };
+  expect(f.decide(f.request("member-ops", wake))).toMatchObject({ reason: "not_allowed" });
+  const qa = f.request("member-qa", wake);
+  expect(f.decide(qa)).toMatchObject({ status: "accepted" });
+  const received = [f.report(qa)];
+  expect(f.store.workOrders.run({ kind: "wake", sessionId: "lead", received })).toMatchObject({
+    targets: [{ sessionId: "member-qa" }],
+  });
+  expect(f.store.workOrders.run({ kind: "wake", sessionId: "lead", received: [] })).toBeUndefined();
+});
+
+test("a dispatch its lead called off is never released by a late answer", () => {
+  const f = fixture();
+  const asked = f.request("member-web");
+  f.say(asked, { kind: "finished", status: "cancelled", reason: "source_cancelled" });
+  expect(f.decide(asked)).toBeUndefined();
+  expect(f.order(asked)).toMatchObject({ status: "cancelled", reason: "source_cancelled" });
+  const foreign = f.request("member-web");
+  f.say(foreign, {
+    kind: "finished",
+    status: "cancelled",
+    reason: "source_cancelled",
+    sourceSessionId: "stranger",
+  });
+  expect(f.order(foreign)).toBeUndefined();
+});
+
+test("deleting the lead removes its team; deleting a member does not", async () => {
+  const f = fixture();
+  const asked = f.request("member-web");
+  f.decide(asked);
+  f.create("member-web", { workspaceProfile: "web", sessionMessageTeamId: "team.example" })();
+  const insert = (id: string, source: string, target: string) =>
+    f.db.run(
+      `INSERT INTO work_orders (messageId, issuer, sourceSessionId, targetSessionId, status, createdAt)
+       VALUES (?,'mimi',?,?,'completed',1)`,
+      [id, source, target],
+    );
+  insert("other-1", "elsewhere", "member-web");
+  insert("other-2", "elsewhere", "member-qa");
+  const remove = (id: string) =>
+    f.store.deleteSession(id, async () => {
+      rmSync(join(f.sessions, id), { recursive: true, force: true });
+    });
+  await remove("member-web");
+  expect(f.order(asked)).toMatchObject({ status: "accepted" });
+  expect(f.order({ messageId: "other-1" })).toBeUndefined();
+  await remove("lead");
+  expect(["team_runs", "team_run_members", "work_orders"].map(f.count)).toEqual([0, 0, 1]);
+  f.reopen();
+  expect(f.decide(f.request("member-web"))).toBe("unregistered");
+});
+
+test("the first dispatch waits for the lead's registration, but not forever", async () => {
+  const f = fixture({ register: false });
+  let waits = 0;
+  let registerAt = 3;
+  const orders = new TeamWorkOrders({
+    run: (command) => f.store.workOrders.run(command),
+    wait: async () => {
+      if (++waits === registerAt) f.registerLead();
+    },
+  });
+  const own = orders.workerStarted(1);
+  expect(await orders.decide("lead", f.request("member-web", { epoch: own }))).toMatchObject({
+    ok: true,
+    status: "accepted",
+  });
+  expect(waits).toBe(3);
+  registerAt = -1;
+  waits = 0;
+  expect(await orders.decide("stranger", f.request("member-web", { epoch: own }))).toEqual({
+    ok: true,
+    status: "refused",
+    reason: "team_unverified",
+    version: 0,
+  });
+  expect(waits).toBe(100);
+});
+
+test("only the living worker is heard, and its exit closes what it had out", async () => {
+  const f = fixture();
+  const orders = new TeamWorkOrders({ run: (command) => f.store.workOrders.run(command) });
+  const old = orders.workerStarted(1);
+  const asked = f.request("member-web", { epoch: old });
+  expect(await orders.decide("lead", asked)).toMatchObject({ ok: true });
+  await orders.workerExited(1);
+  expect(f.order(asked)).toMatchObject({ reason: "worker_lost" });
+  orders.workerStarted(2);
+  expect(await orders.decide("lead", f.request("member-qa", { epoch: old }))).toMatchObject({
+    ok: false,
+  });
+  const { messageId, targetSessionId, sourceRunId } = asked;
+  const event = { kind: "finished", status: "completed", sourceSessionId: "lead" };
+  await orders.observe(2, {
+    epoch: old,
+    event: { ...event, messageId, targetSessionId, sourceRunId },
+  });
+  expect(f.order(asked)).toMatchObject({ reason: "worker_lost" });
+  expect(await orders.decide("lead", undefined)).toMatchObject({ ok: false });
+  expect(f.count("work_orders")).toBe(1);
+});
+
+test("a worker that ends while its dispatch is decided leaves no open order", async () => {
+  const f = fixture();
+  const orders: TeamWorkOrders = new TeamWorkOrders({
+    run: async (command) => {
+      if (command.kind === "decide") await orders.workerExited(1);
+      return f.store.workOrders.run(command);
+    },
+  });
+  const asked = f.request("member-web", { epoch: orders.workerStarted(1) });
+  expect(await orders.decide("lead", asked)).toMatchObject({ ok: false });
+  expect(f.order(asked)).toMatchObject({ status: "failed", reason: "worker_lost" });
+});

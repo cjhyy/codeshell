@@ -143,6 +143,14 @@ function profileFor(name: string) {
   return noLongerAvailable();
 }
 
+export function botProfileExists(name: string): boolean {
+  try {
+    return !!profileFor(name);
+  } catch {
+    return false;
+  }
+}
+
 export function botRecipients(
   conversation: BotParticipants,
   text: string,

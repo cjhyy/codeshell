@@ -60,6 +60,10 @@ export function salvageLedger(
     const drafts = ["mobile_session_drafts", "draft_creations", "desktop_draft_proofs"];
     if (["session_inputs", ...drafts].some((name) => lost.includes(name)))
       for (const name of drafts) to.run(`DELETE FROM ${name}`);
+    // A round that misses an order would let a lead send the same work again.
+    const teams = ["team_runs", "team_run_members", "work_orders"];
+    if (teams.some((name) => lost.includes(name)))
+      for (const name of teams) to.run(`DELETE FROM ${name}`);
     dropUnusable(to);
     return { ...(hostId && UUID.test(hostId) && { hostId }), lost };
   } finally {
