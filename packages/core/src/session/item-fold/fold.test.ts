@@ -1463,3 +1463,19 @@ test("new argument snapshots can retract earlier projected command fields", () =
   expect(tool.command).toBeUndefined();
   expect(tool.cwd).toBeUndefined();
 });
+
+test("a summary keeps both sides of a steer in their original order", () => {
+  const { snapshot } = project([
+    user("original"),
+    text("first answer"),
+    { type: "steer_injected", runId: R1, text: "follow-up", clientMessageId: "steer" },
+    text("second answer"),
+    done(R1, { text: "second answer" }),
+  ]);
+  expect(summarizeTurn(snapshot, R1).map((i) => "text" in i && i.text.text)).toEqual([
+    "original",
+    "first answer",
+    "follow-up",
+    "second answer",
+  ]);
+});

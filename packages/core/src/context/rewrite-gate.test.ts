@@ -338,3 +338,30 @@ for (const [name, run] of runners) {
     });
   });
 }
+
+test("a large lookup rewrite remeasures the prefix before considering a summary", async () => {
+  const manager = new ContextManager({ maxTokens: 120_000 });
+  const messages = [
+    { role: "user" as const, content: prose(100_000) },
+    { role: "user" as const, content: "latest question" },
+  ];
+  manager.recordActualUsage(110_000, 1, messages.slice(0, 1));
+  manager.noteModelRequestCompleted();
+  const shorter = [{ role: "user" as const, content: "reference" }, messages[1]!];
+  let summaries = 0;
+  manager.setSummarizeFn(async () => {
+    summaries++;
+    return "unnecessary";
+  });
+  const next = await manager.manageAsync(messages, undefined, {
+    externalRewrite: () => ({
+      messages: shorter,
+      reestimate: true,
+      forced: false,
+      commit() {},
+    }),
+  });
+  expect(next).toEqual(shorter);
+  expect(manager.checkLimits(next).tokens).toBeLessThan(100);
+  expect(summaries).toBe(0);
+});

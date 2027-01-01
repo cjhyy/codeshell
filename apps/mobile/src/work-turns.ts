@@ -17,8 +17,8 @@ export type WorkTurnView = {
 
 /**
  * Turns newest first, each with its visible items. A folded turn keeps only
- * what the shared client selects for the summary: the first user message,
- * its replies in order, waiting requests and errors.
+ * what the shared client selects for the summary: the user messages and the
+ * replies in order, waiting requests and errors.
  */
 export function workTurns(state: State): WorkTurnView[] {
   const byTurn = new Map<string, SessionItem[]>();

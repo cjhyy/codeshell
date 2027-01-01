@@ -17,6 +17,11 @@ import {
   type PromptCacheStrategy,
 } from "../llm/prompt-cache.js";
 import { usesExplicitCacheMarkers } from "../llm/providers/openai-cache-content.js";
+import {
+  isOpenAIResponsesToolFamily,
+  requiresOpenAIResponsesApi,
+} from "../llm/openai-direct-responses.js";
+import { toolCacheIdentity } from "./tool-cache-cycle.js";
 import type { LLMConfig } from "../types.js";
 
 type RouteConfig = Pick<
@@ -26,6 +31,30 @@ type RouteConfig = Pick<
 
 function routeKey(llm: RouteConfig): string {
   return JSON.stringify([llm.provider, llm.providerKind ?? "", llm.model, llm.baseUrl ?? ""]);
+}
+
+/**
+ * Local snapshot reuse only. No request flags or provider cache keys change.
+ * Current GPT routes can have a 30-minute default even with implicit caching.
+ * Restrict that inference to known upstreams. A catalog override wins.
+ * https://openrouter.ai/docs/guides/best-practices/prompt-caching
+ * https://developers.openai.com/api/docs/guides/prompt-caching
+ */
+export function promptCacheSnapshotPolicy(config: LLMConfig) {
+  const model = config.model.replace(/^~/, "");
+  const openRouterGPT =
+    config.provider === "openai" &&
+    config.providerKind === "openrouter" &&
+    /^https:\/\/openrouter\.ai\/api\/v1\/?$/.test(config.baseUrl ?? "") &&
+    model.startsWith("openai/") &&
+    isOpenAIResponsesToolFamily(model.slice("openai/".length));
+  const knownDefault = requiresOpenAIResponsesApi(config) || openRouterGPT;
+  const idleMs = config.promptCaching
+    ? promptCacheTtlMs(resolvePromptCachePolicy(config))
+    : knownDefault
+      ? 30 * 60_000
+      : promptCacheTtlMs({ strategy: "provider-managed" });
+  return { route: toolCacheIdentity(config), idleMs };
 }
 
 export class PromptCacheRouteMemory {

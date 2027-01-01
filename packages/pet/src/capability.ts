@@ -80,6 +80,7 @@ import {
   memoryAvailability,
   memoryTool,
   memoryToolDef,
+  memoryToolDefinition,
 } from "./host-actions.js";
 import { MIMI_PRESET_NAME, PET_ALLOWED_TOOL_NAMES, PET_BEHAVIOR_PROFILE } from "./profile.js";
 import { createPetProjectionObserver, PET_HIDDEN_SESSION_KINDS } from "./projection-extension.js";
@@ -115,7 +116,9 @@ import {
   triggersTool,
   triggersToolDef,
 } from "./notice-tools.js";
+import { recallMemoryTool, recallMemoryToolDef } from "./recall-memory-tool.js";
 import { focusTool, focusToolDef } from "./focus-tools.js";
+import { taskInboxTool, taskInboxToolDef } from "./task-inbox-tool.js";
 import { validatePetRunParams } from "./run-params.js";
 import { mimiWorldLedgerProviders } from "./world-ledger.js";
 import { mimiSourceLedgerProvider } from "./world-source.js";
@@ -200,15 +203,14 @@ const MIMI_LINK_TOOL_NAMES = [
   notifyMeToolDef.name,
   requestMimiDeliveryToolDef.name,
 ];
-/** Core tools Mimi uses for her notes-based context. */
-const MIMI_CORE_TOOL_NAMES = ["SaveContextNote", "NewContext", "SearchHistory"];
+/** Core tools used for discovery and notes-based context. */
+const MIMI_CORE_TOOL_NAMES = ["ToolSearch", "SaveContextNote", "NewContext", "SearchHistory"];
 
 type PetModuleEngine = NonNullable<AgentModule["engine"]>;
 
 /**
- * Mimi's preset: exactly the tools her behavior profile allows, all eager (no
- * ToolSearch). Prompt sections are the general system and tone sections; the
- * coding, orchestration and browser sections describe tools Mimi never has.
+ * Register the complete manager catalog. The profile controls initial disclosure
+ * independently of the permission ceiling. Mimi has her own voice and no shell.
  */
 function mimiPreset(
   catalogTools: readonly BuiltinTool[],
@@ -219,7 +221,7 @@ function mimiPreset(
     name: MIMI_PRESET_NAME,
     label: "Mimi",
     description: "Mimi, the owner's assistant: delegates work, reports and reminds.",
-    promptSections: ["base", "tone"],
+    promptSections: ["harness-base"],
     builtinTools,
     defaultPermissionRules: [
       ...catalogTools
@@ -485,7 +487,7 @@ function buildPetParts(
       },
       {
         definition: {
-          ...memoryToolDef,
+          ...memoryToolDefinition(withDirectory),
           source: "builtin",
           permissionDefault: "allow",
           isReadOnly: false,
@@ -650,6 +652,8 @@ function buildPetParts(
           availability: sendMessageAvailability,
         },
       },
+      // The native ledger shows a preview. External managers still receive their bounded view.
+      noticeTool(taskInboxToolDef, true, taskInboxTool, sessionsAvailability),
       // Only the owning native turn can settle its attached task receipt.
       noticeTool(taskReceiptChoiceDef, false, taskReceiptChoiceTool, taskReceiptChoiceAvailable),
       // Mimi notice reads and deferred changes also run through the external Host catalog.
@@ -667,6 +671,9 @@ function buildPetParts(
         false,
         (args, ctx) => notificationSettingsTool(args, ctx, noticeReader(ctx)),
         notificationSettingsAvailability,
+      ),
+      noticeTool(recallMemoryToolDef, true, (args, ctx) =>
+        recallMemoryTool(args, ctx, noticeReader(ctx)),
       ),
       // The owner's Focus records, read on demand through the same owner-turn reader.
       noticeTool(focusToolDef, true, (args, ctx) => focusTool(args, ctx, noticeReader(ctx))),

@@ -1,6 +1,7 @@
 import { CommandTails, type CommandChunk } from "./session-live-command.js";
 import {
   foldEvent,
+  hasFollowUps,
   sessionStatus,
   sessionSubagentControls,
   type SessionSubagentControl,
@@ -363,7 +364,8 @@ export class LiveOutput {
       };
       switch (item.type) {
         case "userMessage":
-          if (parentItemId || (turn && turn.firstUserItemId !== itemId)) return;
+          if (parentItemId || (turn && turn.firstUserItemId !== itemId && !hasFollowUps(turn)))
+            return;
           break;
         case "agentMessage":
           // Every reply of the turn stays: later text never replaces an earlier one.
