@@ -1137,7 +1137,7 @@ export class Engine {
    * external triggers) can call it. A run accepts messages from the moment it
    * owns its Session, before its tools are connected. If none is active for this
    * session, reject without queueing so the host can downgrade to a normal run
-   * immediately. No-op on blank text.
+   * immediately. Team runs accept only an answer bound to this run.
    *
    * A run that ends without reading a message publishes `steer_undelivered`
    * and never carries it into the next one.
@@ -1153,8 +1153,9 @@ export class Engine {
     id = "",
     clientMessageId?: string,
     attachments?: InputAttachmentMeta[],
+    source?: "input" | "answer",
   ): EnqueueSteerResult {
-    return this.steering.enqueue(sessionId, text, id, clientMessageId, attachments);
+    return this.steering.enqueue(sessionId, text, id, clientMessageId, attachments, source);
   }
 
   /**
@@ -1719,9 +1720,12 @@ export class Engine {
       committedAnchor: structuredClone(session.state.contextUsageAnchor),
       finalized: false,
     };
-    // Connecting tools can take a while; what the user adds meanwhile is this run's.
     if (this.config.isSubAgent !== true)
-      this.steering.open(session.state.sessionId, (id) => session.transcript.hasClientMessageId(id));
+      this.steering.open(
+        session.state.sessionId,
+        (id) => session.transcript.hasClientMessageId(id),
+        !!(session.state.sessionMessagePlan || options?.sessionMessagePlan || options?.teamAssignment),
+      );
     const failClaimedRun = createRunFailureHandler({
       session,
       options,
@@ -3087,7 +3091,7 @@ export class Engine {
     // only — sub-agents don't carry user-clearable persistent goals.
     if (this.config.isSubAgent !== true) {
       this.activeRunSession = session;
-      if (!options?.signal?.aborted) options?.onSteerReady?.();
+      if (this.steering.acceptsFollowUps && !options?.signal?.aborted) options?.onSteerReady?.();
     }
 
     const applyGoalTermination = createGoalTerminationApplier({
