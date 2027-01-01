@@ -14,7 +14,7 @@ import { blocks, DiffLines, LongText, TerminalBlock } from "./item-blocks";
 import { commandTerminal, changedFileTitle, fileDiffLines, itemText, itemTitle, workItemKind } from "./work-turns";
 import { colors, ui } from "./theme";
 
-type Read = Pick<RemoteApp["workSessionRead"], "readItem" | "readRange">;
+type Read = Pick<RemoteApp["workSessionRead"], "readItem" | "readRange" | "readMessage">;
 type Of<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
 type ChangedFile = NonNullable<Of<"fileChange">["files"]>[number];
 
@@ -40,7 +40,9 @@ export const WorkItem = memo(function WorkItem(props: WorkItemProps) {
   const { item, compact } = props;
   const kind = workItemKind(item, compact);
   if (kind === "message" && (item.type === "userMessage" || item.type === "agentMessage"))
-    return <Message {...props} item={item} />;
+    return (
+      <Message key={item.text.truncated ? item.updatedOrdinal : undefined} {...props} item={item} />
+    );
   if (kind === "command" && item.type === "commandExecution")
     return <Command {...props} item={item} />;
   if (kind === "fileChange" && item.type === "fileChange")
@@ -51,21 +53,53 @@ export const WorkItem = memo(function WorkItem(props: WorkItemProps) {
 
 function Message({
   item,
+  read,
   sessionId,
   hostId,
   openFile,
 }: WorkItemProps & { item: Of<"userMessage"> | Of<"agentMessage"> }) {
   const { t } = usePhoneLanguage();
+  const [detail, setDetail] = useState<HubFieldRead | "loading" | "failed">();
+  const full = typeof detail === "object" && detail.status === "ok" ? detail.text : undefined;
+  const load = async () => {
+    if (detail === "loading") return;
+    setDetail("loading");
+    try {
+      const result = read.readMessage
+        ? await read.readMessage(item)
+        : await readHubField(read.readRange, item, "text");
+      setDetail(result);
+    } catch {
+      setDetail("failed");
+    }
+  };
   const owner = item.type === "userMessage";
   const address = { sessionId, turnId: item.turnId, itemId: item.itemId };
   return (
     <View style={[styles.row, owner && styles.owner]}>
       <View style={owner ? styles.bubble : undefined}>
         <MarkdownBody
-          text={item.text.text}
+          text={full ?? item.text.text}
           done={item.status !== "inProgress"}
           onFile={(target: string) => openFile(address, target)}
         />
+        {item.text.truncated && full === undefined && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ busy: detail === "loading" }}
+            disabled={detail === "loading"}
+            onPress={load}
+            style={styles.fullMessage}
+          >
+            <Text style={{ color: colors.link }}>
+              {detail === "loading"
+                ? t("loadingItemDetails")
+                : detail
+                  ? t("workMessageRetry")
+                  : t("workMessageFull")}
+            </Text>
+          </Pressable>
+        )}
         {item.type === "userMessage" &&
           hostId &&
           item.attachments?.map((attachment) => (
@@ -419,6 +453,7 @@ function Generic({ item, read }: WorkItemProps) {
 }
 
 const styles = StyleSheet.create({
+  fullMessage: { minHeight: 44, justifyContent: "center", alignSelf: "flex-start" },
   row: { paddingHorizontal: 16, paddingVertical: 7 },
   owner: { alignItems: "flex-end" },
   bubble: {

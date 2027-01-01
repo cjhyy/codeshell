@@ -12,6 +12,7 @@ import {
   type SessionItem,
 } from "@cjhyy/code-shell-core/session-v2";
 import { watchQuickChat } from "../session/client.js";
+import { readHubField } from "../session/readField.js";
 import { t, type WebTranslationKey } from "../i18n/translate.js";
 import type { RemoteKeyValueStore } from "../lib/platform.js";
 import {
@@ -43,6 +44,7 @@ export type WorkSelectionPhase =
   | "fresh"
   | "unregistered"
   | "denied"
+  | "delisted"
   | "upgrade"
   | "disconnected"
   | "error";
@@ -120,10 +122,12 @@ type Selected = {
   onUnregistered: () => void;
   onRead: () => void | boolean;
   registered?: RegisteredWorkRead;
-  phase: WorkSelectionPhase;
+  phase: Exclude<WorkSelectionPhase, "delisted">;
   error?: string;
   /** The socket this Session was opened and bound on. */
   bound?: MobileSessionPort;
+  delisted?: { port: MobileSessionPort; projectId: string; createdAt: number };
+  messages?: WeakMap<SessionItem, SessionItem>;
   quickViews?: Set<symbol>;
   scope?: Scope;
   firstInputId?: string;
@@ -197,7 +201,15 @@ export class MobileSessionReads {
     const selected = this.selected;
     let selection: WorkSelection | undefined;
     if (selected) {
-      const session = link.selected === selected.sessionId ? link.session : undefined;
+      let session = link.selected === selected.sessionId ? link.session : undefined;
+      // Search and the transcript use the same displayed text. Leave the SDK's
+      // bounded rows untouched; changing the item or selection drops this detail.
+      const messages = selected.messages;
+      if (session && messages)
+        session = {
+          ...session,
+          visibleItems: session.visibleItems.map((i) => messages.get(i) ?? i),
+        };
       const row = session?.session;
       const draft =
         this.draftTarget?.sessionId === selected.sessionId ? this.draftTarget : undefined;
@@ -236,7 +248,7 @@ export class MobileSessionReads {
       selection = {
         sessionId: selected.sessionId,
         ...(firstInput && { firstInput }),
-        phase: selected.phase,
+        phase: selected.delisted ? "delisted" : selected.phase,
         ...(selected.bound && selected.bound === this.link.connection && { bound: true }),
         ...(projectId && { projectId }),
         ...((row?.workspace?.root ?? draft?.cwd) && { cwd: row?.workspace?.root ?? draft?.cwd }),
@@ -268,13 +280,36 @@ export class MobileSessionReads {
   private linkChanged() {
     const link = this.link.getSnapshot();
     const selected = this.selected;
+    const port = this.link.connection;
     if (selected?.phase === "ready" && link.selected !== selected.sessionId) {
-      // The client dropped the Session: revoked, or its project left the scope.
+      // Removal drops the cached view and input scope immediately. Only remember
+      // the identity of a temporarily delisted Session on this same connection.
+      const row = this.snapshot.selection?.session?.session;
+      if (port && selected.bound === port && row && this.link.client.isDelisted(selected.sessionId))
+        selected.delisted = { port, projectId: row.projectId, createdAt: row.createdAt };
+      selected.messages = undefined;
       selected.phase = "denied";
       selected.bound = undefined;
       selected.scope = undefined;
     }
-    const port = this.link.connection;
+    if (selected?.delisted) {
+      const lost = selected.delisted;
+      const row = link.sessions.find((s) => s.sessionId === selected.sessionId);
+      if (
+        lost.port !== port ||
+        !this.current(selected, port) ||
+        this.link.client.isRevoked(selected.sessionId) ||
+        !link.projects.some((p) => p.projectId === lost.projectId)
+      ) {
+        selected.delisted = undefined;
+      } else if (row && !this.link.client.isDelisted(selected.sessionId)) {
+        // A directory entry is not read permission. Reopen once and let the
+        // Host authorize the read before rebinding. Never retry an input here.
+        selected.delisted = undefined;
+        if (row.projectId === lost.projectId && row.createdAt === lost.createdAt)
+          void this.load(selected);
+      }
+    }
     // A new socket may replace a live one before the previous list settles.
     if (link.phase === "connecting") this.catalog = undefined;
     if (port && this.loaded !== port) {
@@ -336,7 +371,10 @@ export class MobileSessionReads {
     if (changed && previous) {
       // Another Host or device: nothing selected or drafted earlier belongs to it.
       this.draftTarget = undefined;
-      if (this.selected) this.selected.phase = "denied";
+      if (this.selected) {
+        this.selected.delisted = undefined;
+        this.selected.phase = "denied";
+      }
     }
     if (!hostId || !deviceId) {
       this.auth = undefined;
@@ -1099,6 +1137,25 @@ export class MobileSessionReads {
 
   readRange: SessionView["readRange"] = (turnId, itemId, range) =>
     this.view(turnId).readRange(turnId, itemId, range);
+
+  /** Expand a visible message on demand, pinned to this view for every part. */
+  readMessage = async (item: SessionItem) => {
+    const selected = this.selected;
+    const view = this.view(item.turnId);
+    const result = await readHubField(view.readRange.bind(view), item, "text");
+    if (
+      result.status === "ok" &&
+      selected &&
+      this.current(selected) &&
+      this.view(item.turnId) === view &&
+      view.state.visibleItems.includes(item) &&
+      (item.type === "agentMessage" || item.type === "userMessage")
+    ) {
+      (selected.messages ??= new WeakMap()).set(item, { ...item, text: { text: result.text } });
+      this.publish();
+    }
+    return result;
+  };
 
   /** The complete item, read from the Host journal. */
   readItem = async (turnId: string, itemId: string): Promise<SessionItem> => {

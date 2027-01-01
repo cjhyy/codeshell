@@ -25,6 +25,7 @@ import { hasEvidence, turnFileSummary } from "./session-history-turn-files.js";
 import {
   sessionItemLimits as limits,
   sessionV3,
+  hasFollowUps,
   summarizeTurn,
   type ItemsView,
   type SessionItem,
@@ -42,6 +43,7 @@ import {
   historyJsonBytes,
 } from "./session-history-item-size.js";
 import {
+  conversationListing,
   itemListing,
   pendingListing,
   readItem,
@@ -525,10 +527,9 @@ function topLevelItems(
 }
 
 /**
- * The summary of a turn from its few candidates: the first user message and
- * the final reply by id (or, for a turn that has none yet, the last top-level
- * reply), and what is waiting or failed. Core's `summarizeTurn` chooses and
- * cuts them; the turn's other items are never read.
+ * Seek the initial prompt and reply directly for ordinary turns. For turns
+ * with follow-ups, read just their top-level messages in order. Core still
+ * applies the same text limits, and oversized turns use normal item paging.
  */
 function summaryItems(
   db: StorageDatabase,
@@ -540,9 +541,17 @@ function summaryItems(
   const candidates = new Map<number, SessionItem>();
   const sizes = new Map<SessionItem, number>();
   const add = (body: ItemBody | undefined) => body && candidates.set(body.rowid, body.item);
-  if (turn.firstUserItemId) add(readItemById(db, sessionId, turnId, turn.firstUserItemId));
-  if (turn.finalAgentItemId) add(readItemById(db, sessionId, turnId, turn.finalAgentItemId));
-  else if (turn.status !== "completed") add(readLastReply(db, sessionId, turnId));
+  if (hasFollowUps(turn)) {
+    const listing = conversationListing(sessionId, turnId);
+    for (const key of scanRows<ItemKey>(db, listing, "asc", undefined, ITEM_CHUNK)) {
+      if (candidates.size === limits.itemsPageMax) return;
+      candidates.set(key.rowid, readItem(db, key.rowid));
+    }
+  } else {
+    if (turn.firstUserItemId) add(readItemById(db, sessionId, turnId, turn.firstUserItemId));
+    if (turn.finalAgentItemId) add(readItemById(db, sessionId, turnId, turn.finalAgentItemId));
+    else if (turn.status !== "completed") add(readLastReply(db, sessionId, turnId));
+  }
   let pending = 0;
   for (const key of scanRows<ItemKey>(
     db,
