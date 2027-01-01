@@ -21,6 +21,28 @@ export interface SessionRuntimeAdapter<T, Result = unknown> {
   queue(action: Append): void;
 }
 
+/** Reuse the native Stop fence for guides on both Desktop and Hub. Unknown
+ * outcomes never permit a second cancellation or a replay of the input. */
+export async function interruptSessionTurn(
+  sessionId: string,
+  expectedRunId: string,
+  lane: { beginStop(params: Record<string, unknown>): ((reply: unknown) => void) | undefined } | undefined,
+  cancel: (params: { sessionId: string; expectedRunId: string; keepGoal: true }) =>
+    Promise<{ status: string; result?: unknown }>,
+) {
+  const params = { sessionId, expectedRunId, keepGoal: true as const };
+  const settle = lane?.beginStop(params);
+  let confirmed = false;
+  try {
+    const reply = await cancel(params);
+    const result = reply.result as { ok?: boolean; stopped?: boolean } | undefined;
+    confirmed = reply.status === "result" && result?.ok === true && result.stopped === true;
+    return confirmed;
+  } finally {
+    settle?.({ stopped: confirmed });
+  }
+}
+
 export function nativeSessionCapabilities(): SessionRuntimeCapabilities {
   return {
     permissionModes: ["default", "acceptEdits", "dontAsk", "bypassPermissions", "auto", "plan"],

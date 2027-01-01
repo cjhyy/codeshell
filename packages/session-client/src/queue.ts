@@ -143,6 +143,16 @@ export class SessionQueue {
       resend,
     );
   }
+  /** Interrupt only the observed turn. The Host selects and combines the exact queue revision. */
+  async guide(expectedRunId: string, item?: Enqueue["item"], resend = false) {
+    const fence = this.require();
+    await this.edit(
+      item ? { kind: "enqueue", ...fence, item, guideRunId: expectedRunId }
+        : { kind: "guide", ...fence, expectedRunId },
+      this.port,
+      resend,
+    );
+  }
   async copyText(id: string) {
     const view = this.snapshot;
     if (!this.current() || !view?.items.some((i) => i.id === id && i.copyable))

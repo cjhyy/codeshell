@@ -30,7 +30,7 @@ export function useSessionDelivery({
   online: boolean;
   draftKey?: string;
   latest?: ShowLatest;
-}): { inputs: PendingInputs; send(): Promise<void> } {
+}): { inputs: PendingInputs; send(guideRunId?: string): Promise<void> } {
   const session = selection?.phase === "ready" ? selection.session : undefined;
   const lastTurn = session?.turns.at(-1);
   const optimistic =
@@ -86,11 +86,11 @@ export function useSessionDelivery({
   };
   return {
     inputs,
-    send() {
+    send(guideRunId) {
       // The person wants to see what they just sent, wherever they were reading.
       latest?.current?.();
       return composer.send(
-        app.sendChat,
+        guideRunId ? (input) => app.sendChat({ ...input, guideRunId }) : app.sendChat,
         sessionId,
         refreshDraft,
         app.permissionMode,

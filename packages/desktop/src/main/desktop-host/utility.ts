@@ -582,6 +582,19 @@ const sessionReads = sessionV2Methods(
   (channel, params, ctx) => server!.dispatchSessionInput(channel, params, ctx),
   {
     service: directoryService,
+    async interrupt(id, expectedRunId) {
+      const connection = runtimeControl;
+      const view = connection?.view(id);
+      if (connection && view?.live) {
+        if (!view.runActive || view.runId !== expectedRunId || view.runtimeEpoch === undefined)
+          return false;
+        await connection.interrupt(id, undefined, {
+          runtimeEpoch: view.runtimeEpoch, runId: expectedRunId,
+        }, { keepGoal: true });
+        return true;
+      }
+      return worker?.interruptWork(id, expectedRunId) ?? false;
+    },
     writers,
     ...liveDecisions,
     releaseLiveWorkspace,

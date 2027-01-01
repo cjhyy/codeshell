@@ -671,13 +671,13 @@ export function Workbench({
       if (operation === bindingOperation.current) setBindingPending("");
     }
   };
-  const send = () => {
+  const send = (guideRunId?: string) => {
     if (controller.compaction && isCompactInvocation(draft)) {
       controller.compaction.submit();
       composerHistory.reset();
       return;
     }
-    if (queueing ? controller.send({ queue: true }) : controller.send()) {
+    if (queueing ? controller.send({ queue: true, ...(guideRunId && { guideRunId }) }) : controller.send()) {
       composerHistory.reset();
       latest.resume();
     }
@@ -692,6 +692,7 @@ export function Workbench({
       (e) => !controller.turnQueue?.move || e.status !== "failed",
     ).length ?? 0;
   const queueing = Boolean(controller.turnQueue?.canQueue) && (running || queuedCount > 0);
+  const guideRunId = controller.turnQueue?.guideRunId;
   const sendBlocked =
     connection !== "open" ||
     controller.loading ||
@@ -1728,12 +1729,19 @@ export function Workbench({
                   <span role="status">{controller.compaction.message}</span>
                 )}
                 <span className="composer-submit-group">
+                  {queueing && running && guideRunId && !blockingApprovals.length && !sendDisabled &&
+                    !isCompactInvocation(draft) && (
+                    <button type="button" className="turn-queue-action primary"
+                      title={translate("guideHelp")} onClick={() => send(guideRunId)}>
+                      {translate("guideTurn")}
+                    </button>
+                  )}
                   {queueing ? (
                     <button
                       className="send queue composer-submit"
                       aria-label={translate("addToQueue")}
                       title={translate("addToQueueHelp")}
-                      onClick={send}
+                      onClick={() => send()}
                       disabled={sendDisabled}
                     >
                       <WorkbenchIcon name="queue" />
@@ -1754,7 +1762,7 @@ export function Workbench({
                       className="send composer-submit"
                       aria-label={translate("send")}
                       title={translate("send")}
-                      onClick={send}
+                      onClick={() => send()}
                       disabled={sendDisabled}
                       data-idle={sendIdle}
                     >

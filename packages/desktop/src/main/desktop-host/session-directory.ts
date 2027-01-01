@@ -38,6 +38,7 @@ function samePath(left: string, right: string) {
 
 export interface DesktopDirectory {
   service: SessionDirectoryService;
+  interrupt?: DirectoryAuthority["interrupt"];
   writers?: import("@cjhyy/code-shell-host/session-v2").SessionWriters;
   decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
   /** Appends one Host-written event to a Session's history. */
@@ -124,6 +125,7 @@ export function desktopDirectoryAuthority(
   }
   return {
     principal: ctx.principal,
+    ...((ctx.principal === "desktop" || ctx.writable) && { interrupt: directory.interrupt }),
     ...(ctx.principal === "desktop" && { retainQueuedAttachments }),
     queueGrant: ctx.queueGrant,
     connection: ctx.connection,

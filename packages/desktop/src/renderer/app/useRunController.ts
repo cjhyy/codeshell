@@ -1089,13 +1089,11 @@ export function useRunController({
         else void view?.queue.refresh();
         return;
       }
-      const relay = isRelay && !item.goalReplyKey && entries.every(i => i.hostQueued && !i.otherSender && !i.goalReplyKey)
-        ? drainQueuedInput({ [bucket]: entries }, bucket) : undefined;
-      view?.send(item, relay?.ids.slice(1) ?? [], (accepted, unsent) =>
-        submitInput(relay?.text ?? item.text, {
+      view?.send(item, (accepted, unsent) =>
+        submitInput(item.text, {
           bucket, clientMessageId: item.clientMessageId,
-          displayText: relay?.displayText ?? item.displayText, attachments: relay?.attachments ?? item.attachments,
-          suppressGoal: relay ? entries.some(i => i.suppressGoal) : item.suppressGoal,
+          displayText: item.displayText, attachments: item.attachments,
+          suppressGoal: item.suppressGoal,
           goalReplyKey: item.goalReplyKey, continueGoal: !!item.goalReplyKey, onQueuedAccepted: accepted,
           onUnsent: () => { modelQueueRecovery.current.set(bucket, null); unsent(); },
         }));
@@ -1338,9 +1336,17 @@ export function useRunController({
       ? crypto.randomUUID()
       : `q-${queuedSeqRef.current++}`;
 
+  const guideTarget = (bucket: string) => {
+    const client = workbenchClient();
+    const sessionId = resolveEngineSessionIdForBucket(bucket);
+    const last = client?.selectedSessionId === sessionId ? client?.current?.state.turns.at(-1) : null;
+    return last?.status === "inProgress" ? last.turnId : acceptedTurn(bucket);
+  };
+
   const queueInput = (
     text: string,
     queueOpts: {
+      guideRunId?: string;
       bucket?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
@@ -1388,7 +1394,7 @@ export function useRunController({
         goalReplyKey: queueOpts.goalReplyKey,
         suppressGoal: queueOpts.suppressGoal,
       };
-      void view.enqueue(entry).catch(() => {
+      void view.enqueue(entry, queueOpts.guideRunId).catch(() => {
         if (view.queue.state?.items.some((item) => item.mine && item.inputId === clientMessageId))
           return;
         toast({ message: t("misc.app.queueChecking") });
@@ -1446,6 +1452,16 @@ export function useRunController({
       recoveryBlocksRef.current.has(bucket)
     ) {
       queueInput(text, forceOpts);
+      return;
+    }
+    if (window.codeshell.sessionV3) {
+      const guideRunId = guideTarget(bucket);
+      if (!guideRunId || !workQueue.open(bucket)) {
+        toast({ message: t("misc.app.stopUnconfirmed"), variant: "error" });
+        queueInput(text, forceOpts);
+        return;
+      }
+      queueInput(text, { ...forceOpts, guideRunId });
       return;
     }
     revokeSteeredForRelay(bucket);
@@ -1528,6 +1544,13 @@ export function useRunController({
     if (modelQueueRecovery.current.has(activeBucket)) {
       if (modelQueueBlocked(activeBucket))
         toast({ message: t("misc.app.reselectSessionModel"), variant: "error" });
+      return;
+    }
+    if (window.codeshell.sessionV3) {
+      const guideRunId = guideTarget(activeBucket);
+      const view = workQueue.get(activeBucket);
+      if (guideRunId && view) view.guide(guideRunId);
+      else toast({ message: t("misc.app.stopUnconfirmed"), variant: "error" });
       return;
     }
     revokeSteeredForRelay();

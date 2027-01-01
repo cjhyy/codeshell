@@ -2261,7 +2261,8 @@ function ChatView({
         }
         onChange={refreshDraft}
         bottomInset={bottomInset}
-        onSend={send}
+        onSend={() => send()}
+        onGuide={app.guideRunId ? () => send(app.guideRunId) : undefined}
         onStop={app.stopRun}
         canStop={running && app.status === "online"}
         placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}

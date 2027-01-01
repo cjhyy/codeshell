@@ -1946,6 +1946,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           queueWork: async (id, key, text, payload, resend) => {
             const queue = workQueueRef.current;
             const snapshot = queue.state;
+            if (input.guideRunId)
+              return queue.prepare(id, key, text, payload, resend, input.guideRunId);
             if (!workSelectionRunning(sessionReads.getSnapshot().selection, id) &&
                 !(snapshot?.sessionId === id && (snapshot.paused || snapshot.items.some(i => i.status !== "rejected")))) return;
             return queue.prepare(id, key, text, payload, resend);
@@ -2603,6 +2605,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     retryQueuedTurn,
     resumeTurnQueue,
     clearTurnQueue,
+    guideRunId: !occupied && workId && sessionReads.isBound(workId) ? workQueue.guideRunId : undefined,
+    guideQueued: !occupied && workId && sessionReads.isBound(workId) ? workQueue.guideQueued : undefined,
     status: socket.status,
     reauthenticate: socket.reauthenticate,
     mobilePush: socket.status === "online" ? mobilePush : undefined,

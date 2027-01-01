@@ -191,15 +191,29 @@ function TurnQueuePanel({
         !entry.message,
     );
   const open = opened?.scope === scope && opened.epoch === state.epoch;
+  const guide = state.target.kind === "session" && app.guideQueued && (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityHint={t(entries.length > 1 ? "guideAllHint" : "guideHint")}
+      disabled={disabled}
+      style={ui.ghostButton}
+      onPress={() => {
+        if (frame.canRun() && app.turnQueue === state) app.guideQueued?.();
+      }}
+    >
+      <Text style={ui.ghostText}>{t(entries.length > 1 ? "guideAll" : "guideTurn")}</Text>
+    </Pressable>
+  );
   if (compact && !open) {
     const preview =
       head.text.trim() || t("roomQueueAttachments", { count: head.attachments.length });
     return (
+      <View style={[styles.container, styles.heading]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("expandQueue", { count: entries.length })}
         accessibilityState={{ expanded: false }}
-        style={[styles.container, styles.toggle]}
+        style={[styles.toggle, { flex: 1 }]}
         onPress={() => setOpened({ scope, epoch: state.epoch })}
       >
         <Feather name="clock" size={15} color={colors.muted} />
@@ -209,6 +223,8 @@ function TurnQueuePanel({
         </Text>
         <Feather name="chevron-up" size={18} color={colors.muted} />
       </Pressable>
+      {guide}
+      </View>
     );
   }
   return (
@@ -230,6 +246,7 @@ function TurnQueuePanel({
             {count}
           </Text>
         )}
+        {guide}
         {canResume && app.resumeTurnQueue && (
           <Pressable
             accessibilityRole="button"

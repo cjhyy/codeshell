@@ -8548,3 +8548,67 @@ test("a CLI room from the work list opens its original room for sending", async 
     await hook.unmount();
   }
 });
+
+test("paired web and phone guide only the displayed work turn and the observed queue version", async () => {
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  setupBrowser();
+  const hook = await renderHook(() => useRemoteApp());
+  const ws = FakeWebSocket.instances[0]!;
+  const host = new V3Host(ws, true);
+  host.rows = [v3Row("work")];
+  const method = "session-v2/sessions/queue";
+  const items: Record<string, unknown>[] = [];
+  let version = 1;
+  host.answers["session-v2/sessions/open"] = () => ({
+    result: {
+      ...v3Opened(host.rows[0]!).result,
+      turns: [{
+        turnId: "desktop-turn", ordinal: 1, updatedOrdinal: 1, status: "inProgress",
+        stats: { operations: 0, subAgents: 0, byType: {}, backgroundRunning: 0 },
+        itemsView: "summary", items: [],
+      }],
+      watermark: 1,
+    },
+  });
+  host.answers[method] = ({ action }) => {
+    if (action.kind === "claim") return v3Error(-32012, "busy");
+    if (action.kind !== "read") version++;
+    if (action.kind === "enqueue")
+      items.push({ ...action.item, createdAt: version, mine: true, status: "queued" });
+    return { result: {
+      sessionId: "work", hostId: v3HostId, generation: "work-v1", version, paused: false,
+      items: items.map(i => ({ ...i })),
+    } };
+  };
+  try {
+    await act(async () => {
+      ws.open();
+      ws.message({ type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: v3HostId, capabilities: {} });
+      await host.drain(settle);
+      hook.result.current.selectSession("work");
+      await host.drain(settle);
+    });
+    await act(async () => { await host.drain(settle); });
+    expect(hook.result.current.guideRunId).toBe("desktop-turn");
+    await act(async () => {
+      const sent = hook.result.current.sendChat({
+        text: "focus", attachments: [], guideRunId: hook.result.current.guideRunId,
+      });
+      await host.drain(settle);
+      expect(await sent).toBe(true);
+    });
+    expect(hook.result.current.guideQueued).toBeFunction();
+    await act(async () => {
+      hook.result.current.guideQueued!();
+      await host.drain(settle);
+    });
+    expect(host.reads(method).map(r => r.params.action)
+      .filter(a => a.kind === "enqueue" || a.kind === "guide")).toMatchObject([
+        { kind: "enqueue", expected: 1, guideRunId: "desktop-turn", item: { text: "focus" } },
+        { kind: "guide", expected: 2, expectedRunId: "desktop-turn" },
+      ]);
+    expect(host.reads("session-v2/sessions/submitInput")).toHaveLength(0);
+  } finally {
+    await hook.unmount();
+  }
+});

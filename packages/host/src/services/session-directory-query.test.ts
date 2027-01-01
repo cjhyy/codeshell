@@ -2207,3 +2207,149 @@ test("retains staged attachments once their message has entered the durable queu
   expect((await ask({ kind: "read" })).items[0]?.payload).toEqual({ attachments });
   expect(retained).toEqual([{ cwd: join(f.path, ".."), session: sessionId, attachments }]);
 });
+
+test.each(["mobile:phone", "mobile:web", "desktop", "hub:browser"])(
+  "%s can guide a running desktop Session without stopping its successor",
+  async (principal) => {
+    const f = queuedSession("cross-guide");
+    const { sessionId } = f.address;
+    f.start(sessionId, "started on desktop");
+    const calls: string[][] = [];
+    const sender = {
+      ...f.auth,
+      principal,
+      interrupt: async (id: string, turn: string) => {
+        calls.push([id, turn]);
+        return true;
+      },
+    };
+    await f.add("later");
+    const input = {
+      kind: "enqueue",
+      guideRunId: "run",
+      item: { id: "now", inputId: "now", text: "now", payload: { text: "now" } },
+    };
+    await expect(f.edit({ ...input, guideRunId: "old" }, sender)).rejects.toMatchObject({ code: -32012 });
+    expect(calls).toEqual([]);
+    const guided = await f.edit(input, sender);
+    expect(guided.items.map(i => [i.id, i.mine])).toEqual([["now", true], ["later", false]]);
+    expect((await f.read()).items[0]?.payload).toBeUndefined();
+    await expect(f.edit(input, sender)).rejects.toBeDefined();
+    await expect(f.edit({ kind: "claim", mode: "offer", id: "now" }, sender)).rejects.toBeDefined();
+    await expect(f.edit({ kind: "claim", mode: "send", id: "now" }, sender)).rejects.toBeDefined();
+    expect(calls).toEqual([[sessionId, "run"]]);
+  },
+);
+
+test("concurrent guides of the same revision interrupt once and preserve ordered input", async () => {
+  const f = queuedSession("queue-guide");
+  const { sessionId } = f.address;
+  f.start(sessionId, "desktop");
+  let interrupts = 0;
+  const phone = {
+    ...f.auth, principal: "mobile:phone",
+    interrupt: async () => { interrupts++; return true; },
+  };
+  for (const id of ["a", "b"]) await f.edit({
+    kind: "enqueue", item: { id, inputId: id, text: id, payload: { text: id, permissionMode: "plan" } },
+  }, phone);
+  const { generation, version: expected } = await f.read(phone);
+  const action = { kind: "guide", expectedRunId: "run", generation, expected };
+  await expect(f.request(action, { ...phone, principal: "mobile:web" })).rejects.toBeDefined();
+  const results = await Promise.allSettled(Array.from({ length: 32 }, () => f.request(action, phone)));
+  expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+  expect(interrupts).toBe(1);
+  f.reopen();
+  await f.add("later", phone);
+  expect((await f.read(phone)).items).toMatchObject([
+    { id: "a", text: "a\n\nb", payload: { text: "a\n\nb", permissionMode: "plan" } },
+    { id: "later", text: "later" },
+  ]);
+});
+
+test("guide waits for unread evidence before merging an offered desktop message", async () => {
+  const f = queuedSession("offer-guide");
+  const { sessionId } = f.address;
+  f.start(sessionId, "web");
+  f.auth.interrupt = async () => true;
+  await f.add("a");
+  await f.add("b");
+  await f.edit({ kind: "claim", id: "a", mode: "offer" });
+  await f.edit({ kind: "guide", expectedRunId: "run" });
+  expect((await f.read()).items).toHaveLength(2);
+  await f.service.decideQueue(sessionId, { unread: [{ id: "a", clientMessageId: "a" }] });
+  expect((await f.read()).items).toMatchObject([{ text: "a\n\nb", status: "queued" }]);
+});
+
+test("guide never combines a consent, another sender, paused work or an unknown delivery", async () => {
+  const f = queuedSession("blocked-guide");
+  f.start(f.address.sessionId, "desktop");
+  let interrupts = 0;
+  f.auth.interrupt = async () => { interrupts++; return true; };
+  const guide = { kind: "guide", expectedRunId: "run" };
+  await f.add("a");
+  await f.edit({ kind: "pause" });
+  await expect(f.edit(guide)).rejects.toBeDefined();
+  await f.edit({ kind: "resume" });
+  await f.add("b", { ...f.auth, principal: "mobile:web" });
+  await expect(f.edit(guide)).rejects.toBeDefined();
+  await f.edit({ kind: "cancel", id: "b" });
+  const { generation, token } = await f.edit({ kind: "claim", id: "a", mode: "offer" });
+  await f.request({ generation, token, kind: "resolve", id: "a", outcome: "unconfirmed" });
+  await expect(f.edit(guide)).rejects.toBeDefined();
+  await f.edit({ kind: "cancel", id: "a" });
+  f.state.pendingQuestions = 1;
+  await f.add("c");
+  await expect(f.edit(guide)).rejects.toBeDefined();
+  expect(interrupts).toBe(0);
+});
+
+test("a guide never reassigns a phone upload or changes a queued permission", async () => {
+  const f = queuedSession("phone-upload-guide");
+  f.start(f.address.sessionId, "desktop");
+  let interrupts = 0;
+  const device = { ...f.auth, principal: "mobile:device",
+    interrupt: async () => { interrupts++; return true; } };
+  const add = (id: string, payload: object) => f.edit({
+    kind: "enqueue", item: { id, inputId: id, text: id, payload: { text: id, ...payload } },
+  }, device);
+  const guide = { kind: "guide", expectedRunId: "run" };
+  await add("a", { permissionMode: "plan" });
+  await add("b", { permissionMode: "default" });
+  await expect(f.edit(guide, device)).rejects.toMatchObject({ code: -32602 });
+  await f.edit({ kind: "cancel", id: "b" }, device);
+  const before = await add("file", {
+    permissionMode: "plan", attachments: [{ transport: "upload", uploadId: "one" }],
+  });
+  await expect(f.edit(guide, device)).rejects.toMatchObject({ code: -32602 });
+  expect(await f.read(device)).toEqual(before);
+  expect(interrupts).toBe(0);
+});
+
+test("Hub combines task, displayed text and upload order while keeping the original receipt key", async () => {
+  const f = queuedSession("hub-guide");
+  f.start(f.address.sessionId, "browser");
+  const hub = { ...f.auth, principal: "hub:me", interrupt: async () => true };
+  for (const id of ["a", "b"]) await f.edit({
+    kind: "enqueue", item: {
+      id, inputId: id, text: id, payload: { task: id, displayText: id, uploadIds: [id] },
+    },
+  }, hub);
+  const { items } = await f.edit({ kind: "guide", expectedRunId: "run" }, hub);
+  expect(items).toMatchObject([{
+    inputId: "a", text: "a\n\nb", payload: { task: "a\n\nb", displayText: "a\n\nb", uploadIds: ["a", "b"] },
+  }]);
+});
+
+test("a lost interrupt reply leaves one recoverable input and cannot trigger a second stop", async () => {
+  const f = queuedSession("guide-lost");
+  f.start(f.address.sessionId, "desktop");
+  let interrupts = 0;
+  f.auth.interrupt = async () => { interrupts++; throw Error("lost reply"); };
+  const action = { kind: "enqueue", item: { id: "next", inputId: "next", text: "next" }, guideRunId: "run" };
+  await expect(f.edit(action)).rejects.toThrow("lost reply");
+  f.reopen();
+  await expect(f.edit(action)).rejects.toBeDefined();
+  expect((await f.read()).items).toMatchObject([{ id: "next", status: "queued" }]);
+  expect(interrupts).toBe(1);
+});

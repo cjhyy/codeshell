@@ -215,6 +215,8 @@ export async function sendMobileInput(
   const sessionId =
     (input.clientMessageId ? sessionPins.get(input.clientMessageId) : undefined) ??
     current().sessionId;
+  if (input.guideRunId && (roomId || input.command || input.goalInput || !queueWork))
+    return rejectLocal("mobile.notice.checkSession");
   const clientMessageId = input.clientMessageId ?? newRequestId();
   // A room can confirm a message, but never that it did not arrive. So whoever holds a lost
   // one can end the wait for an answer.
@@ -496,6 +498,7 @@ export async function sendMobileInput(
           return true;
         }
       }
+      if (input.guideRunId) return rejectLocal("mobile.notice.checkSession");
       const receipt = await sessionReads.submitInput(
         workScope,
         clientMessageId,

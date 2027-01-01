@@ -36,7 +36,14 @@ class QueueView {
   }
   private publish(state = this.queue.state) {
     if (this.closed) return;
-    if (!state) this.tokens.clear();
+    // The Host can merge multiple unread offers into one guided message.
+    // Tokens for absorbed entries are no longer valid.
+    for (const id of this.tokens.keys()) {
+      if (!state?.items.some(item => item.id === id)) {
+        this.tokens.delete(id);
+        this.options.returned(id);
+      }
+    }
     const items: QueuedItem[] = [];
     for (const entry of state?.items ?? []) {
       const { id, inputId, text, mine, payload, status } = entry;
@@ -76,7 +83,14 @@ class QueueView {
     });
   }
   close() { this.closed = true; clearTimeout(this.retry); this.queue.close(); }
-  enqueue(item: QueuedItem) {
+  guide(expectedRunId: string) {
+    const shown = this.queue.state;
+    void enqueueSerialTask(this.serial, () => {
+      if (!shown || shown !== this.queue.state) throw Error("Queue changed before guide");
+      return this.queue.guide(expectedRunId);
+    }).catch(this.options.failed);
+  }
+  enqueue(item: QueuedItem, guideRunId?: string) {
     const {
       id,
       clientMessageId: inputId,
@@ -88,9 +102,11 @@ class QueueView {
     } = item;
     this.enqueuing++;
     return enqueueSerialTask(this.serial, async () => {
-      await this.queue.enqueue({ id, inputId, text,
+      const input = { id, inputId, text,
         payload: JSON.parse(JSON.stringify({ displayText, attachments, goalReplyKey, suppressGoal })),
-      }, goalReplyKey ? "goal" : undefined);
+      };
+      if (guideRunId) await this.queue.guide(guideRunId, input);
+      else await this.queue.enqueue(input, goalReplyKey ? "goal" : undefined);
     }).finally(() => { this.enqueuing--; });
   }
   resend(id: string) {
@@ -142,10 +158,10 @@ class QueueView {
     }).catch(() => void this.queue.refresh());
     return result;
   }
-  send(item: QueuedItem, relay: string[], start: (accepted: () => void, unsent: () => void) => Promise<void>) {
+  send(item: QueuedItem, start: (accepted: () => void, unsent: () => void) => Promise<void>) {
     if (this.sending || this.retry || this.closed) return;
     this.sending = true;
-    void this.queue.claim(item.id, "send", relay).then(async resolve => {
+    void this.queue.claim(item.id, "send").then(async resolve => {
       if (this.closed) return;
       this.tokens.set(item.id, resolve);
       try {

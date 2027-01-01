@@ -70,6 +70,8 @@ export function useHubQueue({ link, sessionId, online, busy, active, mounted, dr
 
   const panel: WorkbenchTurnQueue | undefined = queue.display && {
     state: queue.display, canQueue: true, online,
+    guideRunId: queue.guideRunId,
+    guideQueued: queue.guideQueued,
     cancel: id => queue.edit(q => q.cancel(id)),
     retry: id => queue.edit(q => q.retry(id)),
     move: (id, to) => queue.edit(q => q.move(id, to)),
@@ -82,7 +84,7 @@ export function useHubQueue({ link, sessionId, online, busy, active, mounted, dr
     checking,
     hasUnconfirmed: checks.size > 0,
     retryId: (draft: ComposerDraft) => retries.get(draft),
-    enqueue(newKey: string, text: string, modelTraceSource?: string) {
+    enqueue(newKey: string, text: string, modelTraceSource?: string, guideRunId?: string) {
       const hostId = link?.hostId,
         projectId = link?.projectOf(sessionId);
       if (!link || !hostId || !projectId || !active() || queue.state?.sessionId !== sessionId)
@@ -146,6 +148,7 @@ export function useHubQueue({ link, sessionId, online, busy, active, mounted, dr
           text,
           hubInput(text, saved.draft.files, modelTraceSource),
           key !== newKey,
+          guideRunId,
         )
         .then(
           async (post) => {

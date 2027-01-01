@@ -440,6 +440,10 @@ const messages = {
   ],
   processing: ["正在处理…", "Processing…"],
   questionsLater: ["有可稍后回答的问题", "Questions you can answer later"],
+  guideTurn: ["引导", "Guide"],
+  guideAll: ["全部引导", "Guide all"],
+  guideHelp: ["打断当前轮，立即发送", "Interrupt the current turn and send now"],
+  guideAllHelp: ["打断当前轮，合并发送所有待发消息", "Interrupt and send all queued messages together"],
   addToQueue: ["加入队列", "Add to queue"],
   addToQueueHelp: [
     "加入队列：当前任务结束后按顺序执行",
