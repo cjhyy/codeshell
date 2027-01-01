@@ -367,3 +367,51 @@ test("a run stopped by a full disk says so instead of naming the recovery barrie
   expect(error).toContain("磁盘空间已满");
   expect(error).toContain("disk is full");
 });
+
+for (const race of ["title", "successor", "corrupt"] as const) {
+  test("a state replacement while opening the first run output: " + race, () => {
+    const f = fixture();
+    const other = new SessionManager(f.root);
+    const file = fs.realpathSync(join(f.root, "session", "state.json"));
+    const journal = join(f.root, "session", "output-journal.jsonl");
+    const before = fs.readFileSync(journal);
+    let fenced = 0;
+    const stream = buildWrappedOnStream({
+      getSession: () => f.session,
+      setLatestTodos() {},
+      userOnStream() {},
+      outputJournal: { root: f.root, getRunId: () => f.run, onFailure: () => fenced++ },
+    } as never) as (event: StreamEvent) => void;
+    const stat = fs.lstatSync;
+    let replaced = false;
+    const hook = spyOn(fs, "lstatSync").mockImplementation(((...args: [string]) => {
+      if (!replaced && args[0] === file) {
+        replaced = true;
+        if (race === "title") other.updateSessionState("session", { title: "new" }, f.run);
+        if (race === "successor") other.startSessionRun(other.readSessionState("session")!, "next");
+        if (race === "corrupt") {
+          fs.writeFileSync(file + ".new", "{");
+          fs.renameSync(file + ".new", file);
+        }
+      }
+      return stat(...args);
+    }) as typeof fs.lstatSync);
+    try {
+      const first = () => stream({ type: "turn_start" } as never);
+      if (race === "title") first();
+      else expect(first).toThrow();
+    } finally {
+      hook.mockRestore();
+    }
+    expect(replaced).toBe(true);
+    if (race !== "title") {
+      expect(fenced).toBe(1);
+      expect(fs.readFileSync(journal)).toEqual(before);
+      return;
+    }
+    expect(fenced).toBe(0);
+    expect(other.readSessionState("session")?.title).toBe("new");
+    const page = readOutputJournal(f.root, "session");
+    expect(page.frames.map(({ event }) => event.type)).toEqual(["session_user_message", "turn_start"]);
+  });
+}

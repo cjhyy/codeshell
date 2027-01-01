@@ -98,6 +98,7 @@ import {
   metadataStamp,
   openRegular,
   readHeader,
+  SessionMetadataReplaced,
   sessionLocation,
   type Header,
 } from "./output-journal-location.js";
@@ -346,6 +347,20 @@ function captureLegacyBase(location: ReturnType<typeof sessionLocation>, through
     if (fd !== undefined) closeSync(fd);
   }
 }
+
+// Before taking the state lock a writer can race an atomic title or usage
+// save. Reopen only the metadata, before any input or output is appended.
+// Admission still verifies the owner and the journal pins under the lock.
+function writerLocation(root: string, sessionId: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return sessionLocation(root, sessionId);
+    } catch (error) {
+      if (!(error instanceof SessionMetadataReplaced) || attempt >= 5) throw error;
+    }
+  }
+}
+
 /** First independent producer uses an exact existing, bounded transcript cutover. */
 export function outputJournalCutover(
   root: string,
@@ -356,7 +371,7 @@ export function outputJournalCutover(
   root: string;
   legacy?: string;
 } {
-  const location = sessionLocation(root, sessionId);
+  const location = writerLocation(root, sessionId);
   const incarnation = outputCoverageIncarnation(
     location.root,
     sessionId,
@@ -386,7 +401,7 @@ export function outputJournalCutover(
     }
     if (!legacy || offset !== size)
       throw new JournalError("incomplete", "Output cutover is incomplete");
-    const final = sessionLocation(root, sessionId);
+    const final = writerLocation(root, sessionId);
     if (
       final.stat.dev !== location.stat.dev ||
       final.stat.ino !== location.stat.ino ||
@@ -1197,7 +1212,7 @@ export class SessionOutputJournal {
     expectedIncarnation?: string,
   ) {
     if (typeof owner !== "string" && !validProducer(owner)) invalid("Invalid output producer");
-    this.location = sessionLocation(root, sessionId);
+    this.location = writerLocation(root, sessionId);
     const base = captureLegacyBase(this.location, legacyBaseThroughEventId);
     let release: (() => void) | undefined;
     let fd: number | undefined;
