@@ -5,6 +5,7 @@ import {
   SessionLiveSource,
   type LiveNotice,
 } from "./session-live-subscriptions.js";
+import { LiveOutput } from "./session-live-output.js";
 const hash = "1".repeat(64);
 const outputCursor = Buffer.from(JSON.stringify({ hash, identity: "current" })).toString(
   "base64url",
@@ -169,4 +170,40 @@ test("a status refresh cannot bypass the coalescing deadline of an arriving frag
     ["中文"],
   );
   client.close();
+});
+
+test("a turn's pages go out when they change, not with every step", () => {
+  const sent: Record<string, unknown>[] = [];
+  const live = new LiveOutput({ since: 0, view: "summary" } as never, (_method, params) => {
+    sent.push(params as Record<string, unknown>);
+    return true as never;
+  });
+  const update = (updatedOrdinal: number, pages: number) =>
+    live.apply(
+      {
+        turns: [
+          {
+            turnId: "t",
+            ordinal: 1,
+            updatedOrdinal,
+            status: "inProgress",
+            stats: { operations: updatedOrdinal, subAgents: 0, byType: {}, backgroundRunning: 0 },
+            sources: Array.from({ length: pages }, (_, n) => ({
+              url: `https://${n}.example.com/`,
+            })),
+          },
+        ],
+        items: [],
+        removed: [],
+        watermark: updatedOrdinal,
+      } as never,
+      undefined,
+      false,
+      true,
+    );
+  update(2, 1);
+  update(3, 1);
+  update(4, 2);
+  const turns = sent.flatMap(({ turn }) => (turn ? [turn as { sources?: unknown[] }] : []));
+  expect(turns.map((turn) => turn.sources?.length)).toEqual([1, undefined, 2]);
 });

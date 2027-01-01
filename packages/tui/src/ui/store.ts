@@ -14,7 +14,13 @@ const STREAM_DIAG_ON = process.env.CODESHELL_DEBUG_STREAM === "1";
 type ChatEntryData =
   | { type: "user"; text: string }
   | { type: "assistant_text"; text: string; streaming: boolean; agentId?: string }
-  | { type: "tool_start"; toolName: string; args: Record<string, unknown>; toolCallId?: string; agentId?: string }
+  | {
+      type: "tool_start";
+      toolName: string;
+      args: Record<string, unknown>;
+      toolCallId?: string;
+      agentId?: string;
+    }
   | { type: "tool_running"; toolName: string; toolCallId?: string; agentId?: string }
   | {
       type: "tool_result";
@@ -29,7 +35,15 @@ type ChatEntryData =
   | { type: "status"; reason: string }
   | { type: "system"; subtype: SystemSubtype; text?: string }
   | { type: "agent_start"; agentId: string; name?: string; description: string; agentType?: string }
-  | { type: "agent_end"; agentId: string; name?: string; description: string; text?: string; error?: string; agentType?: string };
+  | {
+      type: "agent_end";
+      agentId: string;
+      name?: string;
+      description: string;
+      text?: string;
+      error?: string;
+      agentType?: string;
+    };
 
 /** Specialized error kinds for smart rendering. */
 export type ErrorKind =
@@ -45,6 +59,7 @@ export type SystemSubtype =
   | "compact_boundary"
   | "memory_saved"
   | "turn_duration"
+  | "sources"
   | "info"
   | "bg_agent_notification";
 

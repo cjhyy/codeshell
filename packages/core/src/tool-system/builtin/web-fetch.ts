@@ -4,7 +4,8 @@
 
 import * as dns from "node:dns/promises";
 import * as net from "node:net";
-import type { ToolDefinition } from "../../types.js";
+import type { ToolDefinition, WebSource } from "../../types.js";
+import type { ToolSuccess } from "./index.js";
 
 export const webFetchToolDef: ToolDefinition = {
   name: "WebFetch",
@@ -185,7 +186,25 @@ function sameOrigin(a: URL, b: URL): boolean {
   return a.protocol === b.protocol && a.host === b.host;
 }
 
-export async function webFetchTool(args: Record<string, unknown>): Promise<string> {
+export function webFetchTool(args: Record<string, unknown>): Promise<string> {
+  return fetchPage(args);
+}
+
+/** Registry executor: the model text plus the page that answered, for clients. */
+export async function webFetchToolRecorded(
+  args: Record<string, unknown>,
+): Promise<string | ToolSuccess> {
+  let source: WebSource | undefined;
+  const result = await fetchPage(args, (page) => {
+    source = page;
+  });
+  return source ? { ok: true, result, sources: [source] } : result;
+}
+
+async function fetchPage(
+  args: Record<string, unknown>,
+  onOpened?: (page: WebSource) => void,
+): Promise<string> {
   const url = args.url as string;
   if (!url) return "Error: url is required";
 
@@ -232,6 +251,7 @@ export async function webFetchTool(args: Record<string, unknown>): Promise<strin
   let currentUrl = parsed;
   let currentHeaders = { ...baseHeaders };
   const originalOrigin = parsed;
+  const passed: string[] = [];
 
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -252,7 +272,13 @@ export async function webFetchTool(args: Record<string, unknown>): Promise<strin
         if (!res.ok) {
           return `Error: HTTP ${res.status} ${res.statusText}`;
         }
-        return await readAndTruncateBody(res, maxLength, fetchSignal);
+        const { text, title } = await readAndTruncateBody(res, maxLength, fetchSignal);
+        onOpened?.({
+          url: currentUrl.href,
+          ...(title && { title }),
+          ...(passed.length && { from: passed }),
+        });
+        return text;
       }
 
       // Redirect: resolve target, drop credentials on cross-origin,
@@ -267,6 +293,7 @@ export async function webFetchTool(args: Record<string, unknown>): Promise<strin
       if (!sameOrigin(nextUrl, originalOrigin)) {
         currentHeaders = stripCrossOriginHeaders(currentHeaders);
       }
+      passed.push(currentUrl.href);
       currentUrl = nextUrl;
     }
     return `Error: too many redirects (max ${MAX_REDIRECTS})`;
@@ -283,7 +310,7 @@ async function readAndTruncateBody(
   res: Response,
   maxLength: number,
   signal: AbortSignal,
-): Promise<string> {
+): Promise<{ text: string; title?: string }> {
   const contentType = res.headers.get("content-type") ?? "";
   const maxBytes = maxLength * RAW_BYTE_BUDGET_MULTIPLIER;
   const reader = res.body?.getReader();
@@ -323,10 +350,11 @@ async function readAndTruncateBody(
   }
 
   let text: string;
+  let title: string | undefined;
   if (contentType.includes("text/html") || contentType.includes("application/xhtml")) {
     // Extraction cannot be interrupted, so a stop that arrived by now must skip it.
     signal.throwIfAborted();
-    text = extractTextFromHTML(body);
+    ({ text, title } = extractTextFromHTML(body));
   } else {
     text = body;
   }
@@ -336,7 +364,7 @@ async function readAndTruncateBody(
     text =
       text.slice(0, maxLength) + `\n\n... content truncated (showing first ${shownChars} chars)`;
   }
-  return text || "(page returned empty content)";
+  return { text: text || "(page returned empty content)", title };
 }
 
 function stripCrossOriginHeaders(headers: Record<string, string>): Record<string, string> {
@@ -358,7 +386,7 @@ function stripCrossOriginHeaders(headers: Record<string, string>): Record<string
  * to cost time proportional to the page: a tag or block that never ends must
  * end the scan, not restart it from the next `<`.
  */
-function extractTextFromHTML(html: string): string {
+function extractTextFromHTML(html: string): { text: string; title: string } {
   let text = html;
 
   for (const name of ["script", "style", "noscript"]) text = dropBlocks(text, [name]);
@@ -401,7 +429,7 @@ function extractTextFromHTML(html: string): string {
     text = `# ${title}\n\n${text}`;
   }
 
-  return text.trim();
+  return { text: text.trim(), title };
 }
 
 /** Unlike `toLowerCase`, never changes the length, so indexes fit the original text. */

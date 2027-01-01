@@ -655,3 +655,35 @@ test("each group opens by itself, and one that was never read is read then", asy
   expect(lines()).toEqual([true, true]);
   expect(text(container)).toContain("c2");
 });
+
+test("a turn's pages sit behind one icon below its answer and open as a list", async () => {
+  const t = "first-turn";
+  const sources = [
+    { url: "https://www.example.com/a", title: "甲" },
+    { url: "https://docs.example.org:8443/b?v=1" },
+  ];
+  const show = (list?: typeof sources) =>
+    render(
+      controller(
+        feed({ items: [answer(t, 1, "回答")], turns: [turn(t, 0, list ? { sources: list } : {})] }),
+      ),
+    );
+  await show();
+  expect(byClass("hub-sources-button")).toEqual([]);
+  await show(sources.slice(0, 1));
+  expect(text(byClass("hub-sources-button")[0])).toBe("E");
+  await show(sources);
+  const [button] = byClass("hub-sources-button");
+  expect(text(button)).toBe("E+1");
+  expect(props(button)["aria-label"]).toBe("来源，共 2 个网页");
+  const dialog = byClass("hub-sources")[0];
+  let opened = 0;
+  dialog.showModal = () => opened++;
+  await click(button);
+  expect(opened).toBe(1);
+  const links = nodes(dialog).filter((node) => node.tagName === "A");
+  expect(links.map((link) => [props(link).href, props(link).rel, text(link)])).toEqual([
+    [sources[0]!.url, "noopener noreferrer", "E甲example.com"],
+    [sources[1]!.url, "noopener noreferrer", "Ddocs.example.orgdocs.example.org"],
+  ]);
+});

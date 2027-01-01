@@ -324,6 +324,8 @@ export function splitLiveText(
 }
 
 export class LiveOutput {
+  /** The page list each turn was last sent with. */
+  private readonly sentSources = new Map<string, string>();
   private commands = new CommandTails();
   command(chunk: CommandChunk) {
     if (this.full(chunk.turnId)) this.commands.push(chunk);
@@ -423,9 +425,15 @@ export class LiveOutput {
     );
   }
   private turn(turn: SessionTurn) {
+    // A turn changes with every step, its pages rarely: they go out when they
+    // did, and a reader keeps the ones it has.
+    const { sources, ...rest } = turn;
+    const pages = sources && JSON.stringify(sources);
+    const known = pages !== undefined && this.sentSources.get(turn.turnId) === pages;
+    if (pages !== undefined) this.sentSources.set(turn.turnId, pages);
     this.emit(
       turn.status === "inProgress" ? "session-v2/turn/started" : "session-v2/turn/completed",
-      { turn },
+      { turn: known ? rest : turn },
     );
   }
   apply(batch: LiveBatch, tail: Pending | undefined, initial: boolean, releaseDeltas: boolean) {

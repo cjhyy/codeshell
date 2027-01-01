@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { webFetchTool, __setDnsLookupForTests } from "./web-fetch.js";
+import { webFetchTool, webFetchToolRecorded, __setDnsLookupForTests } from "./web-fetch.js";
 
 const realFetch = globalThis.fetch;
 
@@ -231,5 +231,43 @@ describe("webFetchTool — extraction cost", () => {
     }) as unknown as typeof fetch;
     const out = await webFetchTool({ url: "https://example.com/", __signal: stop.signal });
     expect(out).not.toContain("late page");
+  });
+});
+
+describe("webFetchToolRecorded — the page that answered", () => {
+  it("names the final address and title, and the addresses that led there", async () => {
+    const hops: Record<string, Response> = {
+      "https://example.com/short": new Response("", {
+        status: 302,
+        headers: { location: "/moved" },
+      }),
+      "https://example.com/moved": new Response("", {
+        status: 301,
+        headers: { location: "https://www.example.com/page" },
+      }),
+      "https://www.example.com/page": new Response(
+        "<title>Error handling &amp; you</title><body>Hello</body>",
+        { headers: { "content-type": "text/html" } },
+      ),
+    };
+    globalThis.fetch = (async (url: URL) => hops[url.href]!) as unknown as typeof fetch;
+    expect(await webFetchToolRecorded({ url: "https://example.com/short" })).toEqual({
+      ok: true,
+      result: "# Error handling & you\n\nHello",
+      sources: [
+        {
+          url: "https://www.example.com/page",
+          title: "Error handling & you",
+          from: ["https://example.com/short", "https://example.com/moved"],
+        },
+      ],
+    });
+  });
+
+  it("reports no page when none was opened", async () => {
+    stubFetch({ status: 404, statusText: "Not Found" });
+    expect(await webFetchToolRecorded({ url: "https://example.com/missing" })).toBe(
+      "Error: HTTP 404 Not Found",
+    );
   });
 });

@@ -1,4 +1,5 @@
-import { turnModelLabel, type LocalSession } from "@cjhyy/code-shell-session-client";
+import { sourceRows, turnModelLabel, type LocalSession } from "@cjhyy/code-shell-session-client";
+import { mergeSources } from "@cjhyy/code-shell-core/session-v2";
 /**
  * Main Ink App — the root component for Code Shell's terminal UI.
  *
@@ -29,7 +30,7 @@ import {
   useVisibleEntryCount,
 } from "./components/ChatMessageList.js";
 import { FullscreenModeContext, INITIAL_FULLSCREEN_MODE } from "./fullscreen-mode.js";
-import type { RunResult, TurnModel } from "@cjhyy/code-shell-core";
+import type { RunResult, TurnModel, WebSource } from "@cjhyy/code-shell-core";
 import { formatUsageCost } from "@cjhyy/code-shell-core";
 import { useVoiceInput } from "./hooks/useVoiceInput.js";
 import { useSessionUsage } from "./hooks/useSessionUsage.js";
@@ -412,9 +413,22 @@ export function App({
   /** The model answering the turn on screen, as the engine recorded it. */
   const [answering, setAnswering] = useState<TurnModel>();
   const answeringRef = useRef<TurnModel | undefined>(undefined);
+  /** The web pages this turn and its sub-agents have used so far. */
+  const sourcesRef = useRef<WebSource[]>([]);
   const noteAnswering = useCallback((next?: TurnModel) => {
     answeringRef.current = next;
     setAnswering(next);
+  }, []);
+  /** Below the answer: how many pages, then each by number. */
+  const listSources = useCallback(() => {
+    const rows = sourceRows(sourcesRef.current);
+    sourcesRef.current = [];
+    if (!rows.length) return;
+    const lines = rows.map(({ title, site, url }, index) =>
+      [`${index + 1}.`, title === site ? "" : `${title} ·`, url].filter(Boolean).join(" "),
+    );
+    const text = [`Sources ${rows.length}`, ...lines].join("\n");
+    chatStore.update((prev) => [...prev, entry({ type: "system", subtype: "sources", text })]);
   }, []);
   const { mode: permMode, change: changePermissionMode } = usePermissionMode(client, sessionId);
   const [pendingQuestions, dispatchQuestion] = useReducer(
@@ -766,6 +780,7 @@ export function App({
           // had the sid from initialSessionId.
           setSessionId(event.sessionId);
           noteAnswering();
+          sourcesRef.current = [];
           // Goal Resume and background wakeups are server-driven turns rather
           // than client.run promises. Reflect them in the same guard so input,
           // Steer routing and ESC cancel semantics stay identical.
@@ -800,6 +815,7 @@ export function App({
                 ...prev,
                 entry({ type: "system", subtype: "turn_duration", text }),
               ]);
+            listSources();
           }
           if (agentId === undefined && event.reason === "completed" && event.outcome?.modelStop) {
             const text =
@@ -989,10 +1005,12 @@ export function App({
         }
 
         case "tool_result": {
+          const r = event.result;
+          if (r.sources && !r.isError)
+            sourcesRef.current = mergeSources(sourcesRef.current, r.sources);
+
           // See note in tool_use_start: hide sub-agent tool I/O.
           if (agentId !== undefined) break;
-
-          const r = event.result;
 
           chatStore.update((prev) => {
             const filtered = prev.filter(
@@ -1220,6 +1238,7 @@ export function App({
       clearThinkingBuffer,
       finalizeStreamPresentation,
       flushTextBuffer,
+      listSources,
       noteAnswering,
       queryGuard,
       setSessionId,
@@ -1803,6 +1822,7 @@ export function App({
           ...prev,
           entry({ type: "system", subtype: "turn_duration", text: parts.join(" · ") }),
         ]);
+        listSources();
 
         if (result.reason !== "completed") {
           chatStore.update((prev) => [

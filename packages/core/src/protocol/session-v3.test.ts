@@ -29,10 +29,14 @@ test("work input identity excludes the live project directory", () => {
   expect(encode(input)).not.toBe(encode({ ...input, projectId: "another" }));
   expect(encode(input)).not.toBe(encode({ ...input, task: "send again" }));
   const native = encodeSessionInputIntent({ channel: "native", input });
-  expect(native).not.toBe(encodeSessionInputIntent({ channel: "native", input: { task: "send", projectId: "project" } }));
-  const nested = (title: string) => encodeSessionInputIntent({
-    channel: "work", input: { task: "send", attachments: [{ sessionMessageTargets: title }] },
-  });
+  expect(native).not.toBe(
+    encodeSessionInputIntent({ channel: "native", input: { task: "send", projectId: "project" } }),
+  );
+  const nested = (title: string) =>
+    encodeSessionInputIntent({
+      channel: "work",
+      input: { task: "send", attachments: [{ sessionMessageTargets: title }] },
+    });
   expect(nested("new")).not.toBe(nested("old"));
 });
 
@@ -41,17 +45,23 @@ test("work input identity ignores only top-level history handoff across page cha
   const expanded = { ...input, initialContext: "older and recent" };
   const work = encodeSessionInputIntent({ channel: "work", input });
   expect(encodeSessionInputIntent({ channel: "work", input: expanded })).toBe(work);
-  expect(encodeSessionInputIntent({ channel: "work", input: { task: "go", model: "codex/test" } })).toBe(work);
+  expect(
+    encodeSessionInputIntent({ channel: "work", input: { task: "go", model: "codex/test" } }),
+  ).toBe(work);
   expect(input.initialContext).toBe("recent");
-  expect(encodeSessionInputIntent({ channel: "work", input: { ...expanded, task: "stop" } })).not.toBe(work);
+  expect(
+    encodeSessionInputIntent({ channel: "work", input: { ...expanded, task: "stop" } }),
+  ).not.toBe(work);
   for (const channel of ["native", "mobile", "external"] as const) {
     expect(encodeSessionInputIntent({ channel, input })).not.toBe(
       encodeSessionInputIntent({ channel, input: expanded }),
     );
   }
-  const nested = (initialContext: string) => encodeSessionInputIntent({
-    channel: "work", input: { task: "go", attachments: [{ initialContext }] },
-  });
+  const nested = (initialContext: string) =>
+    encodeSessionInputIntent({
+      channel: "work",
+      input: { task: "go", attachments: [{ initialContext }] },
+    });
   expect(nested("recent")).not.toBe(nested("older and recent"));
 });
 
@@ -103,18 +113,40 @@ test("only Host can choose a child, bind a view or delegate its execution", () =
   for (const key of ["cwd", "childSessionId", "viewId", "model", "proofId", "principal"])
     expect(open.params.safeParse({ ...parent, [key]: "forged" }).success).toBe(false);
   const grant = { ref: "reference", viewId: "view" };
-  expect(open.result.safeParse({ ...parent, ...grant, kind: "open", childSessionId: "qchat-one" }).success).toBe(true);
-  expect(open.result.safeParse({ ...parent, ...grant, kind: "open", childSessionId: "main" }).success).toBe(false);
+  expect(
+    open.result.safeParse({ ...parent, ...grant, kind: "open", childSessionId: "qchat-one" })
+      .success,
+  ).toBe(true);
+  expect(
+    open.result.safeParse({ ...parent, ...grant, kind: "open", childSessionId: "main" }).success,
+  ).toBe(false);
   const close = sessionV3["session-v2/sessions/closeQuickChat"];
   expect(close.params.safeParse({ ...parent, ref: grant.ref }).success).toBe(false);
   expect(close.params.parse({ ...parent, ...grant })).toEqual({ ...parent, ...grant });
   const submit = sessionV3["session-v2/sessions/submitInput"].params;
   const input = { text: "hello", target: { kind: "quickChat", ref: grant.ref } };
-  const message = { ...parent, sessionId: "qchat-one", channel: "session", operationId: "op", inputId: "in", input };
+  const message = {
+    ...parent,
+    sessionId: "qchat-one",
+    channel: "session",
+    operationId: "op",
+    inputId: "in",
+    input,
+  };
   expect(submit.parse(message)).toEqual(message);
   expect(submit.safeParse({ ...message, sessionId: parent.sessionId }).success).toBe(false);
-  for (const field of ["action", "viewId", "cwd", "permissionMode", "model", "behaviorMode", "ephemeral"])
-    expect(submit.safeParse({ ...message, input: { ...input, [field]: "forged" } }).success).toBe(false);
+  for (const field of [
+    "action",
+    "viewId",
+    "cwd",
+    "permissionMode",
+    "model",
+    "behaviorMode",
+    "ephemeral",
+  ])
+    expect(submit.safeParse({ ...message, input: { ...input, [field]: "forged" } }).success).toBe(
+      false,
+    );
   const stop = sessionV3["session-v2/sessions/stop"];
   expect(stop.params.safeParse({ ...parent, ...grant }).success).toBe(false);
   expect(stop.params.safeParse({ ...parent, expectedRunId: "r" }).success).toBe(true);
@@ -134,8 +166,9 @@ test("writer recovery accepts only a session generation and an explicit retry or
   ])
     expect(params.safeParse({ ...request, ...patch }).success).toBe(false);
   expect(result.safeParse({ ...address, outcome: { kind: "forked" } }).success).toBe(false);
-  expect(result.safeParse({ ...address, outcome: { kind: "forked", sessionId: "child" } }).success)
-    .toBe(true);
+  expect(
+    result.safeParse({ ...address, outcome: { kind: "forked", sessionId: "child" } }).success,
+  ).toBe(true);
 });
 
 test("a peer gets the newest version it offers, and nothing below 3", () => {
@@ -672,7 +705,7 @@ test("目录元数据要求团队与角色成对，拒绝注入简报或身份",
     expect(params.safeParse({ ...key, pinned: true, ...patch }).success).toBe(false);
 });
 
-test("a version 3 peer never sees a turn's model, and other payloads pass through untouched", () => {
+test("a version 3 peer never sees a turn's model or sources, and other payloads pass through untouched", () => {
   const plain = {
     turnId: "t",
     ordinal: 1,
@@ -680,9 +713,13 @@ test("a version 3 peer never sees a turn's model, and other payloads pass throug
     status: "completed",
     stats: { operations: 0, subAgents: 0, byType: {}, backgroundRunning: 0 },
   };
-  const turn = { ...plain, model: { id: "m", name: "M", effort: "high" } };
+  const turn = {
+    ...plain,
+    model: { id: "m", name: "M", effort: "high" },
+    sources: [{ url: "https://example.com/" }],
+  };
   for (const payload of [{ turn }, { turns: [turn, plain] }, { data: [turn] }]) {
-    expect(JSON.stringify(sessionPayload(3, payload))).not.toContain('"model"');
+    expect(JSON.stringify(sessionPayload(3, payload))).not.toMatch(/"(model|sources)"/);
     expect(sessionPayload(4, payload)).toBe(payload);
   }
   expect(sessionPayload(3, { turns: [turn], next: 2 })).toEqual({ turns: [plain], next: 2 });

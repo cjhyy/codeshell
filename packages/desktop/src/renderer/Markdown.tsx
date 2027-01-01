@@ -534,7 +534,10 @@ function isRemoteMediaSource(src: string): boolean {
   }
 }
 
-function openRemoteMarkdownLink(event: React.MouseEvent<HTMLAnchorElement>, href: string): void {
+export function openRemoteMarkdownLink(
+  event: React.MouseEvent<HTMLAnchorElement>,
+  href: string,
+): void {
   if (!/^https?:/i.test(href)) return;
   event.preventDefault();
   // Match all Markdown web links: the browser panel by default, external with

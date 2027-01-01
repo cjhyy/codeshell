@@ -15,6 +15,8 @@ export type HubSessionRow =
   | { kind: "steps"; id: string; turnId: string; part: StepsPart }
   /** The files the whole turn changed. `item` holds their diffs once it was read. */
   | { kind: "changes"; id: string; turn: SessionTurn; item?: SessionItemOf<"fileChange"> }
+  /** The web pages the turn and its sub-agents used, below its answer. */
+  | { kind: "sources"; id: string; turnId: string; sources: NonNullable<SessionTurn["sources"]> }
   | { kind: "turn"; id: string; turn: SessionTurn }
   /** The model that answered the turn, with its state now. */
   | { kind: "status"; id: string; turn: SessionTurn; state: TurnState }
@@ -87,6 +89,13 @@ export function hubSessionRows(feed: HubSessionFeed): HubSessionRow[] {
         id: JSON.stringify(["changes", turnId]),
         turn: turn!,
         item: changes,
+      });
+    if (turn?.sources?.length)
+      rows.push({
+        kind: "sources",
+        id: JSON.stringify(["sources", turnId]),
+        turnId,
+        sources: turn.sources,
       });
     // Its own line already says that a turn was stopped.
     if (turn && (turn.status === "failed" || (turn.status === "interrupted" && !turn.model)))

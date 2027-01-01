@@ -91,6 +91,7 @@ mock.module("react-native", () => ({
   Pressable: host("button"),
   ScrollView: host("div"),
   Modal: host("div"),
+  Linking: { openURL: async () => {} },
   KeyboardAvoidingView: host("div"),
   RefreshControl: () => null,
   Switch: host("input"),

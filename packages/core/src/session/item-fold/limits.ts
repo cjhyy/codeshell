@@ -100,6 +100,12 @@ export const sessionItemLimits = {
   /** Sub-agents a summary lists, newest first, and how much of each task it shows. */
   summaryAgents: 32,
   summaryAgentTask: 512,
+  /** The web pages one turn lists, and how much of each address and title. */
+  turnSources: 100,
+  turnSourceBytes: 24 * 1024,
+  sourceUrl: 2048,
+  sourceTitle: 200,
+  sourceRedirects: 5,
   todoItems: 256,
   pendingRequests: 64,
 } as const;

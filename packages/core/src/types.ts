@@ -165,11 +165,22 @@ export interface ToolResult {
    * be parsed to recover this outcome.
    */
   question?: AskUserQuestionOutcome;
+  /** Web pages this call found or opened, reported as data; never derived from `result` text. */
+  sources?: WebSource[];
   /**
    * Per-file changes the provider itself reported for this call (a Codex
    * `fileChange` item), already structured; never derived from `result` text.
    */
   fileChanges?: ToolFileChange[];
+}
+
+/** One web page a tool found or opened. */
+export interface WebSource {
+  /** After redirects, the address that answered. */
+  url: string;
+  title?: string;
+  /** Addresses that led here by a redirect. */
+  from?: string[];
 }
 
 /**

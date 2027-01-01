@@ -26,6 +26,7 @@ export {
   summaryAgent,
   summaryReplies,
 } from "./apply.js";
+export { mergeSources } from "./sources.js";
 export { stepFact, stepGroups, stepIndex, stepRole, type StepRole, type StepRow } from "./steps.js";
 export {
   claudeCodeToolPresentation,
