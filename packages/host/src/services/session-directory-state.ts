@@ -1,4 +1,4 @@
-import { validSessionMessagePlan } from "@cjhyy/code-shell-core/internal";
+import { validSessionMessagePlan } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionState } from "@cjhyy/code-shell-core";
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import {

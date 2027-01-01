@@ -3,7 +3,7 @@ import { activeGoalStatus } from "./session-goal-status.js";
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { validSessionMessagePlan } from "@cjhyy/code-shell-core/internal";
+import { validSessionMessagePlan } from "@cjhyy/code-shell-core/session-v2";
 import type { BotParticipants } from "./session-bots.js";
 import type { SessionState } from "@cjhyy/code-shell-core";
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";

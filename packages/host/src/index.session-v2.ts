@@ -110,12 +110,38 @@ import {
   type SessionInputSubmission,
 } from "./services/session-input-submission.js";
 
+import {
+  deleteDigitalHumanTeam,
+  digitalHumanTeamsRoot,
+  listDigitalHumanTeams,
+  readDigitalHumanTeam,
+  saveDigitalHumanTeam,
+  type InvalidDigitalHumanTeam,
+} from "./services/digital-human-team-service.js";
+import {
+  BotSelectionError,
+  teamCreationModel,
+  prepareBotTurn,
+  prepareWorkbenchGroup,
+  type BotRunFields,
+} from "./services/session-bots.js";
 import { SessionWriters } from "./services/session-writer.js";
 export {
   readSessionAttachment,
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
 export {
+  deleteDigitalHumanTeam,
+  digitalHumanTeamsRoot,
+  listDigitalHumanTeams,
+  readDigitalHumanTeam,
+  saveDigitalHumanTeam,
+  type InvalidDigitalHumanTeam,
+  BotSelectionError,
+  teamCreationModel,
+  prepareBotTurn,
+  prepareWorkbenchGroup,
+  type BotRunFields,
   SessionWriters,
   SessionApprovals,
   type ApprovalRoute,
@@ -216,5 +242,3 @@ export {
   type SessionHistoryReadReply,
   type SessionV2Registration,
 };
-export * from "./services/digital-human-team-service.js";
-export * from "./services/session-bots.js";

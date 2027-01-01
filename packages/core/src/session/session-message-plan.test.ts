@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { SessionMessagePlan, validSessionMessagePlan } from "./session-message-plan.js";
+import { SessionMessagePlan } from "./session-message-plan.js";
+import { validSessionMessagePlan } from "./validate-message-plan.js";
 import { BackgroundResultDelivery } from "./background-continuation.js";
 import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { sessionMessageResultNotification } from "../protocol/session-message-result.js";
@@ -49,6 +50,8 @@ describe("native Session message plan", () => {
       { members: ["lead"] },
       { members: ["a", "a"] },
       { members: ["../peer"] },
+      { members: [".hidden"] },
+      { members: ["x".repeat(129)] },
       { members: ["a"], teamId: { id: "lead" } },
       { members: ["a"], teamId: "../team" },
       { members: ["a"], teamId: "a".repeat(129) },

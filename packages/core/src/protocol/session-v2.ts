@@ -1,6 +1,8 @@
 import { botDirectoryMethod } from "../session/bot-conversation.js";
 export * from "../session/bot-conversation.js";
+export { validSessionMessagePlan } from "../session/validate-message-plan.js";
 import { z } from "zod";
+import { sessionIdSchema } from "../session/session-id-schema.js";
 import { sessionItemLimits } from "../session/item-fold/limits.js";
 import { utf8Length } from "../session/item-fold/utf8.js";
 import { createResponse, ErrorCodes, type RpcRequest } from "./types.js";
@@ -170,7 +172,7 @@ export type MobileSessionReadReply =
   | { error: { code: number; message: string; data?: unknown } };
 
 const id = z.string().min(1).max(256);
-const sessionId = z.string().regex(/^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/);
+const sessionId = sessionIdSchema();
 const revision = z.number().int().nonnegative();
 const scope = { hostId: id, projectId: id, sessionId };
 export const mobileWorkspaceFile = z.strictObject({

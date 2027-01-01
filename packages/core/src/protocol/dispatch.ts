@@ -1,7 +1,7 @@
 /** Protocol request routing and domain-neutral ingress validation. */
 import { isConfiguredTextModelIntent } from "../engine/configured-text-model.js";
 import { parseProfileChoice } from "../session/profile-choice.js";
-import { validSessionMessagePlan } from "../session/session-message-plan.js";
+import { validSessionMessagePlan } from "../session/validate-message-plan.js";
 import { isPermissionMode } from "../permission-mode.js";
 import type { ExtensionQueryHandler } from "../tool-system/capability-module.js";
 import type { Transport } from "./transport.js";

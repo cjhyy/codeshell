@@ -4,6 +4,7 @@
  * The public protocol entry combines these methods with projects and input receipts.
  */
 import { z } from "zod";
+import { sessionIdSchema } from "../session/session-id-schema.js";
 import { permissionModes } from "../permission-mode.js";
 import { compareIds, utf8Length } from "../session/item-fold/utf8.js";
 import { sessionItemLimits as limits } from "../session/item-fold/limits.js";
@@ -26,7 +27,7 @@ export const sessionVersion4 = 4;
 
 const hostId = z.string().min(1).max(256);
 const projectId = z.string().min(1).max(256);
-const sessionId = z.string().regex(/^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/);
+const sessionId = sessionIdSchema();
 const time = z.number().int().nonnegative();
 const revision = z.number().int().nonnegative();
 const count = z.number().int().nonnegative();

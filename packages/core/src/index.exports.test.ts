@@ -38,7 +38,6 @@ const expectedRuntimeExportsByPartition = {
     "openRegularSessionListFile",
     "readTranscriptLastMessage",
   ],
-  sessionMessagePlan: ["validSessionMessagePlan"],
   sessionUsageStorage: ["descendantSessionIds", "detachSessionUsage", "reconcileUsageIndex"],
   processIdentity: [
     "currentProcessMark",

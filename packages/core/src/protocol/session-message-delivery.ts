@@ -1,0 +1,169 @@
+import { randomUUID } from "node:crypto";
+import { nanoid } from "nanoid";
+import { nativeProfileModel } from "../engine/configured-text-model.js";
+import type {
+  RouteSessionMessageInput,
+  SessionMessageReceipt,
+} from "../session/session-message.js";
+import type { ApprovalRouter } from "../tool-system/permission.js";
+import type { StreamEvent } from "../types.js";
+import type { ChatSession } from "./chat-session.js";
+import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
+import {
+  type AdmitBackgroundRun,
+  admittedTurnOpts,
+  heldRunPermission,
+  lastRunPermission,
+} from "./background-result-wakeup.js";
+import {
+  createNativePluginWakeOptions,
+  publishRoutedSessionMessage,
+  recordNativePluginSessionMessage,
+} from "./native-plugin-session-message.js";
+import { trackSessionMessage } from "./session-message-result.js";
+
+export type TeamSessionCreation = {
+  model?: string;
+  effort?: string;
+  sessionId: string;
+  teamId: string;
+  projectId: string;
+  rootId: string;
+  cwd: string;
+  proofId: string;
+  createdAt: number;
+};
+
+interface Delivery {
+  input: RouteSessionMessageInput;
+  manager: ChatSessionManager;
+  sourceSession: ChatSession | undefined;
+  targetSession: ChatSession;
+  targetSlice: EngineConfigSlice;
+  targetAlreadyExists: boolean;
+  assertStillAuthorized(): void;
+  approvalRouter: ApprovalRouter;
+  workspaceBridgeEnabled: boolean;
+  admitBackground?: AdmitBackgroundRun;
+  onTeamSessionCreated?(creation: TeamSessionCreation): void;
+  observeRunBoundary(phase: "start" | "end"): void;
+  observeStream(event: StreamEvent): void;
+  notify(event: StreamEvent): void;
+  enqueueResult: Parameters<typeof trackSessionMessage>[2]["enqueueResult"];
+  wake(): void;
+}
+
+/** The server has resolved and wired this pair. Recheck after Host admission,
+ * before publishing or starting work. Only the worker sees creation proofs. */
+export async function deliverSessionMessage(host: Delivery): Promise<SessionMessageReceipt> {
+  const {
+    input,
+    manager,
+    sourceSession,
+    targetSession,
+    targetSlice,
+    targetAlreadyExists,
+    assertStillAuthorized,
+  } = host;
+  const targetId = input.target.sessionId;
+  const plugin = input.nativePlugin;
+  const messageId = `session-message-${nanoid(12)}`;
+  const publishMessage = () =>
+    publishRoutedSessionMessage(input, messageId, (event) => {
+      host.observeStream(event);
+      host.notify(event);
+    });
+  if (plugin && !plugin.wake) {
+    const recorded = targetSession.atRunBoundary(() => {
+      if (manager.isUnavailable(targetId)) throw new Error("SESSION_UNAVAILABLE");
+      plugin.assertTarget();
+      recordNativePluginSessionMessage(targetSession.engine, input, messageId);
+      publishMessage();
+    });
+    return { messageId, status: recorded ? "completed" : "queued" };
+  }
+  // Neither the sending run's permission nor the target's own may be exceeded.
+  const sent = sourceSession ? lastRunPermission(sourceSession, sourceSession.id) : "default";
+  const admitted = (await host.admitBackground?.(targetSession, sent)) ?? {
+    permissionMode: heldRunPermission(targetSession, sent),
+  };
+  assertStillAuthorized();
+  // The background decision for an unregistered team member only has
+  // defaults. Bind that member’s own approved model once, before publishing
+  // the assignment. A registered peer keeps its Host-admitted settings.
+  const profileModel =
+    !targetAlreadyExists && input.teamId && input.target.workspaceProfile && targetSlice.cwd
+      ? nativeProfileModel(
+          targetSlice.cwd,
+          input.target.workspaceProfile,
+          targetSlice.projectTrusted,
+        )
+      : undefined;
+  const wake =
+    plugin &&
+    createNativePluginWakeOptions(
+      plugin,
+      messageId,
+      () => !manager.isUnavailable(targetId) && !targetSession.wasCancelledSinceLastTurn(),
+    );
+  wake?.assertCanStart();
+  const tracker = trackSessionMessage(input, messageId, {
+    start: () => {
+      if (plugin) publishMessage();
+      host.observeRunBoundary("start");
+    },
+    end: () => host.observeRunBoundary("end"),
+    notify: host.notify,
+    enqueueResult: host.enqueueResult,
+    wake: host.wake,
+  });
+  if (!plugin) publishMessage();
+  // A draft dispatched by the coordinator has no renderer request id. Mint
+  // its private proof only after the Host resolves the target's workspace
+  // and admits its run. A conflicting or resumed run cannot emit a creation.
+  const context = targetSlice.workspaceContext;
+  const creation =
+    !targetAlreadyExists && input.teamId && targetSlice.cwd && context && host.onTeamSessionCreated
+      ? {
+          sessionId: targetId,
+          teamId: input.teamId,
+          ...profileModel,
+          projectId: context.projectId,
+          rootId: context.sessionMainRootId,
+          cwd: targetSlice.cwd,
+          proofId: randomUUID(),
+        }
+      : undefined;
+  const run = targetSession.enqueueTurn(input.message, {
+    cwd: targetSlice.cwd,
+    workspaceContext: targetSlice.workspaceContext,
+    // A planned Session needs its renderer-selected initial profile. Once a
+    // Session exists, omitting this field makes Engine use the target's own
+    // persisted binding, so a stale source catalog cannot switch it back.
+    workspaceProfile: targetAlreadyExists ? undefined : input.target.workspaceProfile,
+    // Only a newly materialized peer can acquire the launch's display group.
+    sessionMessageTeamId: targetAlreadyExists ? undefined : input.teamId,
+    captureSessionV2Creation: creation?.proofId,
+    sessionMessageOrigin: creation && !host.workspaceBridgeEnabled ? "hub" : undefined,
+    sessionMessageTargets: input.catalog,
+    trigger: "host_message",
+    ...admittedTurnOpts(profileModel ? { ...admitted, ...profileModel } : admitted),
+    ...wake,
+    onStream: (event: StreamEvent) => {
+      if (
+        creation &&
+        event.type === "session_started" &&
+        !("agentId" in event) &&
+        event.sessionId === targetId &&
+        event.createdSessionAt !== undefined
+      ) {
+        host.onTeamSessionCreated?.({ ...creation, createdAt: event.createdSessionAt });
+      }
+      tracker.observe(event);
+      host.observeStream(event);
+      host.notify(event);
+    },
+    approvalRouter: host.approvalRouter,
+  });
+  return tracker.acknowledge(run);
+}

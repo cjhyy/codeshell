@@ -1,55 +1,6 @@
-import { botGroup } from "./bot-conversation.js";
-import { assertSafeSessionId } from "./session-paths.js";
 import type { SessionMessageRouter, SessionMessageTarget } from "./session-message.js";
 import type { BackgroundResultDelivery } from "./background-continuation.js";
 import type { SessionState } from "../types.js";
-
-type Plan = NonNullable<SessionState["sessionMessagePlan"]>;
-
-export function validSessionMessagePlan(plan: unknown, source?: string): plan is Plan {
-  if (!plan || typeof plan !== "object" || Array.isArray(plan)) return false;
-  if (Object.keys(plan).some((key) => !["members", "steps", "teamId", "group"].includes(key)))
-    return false;
-  const { members, steps, teamId } = plan as Plan;
-  if (
-    teamId !== undefined &&
-    (typeof teamId !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(teamId))
-  )
-    return false;
-  if (!Array.isArray(members) || !members.length || members.length > 7) return false;
-  if (new Set(members).size !== members.length || (source && members.includes(source)))
-    return false;
-  try {
-    for (const id of members) assertSafeSessionId(id);
-  } catch {
-    return false;
-  }
-  const { group } = plan as Plan;
-  if (group !== undefined) {
-    const parsed = botGroup.safeParse(group);
-    if (!parsed.success || !teamId || parsed.data.roster.length !== members.length + 1)
-      return false;
-    const names = parsed.data.roster.map((slot) => slot.profileName);
-    if (new Set(names).size !== names.length) return false;
-    if (steps === undefined ? group.steps !== undefined : !group.steps) return false;
-  }
-  if (steps === undefined) return true;
-  if (!Array.isArray(steps) || !steps.length || steps.length > 12) return false;
-  for (const group of steps) {
-    if (!Array.isArray(group) || !group.length || group.length > members.length) return false;
-    if (new Set(group).size !== group.length || group.some((id) => !members.includes(id)))
-      return false;
-  }
-  if (group) {
-    const names = new Map(members.map((id, i) => [id, group.roster[i + 1]!.profileName]));
-    if (
-      JSON.stringify(group.steps) !==
-      JSON.stringify(steps.map((step) => step.map((id) => names.get(id))))
-    )
-      return false;
-  }
-  return true;
-}
 
 /**
  * Per-invocation restriction on SendMessageToSession. Only the Host router can

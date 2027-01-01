@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveWorkspaceProfile, validSessionMessagePlan } from "@cjhyy/code-shell-core/internal";
+import { validSessionMessagePlan } from "@cjhyy/code-shell-core/session-v2";
+import { saveWorkspaceProfile } from "@cjhyy/code-shell-core/internal";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
 import { saveDigitalHumanTeam } from "./digital-human-team-service.js";
 import {
