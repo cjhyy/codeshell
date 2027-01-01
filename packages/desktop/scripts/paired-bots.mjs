@@ -4,6 +4,29 @@ import { join, resolve, sep } from "node:path";
 import { choosePairingImage, guestResponse } from "../../../apps/mobile/scripts/guest-pairing.mjs";
 import { chromium } from "playwright";
 
+/** Drop the socket on both sides and hold reconnects until the offline
+ * assertions finish. Only the isolated fixture's loopback is reachable. */
+async function pairingLink(context, origin) {
+  const allowed = origin.replace("http:", "ws:");
+  let pause = false;
+  let active;
+  await context.routeWebSocket("**/*", (route) => {
+    if (pause || new URL(route.url()).origin !== allowed) return route.close();
+    const server = route.connectToServer();
+    active = async () => Promise.all([route.close(), server.close()]);
+  });
+  return async (offline) => {
+    assert(active);
+    pause = true;
+    try {
+      await active();
+      await offline();
+    } finally {
+      pause = false;
+    }
+  };
+}
+
 /** Real isolated Desktop, one browser paired through its loopback gateway. */
 export async function checkPairedBots({
   win,
@@ -44,11 +67,7 @@ export async function checkPairedBots({
       if (new URL(route.request().url()).origin === pairing.origin) return route.continue();
       return route.abort();
     });
-    await context.routeWebSocket("**/*", (route) => {
-      if (new URL(route.url()).origin === pairing.origin.replace("http:", "ws:"))
-        return route.connectToServer();
-      return route.close();
-    });
+    const disconnect = await pairingLink(context, pairing.origin);
     page = await context.newPage();
     page.setDefaultTimeout(16000);
     page.on("pageerror", (e) => errors.push(e.message));
@@ -146,6 +165,19 @@ export async function checkPairedBots({
     await win.locator("[data-team-member]").filter({ hasText: roles.qa }).waitFor();
     await page.locator(".messages").getByText(decision, { exact: false }).first().waitFor();
     await shot("from-desktop");
+    const unsent = "断线前的群聊草稿";
+    await box.fill(unsent);
+    await disconnect(async () => {
+      await page.locator(".bc-list .bc-note[role=status]").waitFor();
+      await page.locator("[data-bot-mode] .composer textarea:visible").waitFor();
+      assert.equal(await box.inputValue(), unsent);
+      assert(await button("发送").isDisabled());
+      await shot("offline");
+    });
+    await button("选择回复成员").waitFor({ timeout: 30000 });
+    assert.equal(await box.inputValue(), unsent);
+    await box.fill("");
+    await page.locator(".messages").getByText(decision, { exact: false }).first().waitFor();
     if (process.argv[5])
       await verifyExpo({
         browser,
@@ -203,10 +235,7 @@ async function verifyExpo({
     if (!file.startsWith(dist + sep)) return route.abort();
     return route.fulfill({ path: file });
   });
-  await context.routeWebSocket(
-    (urlToOpen) => urlToOpen.origin !== url.origin.replace("http:", "ws:"),
-    (route) => route.close(),
-  );
+  const disconnect = await pairingLink(context, url.origin);
   await context.grantPermissions(["local-network-access"], { origin: url.origin });
   const phone = await context.newPage();
   const wire = [];
@@ -250,6 +279,14 @@ async function verifyExpo({
     await capture("mention");
     await button("完成").click();
     const editor = phone.getByRole("textbox", { name: "消息输入框", exact: true });
+    assert.equal(await editor.inputValue(), "@" + roles.web + " ");
+    await disconnect(async () => {
+      await phone.getByPlaceholder("连接恢复后可发送").waitFor();
+      assert.equal(await editor.inputValue(), "@" + roles.web + " ");
+      assert(await button("发送").isDisabled());
+      await capture("offline");
+    });
+    await button("选择回复成员").waitFor({ timeout: 30000 });
     assert.equal(await editor.inputValue(), "@" + roles.web + " ");
     await editor.fill("");
     await button("返回").click();

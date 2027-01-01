@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   unassignedSessionProject,
   type BotCatalog,
@@ -47,7 +47,12 @@ export function useBotChats({
   const epoch = client?.authorityEpoch;
   const hello = client?.hello;
   const hostId = hello?.hostId;
-  const pref = hostId ? preference + "." + hostId : undefined;
+  // A lost wire removes the hello before a new one arrives. Only keep
+  // the navigation preference and the open composer's shape for this
+  // authority. Never retain a roster or use this as a binding for input.
+  const last = useRef<{ epoch: symbol; pref: string; chatId?: string } | undefined>(undefined);
+  const previous = epoch && last.current?.epoch === epoch ? last.current : undefined;
+  const pref = hostId ? preference + "." + hostId : previous?.pref;
   const saved = useMemo(() => !!pref && preferenceFor(pref), [pref, client]);
   const [mode, setMode] = useState<{ key?: string; value: boolean; client?: SessionClient }>();
   // The phone can already receive a tap while it is still pairing. Carry
@@ -175,10 +180,15 @@ export function useBotChats({
         })
       : [];
   const current = chats.find((chat) => chat.active) ?? botMemberChat(chats, activeId);
+  const awaiting = enabled && !ready && !!activeId && previous?.chatId === activeId;
+  useLayoutEffect(() => {
+    if (!epoch || !pref) last.current = undefined;
+    else if (ready || !awaiting) last.current = { epoch, pref, chatId: current && activeId };
+  }, [epoch, pref, ready, awaiting, !!current, activeId]);
   const unavailable = detail?.value?.unavailable ?? [];
   const loadingGroup = !!selected && !detail;
   const legacyGroup = !!selected && !group && !loadingGroup;
-  const blocked = !!selected && (!ready || loadingGroup || (enabled && legacyGroup));
+  const blocked = awaiting || (!!selected && (!ready || loadingGroup || (enabled && legacyGroup)));
   const input: BotInput | undefined =
     draft?.sessionId === activeId && draft && !active
       ? draft.start
@@ -187,6 +197,7 @@ export function useBotChats({
         : undefined;
   return {
     enabled,
+    awaiting,
     epoch,
     activeId,
     hostId,

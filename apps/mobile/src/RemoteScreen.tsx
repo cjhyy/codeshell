@@ -1053,6 +1053,7 @@ export function RemoteScreen({
                       )
                     ))}
                   {!app.bots?.current &&
+                    !app.bots?.awaiting &&
                     quick.launch(
                       panelSessionId,
                       true,
@@ -2197,12 +2198,13 @@ function ChatView({
   const selectedRead = read?.selection?.sessionId === sessionId ? read.selection : undefined;
   const bots = app.bots;
   const bot = bots?.current;
+  const compact = !!bot || !!bots?.awaiting;
   // Only enrich selectable connections after a session-scoped catalog read.
   // Never guess a project for an unassigned session or use a stale settings snapshot.
   const configuration = useHostConfiguration(
     api,
     selectedRead?.cwd,
-    !bot &&
+    !compact &&
       app.status === "online" &&
       selectedRead?.phase === "ready" &&
       !!selectedRead.cwd &&
@@ -2312,10 +2314,10 @@ function ChatView({
       )}
       {bot && bots.legacyGroup && <Row title={t("retryRead")} onPress={bots.refresh} />}
       <PhoneComposer
-        compact={!!bot}
+        compact={compact}
         maxUploadBytes={app.largeUploads?.maxBytes}
         commands={
-          !bot && app.composerCatalog?.commands && composer.model?.kind !== "external"
+          !compact && app.composerCatalog?.commands && composer.model?.kind !== "external"
             ? { target: app.composerCatalog.target, commands: app.composerCatalog.commands }
             : undefined
         }
@@ -2331,7 +2333,7 @@ function ChatView({
                 refreshDraft();
               }}
             />
-          ) : (
+          ) : compact ? null : (
             <SessionChatControls
               approval={app.composerApproval}
               app={app}
@@ -2347,15 +2349,15 @@ function ChatView({
         }
         draft={composer}
         goal={
-          !bot &&
+          !compact &&
           online &&
           workWritable(selectedRead) &&
           app.composerCatalog?.target.id === sessionId
             ? app.composerCatalog.goalInput
             : undefined
         }
-        onGoal={bot ? undefined : onGoal}
-        onPlugins={bot ? undefined : onPlugins}
+        onGoal={compact ? undefined : onGoal}
+        onPlugins={compact ? undefined : onPlugins}
         online={
           (online && !bots?.blocked) ||
           (!writer && !replacing && composer.deliveryUncertain && app.status === "online")
@@ -2366,7 +2368,11 @@ function ChatView({
         onStop={app.stopRun}
         canStop={running && app.status === "online"}
         placeholder={t(
-          app.status !== "online" ? "sendAfterReconnect" : bot ? "botMessage" : "messageCodeshell",
+          app.status !== "online"
+            ? "sendAfterReconnect"
+            : compact
+              ? "botMessage"
+              : "messageCodeshell",
         )}
       />
     </KeyboardAvoidingBox>

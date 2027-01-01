@@ -138,6 +138,7 @@ export function Workbench({
   const bots = controller.bots;
   const botMode = !!bots?.enabled;
   const botChat = botMode && bots.current;
+  const chooseBot = botMode && !botChat && !bots.awaiting;
   const feed = controller.sessionFeed;
   const receipts = botChat ? botChat.receipts : undefined;
   const feedRows = React.useMemo(() => feed && hubSessionRows(feed, receipts), [feed, receipts]);
@@ -536,7 +537,21 @@ export function Workbench({
         workspace: controller.workspaceKey,
       };
     openConversation(
-      () => void controller.selectSession(id),
+      () => {
+        // Approval banners can point outside the current Bot list. Open
+        // those Sessions in full instead of landing on the empty greeting.
+        if (
+          bots?.enabled &&
+          !bots.chats.some(
+            (chat) =>
+              chat.row?.sessionId === id ||
+              chat.history.some((row) => row.sessionId === id) ||
+              chat.tasks?.some((task) => task.row.sessionId === id),
+          )
+        )
+          bots.setEnabled(false);
+        void controller.selectSession(id);
+      },
       cwd !== undefined ? cwd : navigationSessions.find((item) => item.sessionId === id)?.cwd,
     );
   };
@@ -1460,7 +1475,7 @@ export function Workbench({
           </React.Activity>
         )}
         {view === "chat" ? controller.subagentView : null}
-        {botMode && !botChat && chatVisible && !controller.subagentView && (
+        {chooseBot && chatVisible && !controller.subagentView && (
           <BotGreeting show={() => setSidebarOpen(true)} />
         )}
         <section
@@ -1469,7 +1484,7 @@ export function Workbench({
           onDragOver={fileTransfer.onDragOver}
           onDragLeave={fileTransfer.onDragLeave}
           onDrop={fileTransfer.onDrop}
-          hidden={!chatVisible || !!controller.subagentView || (botMode && !botChat)}
+          hidden={!chatVisible || !!controller.subagentView || chooseBot}
           aria-label={translate("conversation")}
         >
           {cloudConversation && <h1 className="sr-only">{currentTitle}</h1>}
