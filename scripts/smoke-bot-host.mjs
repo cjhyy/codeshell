@@ -336,10 +336,13 @@ try {
   }
   await qa.click();
   await direct.getByText(/草稿/).waitFor();
+  assert((await direct.innerText()).includes(secondNote));
   await direct.click();
   assert.equal(await box.inputValue(), secondNote);
   await page.locator(".bc-title").click();
   await sheet.getByText("继续编辑", { exact: true }).waitFor();
+  assert((await sheet.innerText()).includes(firstNote));
+  assert(!(await sheet.innerText()).includes(secondNote));
   await shot("draft-history");
   await sheet.getByText("继续编辑", { exact: true }).click();
   assert.equal(await box.inputValue(), firstNote);

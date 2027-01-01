@@ -1074,11 +1074,11 @@ export function useHubController({
     const {text, files} = draftStore.current.get(id);
     return !!local && !!link && local.epoch === link.client.authorityEpoch &&
       !submissions.current.has(id) && !uncertainSubmissions.current.has(id) &&
-      context.isPureDraft(id, knownToHost(id)) && !!(text.trim() || files.length);
+      context.isPureDraft(id, knownToHost(id)) && !!(text.trim() || files.length) && { text };
   }, ({ sessionId }) => {
     const { text, files } = draftStore.current.get(sessionId);
     return !submissions.current.has(sessionId) && !uncertainSubmissions.current.has(sessionId) &&
-      !!(text.trim() || files.length);
+      !!(text.trim() || files.length) && { text };
   });
   const createNewSession = (bot?: Pick<BotDraft,"projectId"|"start"|"title">): void => {
     const id = newSessionId();

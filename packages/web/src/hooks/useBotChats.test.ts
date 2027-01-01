@@ -205,7 +205,7 @@ test("the newest private draft does not hide a live request or absorb a differen
             }
           : undefined,
     });
-    return useBotDraftList(directory, activeId, (id) => movable.has(id));
+    return useBotDraftList(directory, activeId, (id) => movable.has(id) && { text: "draft " + id });
   });
   try {
     await act(async () => result.current.setEnabled(true));
@@ -220,6 +220,7 @@ test("the newest private draft does not hide a live request or absorb a differen
     await rerender();
     const latest = result.current.chats[0]!;
     expect(latest.resumeKey).toBe("two");
+    expect(latest.draftPreview).toBe("draft two");
     expect(latest.history[0]?.sessionId).toBe("registered");
     expect(latest.row).toBeUndefined();
     pendingApprovals = 1;
@@ -229,7 +230,11 @@ test("the newest private draft does not hide a live request or absorb a differen
     pendingApprovals = 0;
     activeId = "registered";
     await rerender();
-    expect(result.current.current?.localDrafts).toHaveLength(2);
+    expect(result.current.current?.localDrafts?.map((d) => d.preview)).toEqual([
+      "draft two",
+      "draft one",
+    ]);
+    expect(result.current.current?.draftPreview).toBeUndefined();
     movable.delete("two");
     activeId = "other";
     await rerender();

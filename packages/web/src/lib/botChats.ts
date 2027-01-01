@@ -16,7 +16,7 @@ export type BotPerson = { name: string; label: string; tone?: number };
 export type BotTask = BotPerson & {
   row: SessionDirectoryEntry;
 };
-export type PendingBotChat = { start: BotStart; key: string; at: number };
+export type PendingBotChat = { start: BotStart; key: string; at: number; preview: string };
 export type BotChat = {
   /** Group work gets an explicit link back to its lead. It never enters
    * the same person's private chat history. */
@@ -40,11 +40,11 @@ export type BotChat = {
   steps?: string[][];
   preview?: string;
   draft?: BotStart;
-  /** Presence only. The text and files never leave the device's draft store. */
-  hasDraft?: boolean;
+  /** Local display only. Empty for attachment-only drafts. */
+  draftPreview?: string;
   /** Local draft bucket, never sent as a Session identifier. */
   resumeKey?: string;
-  /** Other unsubmitted private chats on this device. No text or files. */
+  /** Other unsubmitted private chats on this device. */
   localDrafts?: PendingBotChat[];
 };
 
@@ -77,6 +77,13 @@ export function botWaiting(chat: BotChat) {
   return chat.tasks?.filter((task) => botPending(task.row) > 0) ?? [];
 }
 
+/** Keep only one short line for the list, never filenames or attachment data. */
+export function botDraftPreview(text: string) {
+  const line = text.trim().replace(/\s+/gu, " ");
+  const first = /^.{0,48}/u.exec(line)![0];
+  return first.length === line.length ? first : first + "…";
+}
+
 /** The same list caption and pending count in the browser and on a phone.
  * A lead can be idle while a member is still replying. */
 export function botListInfo(chat: BotChat, t: (zh: string, en: string) => string) {
@@ -86,27 +93,23 @@ export function botListInfo(chat: BotChat, t: (zh: string, en: string) => string
     !pending &&
     (chat.row?.runState === "running" ||
       !!chat.tasks?.some((task) => task.row.runState === "running"));
-  const hasDraft = !!(chat.hasDraft || chat.resumeKey || chat.localDrafts?.length);
-  if (chat.draft && !chat.enabled) {
-    return { pending, running, hasDraft, preview: t("等待确认收件人", "Checking recipients") };
-  }
-  const preview =
-    chat.startOnDesktop && !chat.row
-      ? t("请在桌面端发起单聊", "Start a direct chat on desktop")
-      : pending
-        ? t("等待你处理", "Needs your attention")
-        : running
-          ? t("正在回复…", "Replying…")
-          : chat.draft
-            ? hasDraft
-              ? ""
-              : t("新对话", "New chat")
-            : chat.preview ||
-              chat.description ||
-              (chat.kind === "group"
-                ? chat.people.map((p) => p.label).join(" · ")
-                : "@" + chat.people[0]?.name);
-  return { pending, running, hasDraft, preview };
+  const hasDraft =
+    chat.draftPreview !== undefined || !!(chat.resumeKey || chat.localDrafts?.length);
+  const caption = (preview: string) => ({ pending, running, hasDraft, preview });
+  if (chat.draft && !chat.enabled) return caption(t("等待确认收件人", "Checking recipients"));
+  if (chat.startOnDesktop && !chat.row)
+    return caption(t("请在桌面端发起单聊", "Start a direct chat on desktop"));
+  if (pending) return caption(t("等待你处理", "Needs your attention"));
+  if (running) return caption(t("正在回复…", "Replying…"));
+  if (chat.draftPreview !== undefined) return caption(chat.draftPreview || t("附件", "Attachment"));
+  if (chat.draft) return caption(t("新对话", "New chat"));
+  return caption(
+    chat.preview ||
+      chat.description ||
+      (chat.kind === "group"
+        ? chat.people.map((p) => p.label).join(" · ")
+        : "@" + chat.people[0]?.name),
+  );
 }
 
 export function botMemberChat(chats: readonly BotChat[], activeId?: string): BotChat | undefined {

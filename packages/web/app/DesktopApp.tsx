@@ -460,7 +460,7 @@ export function useDesktopController(
   const canResumeBot = (id: string) => {
     const entry = drafts.current.get(id);
     return sendingRef.current !== id && !uncertainIntents.current.has(id) &&
-      !!(entry.text.trim() || entry.files.length);
+      !!(entry.text.trim() || entry.files.length) && entry;
   };
   const botList = useBotDraftList(app.bots, activeId, canResumeBot);
   const activeMetadata = app.sessions.find((item) => item.id === activeId);

@@ -1,7 +1,14 @@
 import { useLayoutEffect, useRef } from "react";
-import { projectChats, type BotDraft, type BotChat, type PendingBotChat } from "../lib/botChats.js";
+import {
+  botDraftPreview,
+  projectChats,
+  type BotDraft,
+  type BotChat,
+  type PendingBotChat,
+} from "../lib/botChats.js";
 import type { BotChats } from "./useBotChats.js";
 
+type LocalDraft = false | { text: string };
 type Saved = { owner: symbol; draft: BotDraft; key: string; at: number };
 
 /** Only remember pointers to the client's existing, unsent drafts. A pointer
@@ -10,8 +17,8 @@ type Saved = { owner: symbol; draft: BotDraft; key: string; at: number };
 export function useBotDraftList<T extends BotChats | undefined>(
   bots: T,
   key: string | undefined,
-  canMove: (key: string) => boolean,
-  hasDraft: (row: NonNullable<BotChat["row"]>) => boolean = (row) => canMove(row.sessionId),
+  localDraft: (key: string) => LocalDraft,
+  rowDraft: (row: NonNullable<BotChat["row"]>) => LocalDraft = (row) => localDraft(row.sessionId),
 ): T {
   const index = useRef(new Map<string, Saved>());
   const registered = new Set(bots?.rows.map((row) => row.sessionId));
@@ -25,7 +32,7 @@ export function useBotDraftList<T extends BotChats | undefined>(
         old.owner !== owner ||
         registered.has(id) ||
         (bots?.ready && !bots.projects.some((p) => p.projectId === old.draft.projectId)) ||
-        (bots?.activeId !== id && !canMove(old.key))
+        (bots?.activeId !== id && !localDraft(old.key))
       )
         records.delete(id);
     }
@@ -44,14 +51,16 @@ export function useBotDraftList<T extends BotChats | undefined>(
       // creation was retired. Only a live draft can reopen in place.
       draft.sessionId === current?.sessionId ||
       draft.projectId !== bots.projectId ||
-      registered.has(draft.sessionId) ||
-      !canMove(stored)
+      registered.has(draft.sessionId)
     )
       continue;
+    const saved = localDraft(stored);
+    if (!saved) continue;
+    const preview = botDraftPreview(saved.text);
     if (draft.start.kind === "direct") {
       const id = draft.start.profile;
       const list = privateDrafts.get(id) ?? [];
-      list.push({ key: stored, start: draft.start, at });
+      list.push({ key: stored, start: draft.start, at, preview });
       privateDrafts.set(id, list);
       continue;
     }
@@ -63,7 +72,7 @@ export function useBotDraftList<T extends BotChats | undefined>(
       activeId: draft.sessionId,
       draft,
     }).find((row) => row.active);
-    if (chat) resumed.push({ ...chat, active: false, resumeKey: stored });
+    if (chat) resumed.push({ ...chat, active: false, resumeKey: stored, draftPreview: preview });
   }
 
   // A profile may have several unfinished new chats as well as its Host
@@ -76,7 +85,7 @@ export function useBotDraftList<T extends BotChats | undefined>(
     const localDrafts = id && chat.enabled ? privateDrafts.get(id)?.reverse() : undefined;
     const latest = localDrafts?.[0];
     const row = chat.row;
-    const marked = row ? hasDraft(row) : !!(chat.active && key && canMove(key));
+    const marked = row ? rowDraft(row) : chat.active && !!key && localDraft(key);
     if (
       !chat.active &&
       latest &&
@@ -89,12 +98,20 @@ export function useBotDraftList<T extends BotChats | undefined>(
         ...chat,
         row: undefined,
         preview: undefined,
+        draftPreview: latest.preview,
         draft: latest.start,
         resumeKey: latest.key,
       });
       continue;
     }
-    const entry = latest || marked ? { ...chat, hasDraft: marked, localDrafts } : chat;
+    const entry =
+      latest || marked
+        ? {
+            ...chat,
+            draftPreview: marked ? botDraftPreview(marked.text) : undefined,
+            localDrafts,
+          }
+        : chat;
     if (chat.active) currentChat = entry;
     listed.push(entry);
   }

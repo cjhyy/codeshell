@@ -401,7 +401,9 @@ export function RemoteScreen({
   const displayedSession = sessionId === app.activeSessionId && draftKey ? sessionId : undefined;
   const localBotDraft = (key: string) => {
     const entry = drafts.current.get(key);
-    return !!entry && entry.canMoveToReplacement && !entry.deliveryUncertain && !entry.empty;
+    return (
+      !!entry && entry.canMoveToReplacement && !entry.deliveryUncertain && !entry.empty && entry
+    );
   };
   const botList = useBotDraftList(
     app.bots,

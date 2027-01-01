@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { BotCatalog, SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
 import {
   botListInfo,
+  botDraftPreview,
   botSpeaker,
   botTone,
   withBotTones,
@@ -179,10 +180,22 @@ test("a pending group request opens only its listed member, never a private chat
   }
 });
 
+test("a local draft has a bounded one-line caption without splitting a surrogate pair", () => {
+  expect(botDraftPreview("  one\n   two\t   三 ")).toBe("one two 三");
+  expect(botDraftPreview("中".repeat(47) + "📌四")).toBe("中".repeat(47) + "📌…");
+  const [chat] = projectChats({ ...source, rows: [lead] });
+  const t = (_zh: string, en: string) => en;
+  expect(botListInfo({ ...chat!, draftPreview: "" }, t)).toMatchObject({
+    hasDraft: true,
+    preview: "Attachment",
+  });
+  expect(botListInfo({ ...chat!, draftPreview: "pending" }, t).preview).toBe("pending");
+});
+
 test("a group's caption includes its live member work without losing the draft marker", () => {
   const t = (_zh: string, en: string) => en;
   const [chat] = projectChats({ ...source, rows: [lead, { ...member, runState: "running" }] });
-  expect(botListInfo({ ...chat!, hasDraft: true }, t)).toMatchObject({
+  expect(botListInfo({ ...chat!, draftPreview: "later" }, t)).toMatchObject({
     pending: 0,
     running: true,
     hasDraft: true,
