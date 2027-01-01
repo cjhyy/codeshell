@@ -205,7 +205,7 @@ export function HubSessionTranscript({
               );
             if (bot)
               return (
-                <BotBubble key={key} item={row.item} chat={bot}>
+                <BotBubble key={key} item={row.item} entry={row.team} chat={bot}>
                   <HubItemView item={row.item} context={context} />
                 </BotBubble>
               );

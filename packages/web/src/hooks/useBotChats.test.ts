@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { act } from "react";
-import type { SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
+import type { SessionDirectoryEntry, TeamRunView } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionClient } from "../session/client.js";
 import { flushMicrotasks, renderHook } from "../test-utils/renderHook.js";
 import { useBotDraftList } from "./useBotDraftList.js";
@@ -28,6 +28,117 @@ const member = (name: string, role: "lead" | "member"): SessionDirectoryEntry =>
 });
 const rows = [member("owner", "lead"), member("web", "member")];
 
+/** The part of a client that a TeamRunWatch uses. */
+function teamRecord() {
+  const open = new Set<string>();
+  const observers = new Set<() => void>();
+  let run: TeamRunView | null | undefined;
+  let answer: () => Promise<TeamRunView | null> = async () => null;
+  const port = {
+    knownTeamRun: () => run,
+    teamRun: async () => {
+      run = await answer();
+      for (const notify of observers) notify();
+      return run;
+    },
+    observe(notify: () => void) {
+      observers.add(notify);
+      return () => void observers.delete(notify);
+    },
+    observeTeam({ sessionId }: SessionDirectoryEntry, notify: () => void) {
+      open.add(sessionId);
+      updates.add(notify);
+      return () => {
+        open.delete(sessionId);
+        updates.delete(notify);
+      };
+    },
+  };
+  const updates = new Set<() => void>();
+  return {
+    port,
+    open,
+    observers,
+    answers: (next: typeof answer) => (answer = next),
+    updated: () =>
+      act(async () => {
+        for (const notify of updates) notify();
+        await flushMicrotasks();
+      }),
+  };
+}
+const record = (version: number): TeamRunView => ({
+  ...{ version, round: 1, phase: "working", orders: [] },
+  members: [{ profileName: "web", state: "running" }],
+});
+
+test("the open group's record is followed, kept through failures, and released on leaving", async () => {
+  const roster = [
+    { profileName: "owner", label: "产品" },
+    { profileName: "web", label: "前端" },
+  ];
+  const team = teamRecord();
+  team.answers(async () => record(1));
+  const hello = { hostId };
+  let online = true;
+  let activeId = "owner";
+  const client = {
+    authorityEpoch: Symbol(),
+    get hello() {
+      return online ? hello : undefined;
+    },
+    ...team.port,
+    isRevoked: () => false,
+    botCatalog: async () => ({ contacts: [], teams: [] }),
+    botGroup: async () => ({ group: { name: "评审", roster } }),
+    cachedReplyExcerpt: () => undefined,
+  };
+  const { result, rerender, unmount } = await renderHook(() =>
+    useBotChats({
+      client: client as unknown as SessionClient,
+      activeId,
+      online,
+      projects: [{ projectId, name: "示例" }],
+      rows,
+    }),
+  );
+  await act(async () => {
+    result.current.setEnabled(true);
+    await flushMicrotasks();
+  });
+  expect(result.current.current?.run).toEqual(record(1));
+  expect(result.current.transcript?.run).toEqual(record(1));
+  team.answers(async () => {
+    throw Error("offline");
+  });
+  await team.updated();
+  expect(result.current.current?.run).toEqual(record(1));
+  // Offline the held messages keep their cards, and nothing is followed.
+  online = false;
+  await rerender();
+  expect(result.current.transcript?.run).toEqual(record(1));
+  expect(team.open.size).toBe(0);
+  online = true;
+  await rerender();
+  expect(result.current.current?.run).toEqual(record(1));
+  expect([...team.open]).toEqual(["owner"]);
+  // A group from before the record, or an older Host.
+  team.answers(async () => null);
+  await team.updated();
+  expect(result.current.current?.run).toBeNull();
+  expect(result.current.input).toEqual({ kind: "reply", teamId: "team.one" });
+  activeId = "web";
+  await rerender();
+  expect(result.current.current?.parentGroup).toBeDefined();
+  expect(team.open.size).toBe(0);
+  activeId = "owner";
+  await rerender();
+  expect(team.open.size).toBe(1);
+  await unmount();
+  expect(team.open.size).toBe(0);
+  expect(team.observers.size).toBe(0);
+});
+
 test("a dropped connection can still attribute held group messages but cannot authorize sending or reopening any member", async () => {
   const roster = [
     { profileName: "owner", label: "产品" },
@@ -41,6 +152,7 @@ test("a dropped connection can still attribute held group messages but cannot au
     get hello() {
       return online ? hello : undefined;
     },
+    ...teamRecord().port,
     isRevoked: () => false,
     botCatalog: async () => ({ contacts: [], teams: [] }),
     botGroup: async () => {
