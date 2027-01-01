@@ -349,7 +349,10 @@ async function checkChatBar(kind, canMention = false) {
 async function checkNamesakes({ group, composer }) {
   const send = group.locator(".cs-bot-send");
   await composer.fill("请 @工程师，独立复测。");
-  await group.locator("[data-team-recipients]").getByText(/重名|multiple members/i).waitFor();
+  await group
+    .locator("[data-team-recipients]")
+    .getByText(/重名|multiple members/i)
+    .waitFor();
   assert(await send.isDisabled());
   await composer.press("Enter");
   assert.equal(await composer.inputValue(), "请 @工程师，独立复测。");

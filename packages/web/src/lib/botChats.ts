@@ -16,6 +16,7 @@ export type BotPerson = { name: string; label: string; tone?: number };
 export type BotTask = BotPerson & {
   row: SessionDirectoryEntry;
 };
+export type PendingBotChat = { start: BotStart; key: string; at: number };
 export type BotChat = {
   /** Group work gets an explicit link back to its lead. It never enters
    * the same person's private chat history. */
@@ -43,6 +44,8 @@ export type BotChat = {
   hasDraft?: boolean;
   /** Local draft bucket, never sent as a Session identifier. */
   resumeKey?: string;
+  /** Other unsubmitted private chats on this device. No text or files. */
+  localDrafts?: PendingBotChat[];
 };
 
 /** Only presentation data for already held messages. No directory rows,
@@ -83,7 +86,7 @@ export function botListInfo(chat: BotChat, t: (zh: string, en: string) => string
     !pending &&
     (chat.row?.runState === "running" ||
       !!chat.tasks?.some((task) => task.row.runState === "running"));
-  const hasDraft = !!(chat.hasDraft || chat.resumeKey);
+  const hasDraft = !!(chat.hasDraft || chat.resumeKey || chat.localDrafts?.length);
   if (chat.draft && !chat.enabled) {
     return { pending, running, hasDraft, preview: t("等待确认收件人", "Checking recipients") };
   }

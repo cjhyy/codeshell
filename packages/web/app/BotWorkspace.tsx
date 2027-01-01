@@ -581,6 +581,25 @@ export function BotTitle({ bots, start, open }: Go) {
             {chat.description && <p>{chat.description}</p>}
           </div>
           <div className="bc-scroll">
+            {chat.localDrafts?.map(({ key, start: choice, at }, index) => (
+              <button
+                className="bc-row"
+                key={key}
+                onClick={() => {
+                  start(bots.projectId!, choice, chat.title, key);
+                  setDetails(false);
+                }}
+              >
+                <span className="bc-draft">{t("草稿", "Draft")}</span>
+                <span>
+                  <b>
+                    {t("继续编辑", "Resume draft")}
+                    {chat.localDrafts!.length > 1 ? " " + (index + 1) : ""}
+                  </b>
+                </span>
+                <small>{botStamp(at, t("zh-CN", "en-GB"))}</small>
+              </button>
+            ))}
             {group ? (
               <GroupDetails
                 bots={bots}

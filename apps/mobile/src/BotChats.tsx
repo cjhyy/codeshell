@@ -693,6 +693,21 @@ export function BotInfo({ bots, start, open }: Navigation) {
               <Text style={ui.title}>{chat.title}</Text>
               {!!chat.description && <Text style={ui.muted}>{chat.description}</Text>}
             </View>
+            {chat.localDrafts?.map(({ key, start: choice, at }, index) => (
+              <PersonRow
+                key={key}
+                title={
+                  t("继续编辑草稿", "Resume draft") +
+                  (chat.localDrafts!.length > 1 ? " " + (index + 1) : "")
+                }
+                caption={botStamp(at, t("zh-CN", "en-GB"))}
+                people={chat.people}
+                onPress={() => {
+                  show(false);
+                  start(bots.projectId!, choice, chat.title, key);
+                }}
+              />
+            ))}
             {group ? (
               <GroupDetails
                 bots={bots}

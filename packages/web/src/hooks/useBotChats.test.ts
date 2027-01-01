@@ -3,6 +3,7 @@ import { act } from "react";
 import type { SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionClient } from "../session/client.js";
 import { flushMicrotasks, renderHook } from "../test-utils/renderHook.js";
+import { useBotDraftList } from "./useBotDraftList.js";
 import { useBotChats } from "./useBotChats.js";
 
 const hostId = "test-bot-disconnect";
@@ -162,6 +163,81 @@ test("an edited team never takes over an existing draft, even after a mode chang
     await refresh();
     expect(result.current.blocked).toBe(false);
     expect(result.current.input).toEqual(start);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the newest private draft does not hide a live request or absorb a different chat", async () => {
+  const hello = { hostId: "draft-device" };
+  const existing = {
+    ...member("registered", "member"),
+    ...hello,
+    team: undefined,
+    profileChoice: { kind: "profile" as const, name: "web" },
+  };
+  const client = {
+    authorityEpoch: Symbol(),
+    hello,
+    botCatalog: async () => ({
+      contacts: [{ name: "web", label: "前端" }],
+      teams: [],
+    }),
+    cachedReplyExcerpt: () => undefined,
+  };
+  let activeId = "one";
+  let retired = false;
+  let pendingApprovals = 0;
+  const movable = new Set(["one", "two"]);
+  const { result, rerender, unmount } = await renderHook(() => {
+    const directory = useBotChats({
+      client: client as unknown as SessionClient,
+      projects: [{ projectId, name: "测试" }],
+      activeId,
+      online: true,
+      rows: [{ ...existing, pendingApprovals }],
+      draft:
+        !retired && movable.has(activeId)
+          ? {
+              sessionId: activeId,
+              projectId,
+              start: { kind: "direct", profile: "web" },
+            }
+          : undefined,
+    });
+    return useBotDraftList(directory, activeId, (id) => movable.has(id));
+  });
+  try {
+    await act(async () => result.current.setEnabled(true));
+    activeId = "two";
+    await rerender();
+    expect(result.current.current?.localDrafts?.map((d) => d.key)).toEqual(["one"]);
+    // Phone Back retires the empty creation while keeping activeSessionId.
+    retired = true;
+    await rerender();
+    expect(result.current.chats[0]?.resumeKey).toBe("two");
+    activeId = "other";
+    await rerender();
+    const latest = result.current.chats[0]!;
+    expect(latest.resumeKey).toBe("two");
+    expect(latest.history[0]?.sessionId).toBe("registered");
+    expect(latest.row).toBeUndefined();
+    pendingApprovals = 1;
+    await rerender();
+    expect(result.current.chats[0]?.row?.sessionId).toBe("registered");
+    expect(result.current.chats[0]?.localDrafts?.map((d) => d.key)).toEqual(["two", "one"]);
+    pendingApprovals = 0;
+    activeId = "registered";
+    await rerender();
+    expect(result.current.current?.localDrafts).toHaveLength(2);
+    movable.delete("two");
+    activeId = "other";
+    await rerender();
+    expect(result.current.chats[0]?.resumeKey).toBe("one");
+    client.authorityEpoch = Symbol();
+    await rerender();
+    expect(result.current.chats[0]?.resumeKey).toBeUndefined();
+    expect(result.current.chats[0]?.localDrafts).toBeUndefined();
   } finally {
     await unmount();
   }

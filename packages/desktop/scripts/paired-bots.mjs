@@ -348,6 +348,21 @@ async function verifyExpo({
       .waitFor({ timeout: 25000 });
     await button("停止").waitFor({ state: "hidden" });
     await capture("follow-up");
+    await button("聊天信息").click();
+    await button("新开对话").click();
+    await phone
+      .getByText("两种情况都保留手机号。", { exact: false })
+      .first()
+      .waitFor({ state: "hidden" });
+    await editor.waitFor();
+    const another = "新开的私聊还没写完";
+    await editor.fill(another);
+    await button("返回").click();
+    await button(roles.web).click();
+    await editor.waitFor();
+    assert.equal(await editor.inputValue(), another);
+    await capture("resumed");
+    await editor.fill("");
     await button("返回").click();
     const local = "单聊草稿留在这台手机";
     await button(roles.qa).click();

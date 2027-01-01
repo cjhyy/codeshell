@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef } from "react";
-import { projectChats, type BotDraft, type BotChat } from "../lib/botChats.js";
+import { projectChats, type BotDraft, type BotChat, type PendingBotChat } from "../lib/botChats.js";
 import type { BotChats } from "./useBotChats.js";
 
-type Saved = { owner: symbol; draft: BotDraft; key: string };
+type Saved = { owner: symbol; draft: BotDraft; key: string; at: number };
 
 /** Only remember pointers to the client's existing, unsent drafts. A pointer
  * never authorizes reopening a Host Session. Remote clients request a fresh
@@ -30,21 +30,31 @@ export function useBotDraftList<T extends BotChats | undefined>(
         records.delete(id);
     }
     if (current && owner && key && !registered.has(current.sessionId)) {
-      records.set(current.sessionId, { owner, key, draft: current });
+      const at = records.get(current.sessionId)?.at ?? Date.now();
+      records.set(current.sessionId, { owner, key, draft: current, at });
     }
   });
   if (!bots?.enabled || !bots.ready || !bots.hostId || !bots.projectId || !owner) return bots;
   const resumed: BotChat[] = [];
-  const claimed = new Set<string>();
-  for (const { draft, key: stored, owner: authority } of index.current.values()) {
+  const privateDrafts = new Map<string, PendingBotChat[]>();
+  for (const { draft, key: stored, owner: authority, at } of index.current.values()) {
     if (
       authority !== owner ||
-      draft.sessionId === bots.activeId ||
+      // On phone Back the Session id can remain selected after its empty
+      // creation was retired. Only a live draft can reopen in place.
+      draft.sessionId === current?.sessionId ||
       draft.projectId !== bots.projectId ||
       registered.has(draft.sessionId) ||
       !canMove(stored)
     )
       continue;
+    if (draft.start.kind === "direct") {
+      const id = draft.start.profile;
+      const list = privateDrafts.get(id) ?? [];
+      list.push({ key: stored, start: draft.start, at });
+      privateDrafts.set(id, list);
+      continue;
+    }
     const chat = projectChats({
       catalog: bots.library,
       rows: [],
@@ -53,21 +63,40 @@ export function useBotDraftList<T extends BotChats | undefined>(
       activeId: draft.sessionId,
       draft,
     }).find((row) => row.active);
-    if (!chat || claimed.has(chat.key)) continue;
-    if (chat.kind === "direct") {
-      const other = bots.chats.find((c) => c.key === chat.key);
-      if (other?.active || other?.row) continue;
-    }
-    claimed.add(chat.key);
-    resumed.push({ ...chat, active: false, resumeKey: stored });
+    if (chat) resumed.push({ ...chat, active: false, resumeKey: stored });
   }
-  const chats = resumed.length
-    ? [...resumed, ...bots.chats.filter((row) => !claimed.has(row.key))]
-    : bots.chats;
-  return {
-    ...bots,
-    chats: chats.map((chat) =>
-      chat.row && hasDraft(chat.row) ? { ...chat, hasDraft: true } : chat,
-    ),
-  };
+
+  // A profile may have several unfinished new chats as well as its Host
+  // history. Give attention items and ongoing work precedence in the list.
+  // The info sheet always makes the other drafts individually reachable.
+  const listed: BotChat[] = [];
+  let currentChat = bots.current;
+  for (const chat of bots.chats) {
+    const id = chat.kind === "direct" && chat.people[0]?.name;
+    const localDrafts = id && chat.enabled ? privateDrafts.get(id)?.reverse() : undefined;
+    const latest = localDrafts?.[0];
+    const row = chat.row;
+    const marked = row ? hasDraft(row) : !!(chat.active && key && canMove(key));
+    if (
+      !chat.active &&
+      latest &&
+      !marked &&
+      !row?.pendingApprovals &&
+      !row?.pendingQuestions &&
+      (!row || (row.runState !== "running" && row.runState !== "waiting"))
+    ) {
+      resumed.push({
+        ...chat,
+        row: undefined,
+        preview: undefined,
+        draft: latest.start,
+        resumeKey: latest.key,
+      });
+      continue;
+    }
+    const entry = latest || marked ? { ...chat, hasDraft: marked, localDrafts } : chat;
+    if (chat.active) currentChat = entry;
+    listed.push(entry);
+  }
+  return { ...bots, current: currentChat, chats: resumed.concat(listed) };
 }

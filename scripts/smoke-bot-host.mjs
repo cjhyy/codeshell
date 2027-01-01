@@ -325,6 +325,27 @@ try {
   await page.locator(".bc-title").click();
   await sheet.getByRole("button", { name: "单聊 · 前端工程师", exact: true }).click();
   await page.locator(".messages").getByText(answer, { exact: false }).first().waitFor();
+  // A fresh draft for a contact with an existing conversation must be
+  // reachable after changing chats. Keep both drafts and the Host history.
+  const firstNote = "能否在失焦时显示提示？";
+  const secondNote = "还要核对键盘遮挡。";
+  for (const note of [firstNote, secondNote]) {
+    await page.locator(".bc-title").click();
+    await button("新开对话").click();
+    await box.fill(note);
+  }
+  await qa.click();
+  await direct.getByText(/草稿/).waitFor();
+  await direct.click();
+  assert.equal(await box.inputValue(), secondNote);
+  await page.locator(".bc-title").click();
+  await sheet.getByText("继续编辑", { exact: true }).waitFor();
+  await shot("draft-history");
+  await sheet.getByText("继续编辑", { exact: true }).click();
+  assert.equal(await box.inputValue(), firstNote);
+  await page.locator(".bc-title").click();
+  await sheet.locator(".bc-scroll button.bc-row").last().click();
+  await page.locator(".messages").getByText(answer, { exact: false }).first().waitFor();
   // Add a namesake while the browser stays connected. The picker resolves
   // the old token in place, without appending a second ambiguous mention.
   await duplicateContact();
