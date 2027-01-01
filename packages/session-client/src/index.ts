@@ -28,6 +28,7 @@ export { QueueRetries } from "./queue-retries.js";
 export { SessionQueue, type QueueAction, type QueueItem, type QueueSnapshot } from "./queue.js";
 
 export type { SessionView, SessionState } from "./session.js";
+export { missingReplies } from "./history.js";
 export type { QuickChatDraftSettings } from "./quick-chat.js";
 export type { DirectoryView, DirectoryOptions } from "./directory.js";
 export { watchQuickChat, quickChatBusy, quickChatRunId, type QuickChatView } from "./quick-chat-view.js";
@@ -867,6 +868,19 @@ export class SessionClient {
     p: SessionV3Params<"session-v2/sessions/updateMeta">,
   ): Promise<SessionV3Result<"session-v2/sessions/updateMeta">> {
     return this.write("session-v2/sessions/updateMeta", p);
+  }
+  /** The Session's row as the Host has it now, past anything still on its way here. */
+  async readRow(sessionId: string): Promise<SessionDirectoryEntry> {
+    const c = this.connection();
+    check(!this.isRevoked(sessionId));
+    const { session } = await readSessionRow(c, sessionId);
+    check(
+      c === this.link &&
+        !this.isRevoked(sessionId) &&
+        session.hostId === c.hostId &&
+        session.sessionId === sessionId,
+    );
+    return session;
   }
   updateSettings(
     p: SessionV3Params<"session-v2/sessions/updateSettings">,

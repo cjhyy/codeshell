@@ -80,14 +80,15 @@ export function itemListing(filter: {
   };
 }
 
-// Without ANALYZE, SQLite prefers items_page for its extra equality on
+// The user messages of a turn with follow-ups. The IN condition is the index's
+// own, so the planner can prove it applies. Without ANALYZE, SQLite prefers items_page for its extra equality on
 // parentItemId. Pin the partial index to avoid scanning intervening tool steps.
-export function conversationListing(sessionId: string, turnId: string): HistoryListing {
+export function userMessageListing(sessionId: string, turnId: string): HistoryListing {
   const base = itemListing({ sessionId, turnId });
   return {
     ...base,
     indexedBy: "items_conversation",
-    where: base.where + " AND type IN ('userMessage','agentMessage')",
+    where: base.where + " AND type IN ('userMessage','agentMessage') AND type = 'userMessage'",
   };
 }
 
@@ -209,18 +210,25 @@ export function readItemById(
   );
 }
 
-/** `items_summary_reply`, backwards: the last top-level reply of a turn without a final one. */
-export function readLastReply(
+/**
+ * `items_summary_reply`, backwards: the top-level replies of a turn, newest
+ * first. Bodies are read one at a time, for as long as the caller keeps asking.
+ */
+export function* readReplies(
   db: StorageDatabase,
   sessionId: string,
   turnId: string,
-): ItemBody | undefined {
-  const key = db.get<{ rowid: number }>(
-    "SELECT rowid FROM items WHERE sessionId = ? AND turnId = ? AND parentItemId IS NULL" +
-      " AND type = 'agentMessage' ORDER BY ordinal DESC, ordinalInFrame DESC, itemId DESC LIMIT 1",
-    [sessionId, turnId],
-  );
-  return key && { rowid: key.rowid, item: readItem(db, key.rowid) };
+  chunk: number,
+): Generator<SessionItem> {
+  const listing: HistoryListing = {
+    select: "rowid, type, ordinal, ordinalInFrame, itemId",
+    table: "items",
+    where: "sessionId = ? AND turnId = ? AND parentItemId IS NULL AND type = 'agentMessage'",
+    params: [sessionId, turnId],
+    order: ITEM_ORDER,
+  };
+  for (const key of scanRows<ItemKey>(db, listing, "desc", undefined, chunk))
+    yield readItem(db, key.rowid);
 }
 
 const kinds = ["turns", "items", "removed"] as const;

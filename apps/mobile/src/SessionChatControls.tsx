@@ -5,6 +5,7 @@ import {
   type CommandCatalog,
   type ComposerTarget,
   configuredEffort,
+  modelName,
   permissionChoices,
   type PermissionPanel,
 } from "./composer-options";
@@ -15,6 +16,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useEffect, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import { sessionModelRow, sessionRowModel } from "@codeshell/web/hooks/sessionModel";
 import { cliSessionControlBlock } from "@codeshell/web/lib/cliSessionControls";
 import type { PhoneApp } from "./demo-app";
 import type { MobileMessageDraft, PhoneModelChoice } from "./message-draft";
@@ -189,9 +191,13 @@ export function SessionChatControls({
         : undefined;
   const writable = work?.sessionId === sessionId && workWritable(work);
   // The directory row of this Session: its model setting and the value in effect.
-  const echo = workModelEcho(
-    inRoom ? undefined : app.workSessionRead?.sessions.find((row) => row.sessionId === sessionId),
-  );
+  const row = inRoom
+    ? undefined
+    : sessionModelRow(
+        { sessions: app.workSessionRead?.sessions ?? [], selection: work },
+        sessionId,
+      );
+  const echo = workModelEcho(row);
   const turnBlocked =
     !!app.composerChanging ||
     !!app.accountAccessRequired ||
@@ -243,9 +249,29 @@ export function SessionChatControls({
       : undefined;
   const turnCount = turnModels?.reduce((sum, model) => sum + (model.efforts?.length ?? 0), 0) ?? 0;
   const baseline = !composer.model ? turnModels?.find((model) => model.sessionEffort) : undefined;
+  const named = (key: string) =>
+    modelName(
+      key,
+      externalModels,
+      [...(nativeConnections ?? []), ...(turnModels ?? [])],
+      configuration,
+    );
   const effort = selectedNative
     ? configuredEffort(selectedNative, configuration)
-    : baseline?.sessionEffort;
+    : composer.model
+      ? undefined
+      : (echo.effort ??
+        (!echo.model || echo.model === baseline?.id ? baseline?.sessionEffort : undefined));
+  // No row of this Session names a model. Say why instead of a word that means nothing.
+  const readFailed = work?.phase === "error" || app.workSessionRead?.status === "error";
+  const unknownModel =
+    work?.phase === "fresh"
+      ? "newSessionModel"
+      : row
+        ? "chooseModel"
+        : readFailed
+          ? "modelUnavailable"
+          : "modelLoading";
   const modelLabel = inRoom
     ? (externalModels.find((item) => item.key === room?.modelKey)?.label ??
       room?.modelKey ??
@@ -254,12 +280,13 @@ export function SessionChatControls({
         // A valid draft choice first, then the Session's own next-turn model.
         selectedNative?.label ??
           composer.model?.label ??
-          echo.model ??
+          (echo.model && named(echo.model)) ??
           baseline?.label ??
-          session?.model ??
-          t("sessionModel"),
+          (session?.model && named(session.model)) ??
+          t(unknownModel),
         composer.model?.kind === "turn" ? composer.model.effort : effort,
-        !composer.model && echo.effective && t("modelInEffect", { model: echo.effective }),
+        composer.model?.kind === "turn" && t("nextMessageOnly"),
+        !composer.model && echo.effective && t("modelInEffect", { model: named(echo.effective) }),
       ]
         .filter(Boolean)
         .join(" · ");
@@ -294,7 +321,8 @@ export function SessionChatControls({
       return;
     }
     // The Desktop switches the same Session between native and CLI models.
-    composer.model = model;
+    composer.model =
+      model && model.kind !== "turn" && row ? { ...model, base: sessionRowModel(row) } : model;
     onChange();
   };
   const applyMode = (next: Mode) => {
@@ -312,6 +340,7 @@ export function SessionChatControls({
   const refresh = (force = false) => {
     app.refreshRuntimeModels?.(inRoom ? undefined : sessionId, force);
     app.refreshComposer?.(force);
+    if (!inRoom && !row && readFailed) app.refreshSessions?.();
   };
 
   return (

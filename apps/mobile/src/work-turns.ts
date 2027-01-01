@@ -2,6 +2,7 @@ import { removesHistory } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import type { PhoneMessageKey, PhoneTranslate } from "./phone-messages";
 import type { WorkSelection } from "./work-session-state";
+import { missingReplies } from "@cjhyy/code-shell-session-client";
 import { roomDiffLines } from "@codeshell/web/lib/itemDiff";
 
 type State = NonNullable<WorkSelection["session"]>;
@@ -10,12 +11,14 @@ export type WorkTurnView = {
   /** Items to draw for this turn, in display order. */
   items: SessionItem[];
   expanded: boolean;
+  /** Earlier replies the summary left out; opening the turn shows them. */
+  missing: number;
 };
 
 /**
  * Turns newest first, each with its visible items. A folded turn keeps only
- * what the shared client selects for the summary, including follow-ups,
- * waiting requests and errors.
+ * what the shared client selects for the summary: the user messages and the
+ * replies in order, waiting requests and errors.
  */
 export function workTurns(state: State): WorkTurnView[] {
   const byTurn = new Map<string, SessionItem[]>();
@@ -27,11 +30,11 @@ export function workTurns(state: State): WorkTurnView[] {
   }
   const expanded = new Set(state.expanded);
   return state.turns
-    .map((turn) => ({
-      turn,
-      items: byTurn.get(turn.turnId) ?? [],
-      expanded: expanded.has(turn.turnId),
-    }))
+    .map((turn) => {
+      const items = byTurn.get(turn.turnId) ?? [];
+      const open = expanded.has(turn.turnId);
+      return { turn, items, expanded: open, missing: open ? 0 : missingReplies(turn, items) };
+    })
     .reverse();
 }
 
@@ -55,7 +58,7 @@ function duration(ms: number) {
 }
 
 /** The folded line: elapsed time, operation and subagent counts, all from `stats`. */
-export function turnSummary(turn: SessionTurn, t: PhoneTranslate) {
+export function turnSummary(turn: SessionTurn, t: PhoneTranslate, missing = 0) {
   const { operations, subAgents, backgroundRunning } = turn.stats;
   return [
     turn.status === "inProgress"
@@ -66,6 +69,7 @@ export function turnSummary(turn: SessionTurn, t: PhoneTranslate) {
     operations ? t("workTurnOperations", { count: operations }) : undefined,
     subAgents ? t("workTurnSubAgents", { count: subAgents }) : undefined,
     backgroundRunning ? t("workTurnBackground", { count: backgroundRunning }) : undefined,
+    missing ? t("workTurnMissingReplies", { count: missing }) : undefined,
   ]
     .filter(Boolean)
     .join(" · ");

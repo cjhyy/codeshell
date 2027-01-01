@@ -69,6 +69,8 @@ export const sessionItemLimits = {
   turnToolCalls: 4096,
   summaryUserText: 1024,
   summaryAgentText: 2048,
+  /** JSON of the replies before the last one in a turn's summary, newest first. */
+  summaryReplyBytes: 32 * 1024,
   turnsPageDefault: 25,
   turnsPageMax: 100,
   itemsPageDefault: 50,

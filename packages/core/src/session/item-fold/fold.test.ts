@@ -1,3 +1,4 @@
+import { sessionItemLimits } from "./limits.js";
 import { expect, test } from "bun:test";
 import { sessionTurn, sessionItem } from "../../protocol/session-v3-items.js";
 import type { FoldEvent } from "./events.js";
@@ -8,6 +9,7 @@ import {
   boundedText,
   foldEvents,
   summarizeTurn,
+  summaryReplies,
   createFoldSnapshot,
   createFoldState,
   foldEvent,
@@ -1076,7 +1078,7 @@ test("structured async answers survive either input route without interpreting d
   expect(item(snapshot, R1, "q").answeredBy).toBe("ask-user-req");
 });
 
-test("summary follows the latest top-level text, errors and waiting requests", () => {
+test("summary keeps every top-level text in order, with errors and waiting requests", () => {
   const events: FoldEvent[] = [
     user("u"),
     text("first"),
@@ -1096,6 +1098,7 @@ test("summary follows the latest top-level text, errors and waiting requests", (
     const { snapshot } = project([...events, ...extra]);
     expect(summarizeTurn(snapshot, R1).map((i) => ("text" in i ? i.text.text : i.type))).toEqual([
       "u",
+      "first",
       "question",
       "approval",
       "last",
@@ -1291,7 +1294,7 @@ test("a settled answer replay never restarts a pending async question", () => {
   expect(summarizeTurn(snapshot, R1)).toEqual([]);
 });
 
-test("a closed successful turn with no final answer keeps process text folded", () => {
+test("a closed successful turn with no final answer still shows the text it wrote", () => {
   const { snapshot } = checkPaths([
     start(),
     text("progress"),
@@ -1299,7 +1302,37 @@ test("a closed successful turn with no final answer keeps process text folded", 
     result("t", "Tool"),
     done(),
   ]);
-  expect(summarizeTurn(snapshot, R1)).toEqual([]);
+  expect(summarizeTurn(snapshot, R1).map((i) => "text" in i && i.text.text)).toEqual(["progress"]);
+});
+
+test("a long turn's summary leaves out its oldest replies, never one in the middle", () => {
+  const steps = Array.from({ length: 60 }, (_, n) => [
+    text(`${n}:` + "y".repeat(1500)),
+    call("t" + n, "Tool"),
+    result("t" + n, "Tool"),
+  ]).flat();
+  const { snapshot } = project([user("u"), ...steps, text("last"), done(R1, { text: "last" })]);
+  const [first, ...replies] = summarizeTurn(snapshot, R1);
+  expect(first!.type).toBe("userMessage");
+  const all = listTurns(snapshot)[0]!.items.filter((i) => i.type === "agentMessage");
+  expect(snapshot.turns[R1]!.stats.byType.agentMessage).toBe(all.length);
+  expect(replies.length).toBeGreaterThan(10);
+  expect(replies.length).toBeLessThan(all.length);
+  expect(replies).toEqual(all.slice(-replies.length));
+  expect(bytes(JSON.stringify(replies.slice(0, -1)))).toBeLessThanOrEqual(
+    sessionItemLimits.summaryReplyBytes + 1,
+  );
+  // Bodies are only read until the budget is spent.
+  let read = 0;
+  const counted = function* () {
+    for (const reply of [...all].reverse()) {
+      read++;
+      yield reply;
+    }
+  };
+  expect(summaryReplies(counted())).toEqual(replies);
+  expect(read).toBe(replies.length + 1);
+  expect(summaryReplies(all, 1)).toEqual([all[0]!]);
 });
 
 test("a canonical runless input includes its Session identity and belongs to the previous turn", () => {

@@ -7,6 +7,32 @@ import { useHubSessionText } from "./hub-session/text.js";
 import type { HubSessionFeed } from "./hub-session/types.js";
 import { SessionLoadingState } from "./SessionLoadingState.js";
 
+function MissingReplies({ count, load }: { count: number; load: () => Promise<void> }) {
+  const t = useHubSessionText();
+  const [state, setState] = React.useState<"idle" | "loading" | "failed">("idle");
+  return (
+    <button
+      type="button"
+      className="library-button"
+      disabled={state === "loading"}
+      onClick={() => {
+        setState("loading");
+        // Success replaces this row with the replies themselves.
+        load().then(
+          () => setState("idle"),
+          () => setState("failed"),
+        );
+      }}
+    >
+      {state === "loading"
+        ? t("loadingFull")
+        : state === "failed"
+          ? t("readFailed")
+          : t("missingReplies", { count })}
+    </button>
+  );
+}
+
 /** Renders the controlled v3 feed as given; it keeps no history of its own. */
 export function HubSessionTranscript({
   feed,
@@ -59,6 +85,14 @@ export function HubSessionTranscript({
                 </BotBubble>
               );
             return <HubItemView key={key} item={row.item} context={context} />;
+          case "missing":
+            return (
+              <MissingReplies
+                key={key}
+                count={row.count}
+                load={() => feed.expandTurn!(row.turnId)}
+              />
+            );
           case "turn":
             return (
               <div key={key} className={`msg ${row.turn.status === "failed" ? "error" : "info"}`}>

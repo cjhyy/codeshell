@@ -549,7 +549,11 @@ const messages = {
   fullAccess: ["完全访问", "Full access"],
   loadingPermissions: ["读取权限中", "Loading permissions"],
   cliDefaultModel: ["CLI 默认模型", "CLI default model"],
-  sessionModel: ["会话模型", "Session model"],
+  modelLoading: ["正在获取模型", "Loading model"],
+  modelUnavailable: ["模型未获取，点按重试", "Model unavailable. Tap to retry"],
+  chooseModel: ["选择模型", "Choose a model"],
+  newSessionModel: ["默认模型", "Default model"],
+  nextMessageOnly: ["仅下一条", "next message only"],
   modelInEffect: ["生效 {model}", "in effect {model}"],
   modelAndPermission: ["模型和权限", "Model and permissions"],
   connectionEffort: [

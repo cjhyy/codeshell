@@ -157,6 +157,10 @@ export interface RemoteApp {
     attachments: MobileComposerAttachment[];
     modelKey?: string;
     nativeConnectionId?: string;
+    /** The Session's model (`null`: none) when `modelKey` or `nativeConnectionId` was
+     *  picked. The pick then becomes the Session's model before the message goes out,
+     *  unless someone changed it to another one meanwhile. */
+    expectedModel?: string | null;
     permissionMode?: PermissionMode;
     modelTraceSource?: string;
     /** Retry an earlier intent whose delivery could not be confirmed. The host

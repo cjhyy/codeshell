@@ -145,12 +145,9 @@ function expectedView(book: Ledger, n: number) {
       }),
     );
     const final = items.find((i) => i.final);
-    const reply =
-      final ??
-      (status !== "completed" ? items.filter((i) => i.type === "agentMessage").at(-1) : undefined);
     const summary = items.filter(
       (i) =>
-        i === reply ||
+        i.type === "agentMessage" ||
         i.type === "userMessage" ||
         i.status === "waiting" ||
         (i.type === "question" && i.status === "inProgress"),

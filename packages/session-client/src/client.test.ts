@@ -6,7 +6,7 @@ import type {
   SessionV3Method,
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import { sessionApproval, SessionClient, SessionQueue, type SessionTransport, type Receiver } from "./index.js";
+import { missingReplies, sessionApproval, SessionClient, SessionQueue, type SessionTransport, type Receiver } from "./index.js";
 
 const address = { hostId: "h", sessionId: "s" };
 const row: SessionDirectoryEntry = {
@@ -1317,7 +1317,7 @@ test("a directory gap and resync both re-subscribe before new pages; an old watc
   d.close();
   expect(w.requests("sessions/unsubscribeDirectory")).toHaveLength(3);
 });
-test("a collapsed turn shows the latest top-level text and keeps errors and pending children", async () => {
+test("a collapsed turn keeps every top-level text, errors and pending children", async () => {
   const w = new Wire(),
     c = await setup(w, true),
     s = await c.open("s");
@@ -1336,11 +1336,15 @@ test("a collapsed turn shows the latest top-level text and keeps errors and pend
   ];
   w.handlers["sessions/changes"] = () => ({ ...changes, items });
   await s.refresh();
-  expect(s.state.visibleItems.map((i) => i.itemId)).toEqual(["b", "e", "c"]);
+  expect(s.state.visibleItems.map((i) => i.itemId)).toEqual(["a", "b", "e", "c"]);
   const final = { ...turn, status: "completed", finalAgentItemId: "a", updatedOrdinal: 3 };
   w.send("turn/completed", { turn: final }, 1);
   w.send("synchronized", { watermark: 3 }, 2);
-  expect(s.state.visibleItems.map((i) => i.itemId)).toEqual(["a", "e", "c"]);
+  expect(s.state.visibleItems.map((i) => i.itemId)).toEqual(["a", "b", "e", "c"]);
+  const { stats } = s.state.turns[0]!;
+  const counted = { ...s.state.turns[0]!, stats: { ...stats, byType: { agentMessage: 5 } } };
+  expect(missingReplies(counted, s.state.visibleItems)).toBe(3);
+  expect(missingReplies(s.state.turns[0]!, s.state.visibleItems)).toBe(0);
 });
 test("reset restores the reader's item in a downgraded turn without retaining obsolete bodies", async () => {
   const w = new Wire(),
@@ -1664,6 +1668,34 @@ test("a same-stream reset refills visible expanded summaries with deferred tool 
   expect(s.state.visibleItems.map((i) => i.itemId)).toEqual(["tool"]);
   expect(w.requests("items/list").map((p) => p.deferOutput)).toEqual([true, true]);
   expect(w.requests("items/read")).toHaveLength(0);
+});
+
+test("expanding a long turn reads it to the end, and so does the next reopen", async () => {
+  const w = new Wire(),
+    c = await setup(w, true);
+  const long = Array.from({ length: 450 }, (_, n) => ({
+    ...item,
+    itemId: "i" + String(n).padStart(3, "0"),
+    ordinal: n + 1,
+  }));
+  const stats = { ...turn.stats, byType: { agentMessage: long.length } };
+  const summary = { ...turn, stats, itemsView: "summary", items: long.slice(-2) };
+  w.handlers["sessions/open"] = () => ({ ...opened, turns: [summary] });
+  w.handlers["items/list"] = ({ cursor = "0", limit }) => {
+    const end = Number(cursor) + limit;
+    return {
+      data: long.slice(Number(cursor), end),
+      ...(end < long.length && { nextCursor: String(end) }),
+    };
+  };
+  const s = await c.open("s");
+  expect(missingReplies(s.state.turns[0]!, s.state.visibleItems)).toBe(448);
+  await s.expand("t");
+  expect(s.state.visibleItems.map((i) => i.itemId)).toEqual(long.map((i) => i.itemId));
+  expect(missingReplies(s.state.turns[0]!, s.state.visibleItems)).toBe(0);
+  w.handlers["sessions/changes"] = () => ({ reset: true, watermark: 2 });
+  await s.refresh();
+  expect(s.state.visibleItems).toHaveLength(450);
 });
 
 const notPosted = () => Object.assign(Error("transport"), { delivery: "not_sent" });

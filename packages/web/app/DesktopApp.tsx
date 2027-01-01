@@ -6,6 +6,7 @@ import {
   type MobileSessionCreateTarget,
 } from "../src/hooks/useRemoteApp.js";
 import { hostOwnedComposerIntents } from "../src/hooks/turnQueueState.js";
+import { sessionModelRow, sessionRowModel } from "../src/hooks/sessionModel.js";
 import { remoteDeviceCredential } from "../src/lib/accountRelaySession.js";
 import { projectForCwd, sameProjectPath } from "../src/lib/format.js";
 import {
@@ -362,6 +363,9 @@ export function useDesktopController(
   const localFiles = React.useRef(new Map<string, File>());
   const draftWorkspaces = React.useRef(new Map<string, string | null>());
   const modelChoices = React.useRef(new Map<string, string>());
+  /** Of a choice above: the Session's model when it was picked, or that a message already
+   *  carried it to a Session whose row had not arrived. The row speaks once it is here. */
+  const pickedFrom = React.useRef(new Map<string, { base?: string | null; sent?: true }>());
   const activeModelMetadata = React.useRef<
     { sessionId: string; model: string; nativeLabel?: string } | undefined
   >(undefined);
@@ -431,6 +435,7 @@ export function useDesktopController(
         forget?: () => void;
         modelKey?: string;
         nativeConnectionId?: string;
+        expectedModel?: string | null;
         modelTraceSource?: string;
         permissionMode: RemoteApp["permissionMode"];
       }
@@ -468,7 +473,19 @@ export function useDesktopController(
   // Refreshing page one does not change the producer of a selected older row.
   const persistedModel =
     activeModelMetadata.current?.sessionId === activeId ? activeModelMetadata.current.model : "";
-  const selectedModel = modelChoices.current.get(activeId) ?? persistedModel;
+  const modelRow = sessionModelRow(app.workSessionRead, app.activeSessionId);
+  const chosenModel =
+    modelRow && pickedFrom.current.get(activeId)?.sent
+      ? undefined
+      : modelChoices.current.get(activeId);
+  const selectedModel = chosenModel ?? persistedModel;
+  const modelAccepted = (id: string, model: string) => {
+    if (modelChoices.current.get(id) !== model) return;
+    if (nativeConnectionId(model) || modelRow) {
+      modelChoices.current.delete(id);
+      pickedFrom.current.delete(id);
+    } else pickedFrom.current.set(id, { sent: true });
+  };
   const nativeChoices = app.nativeModelSelection ? nativeModelChoices(configuration) : [];
   const changed = () => setDraftRevision((value) => value + 1);
   React.useLayoutEffect(() => {
@@ -532,6 +549,7 @@ export function useDesktopController(
       const moved = drafts.current.take(pending.draftId);
       drafts.current.restore({ ...moved, sessionId: activeId });
       modelChoices.current.set(activeId, modelChoices.current.get(pending.draftId) ?? "");
+      pickedFrom.current.delete(activeId);
       modelChoices.current.delete(pending.draftId);
       changed();
     }
@@ -608,6 +626,7 @@ export function useDesktopController(
     intent.forget?.();
     uncertainIntents.current.delete(activeId);
     if (intent.nativeConnectionId) modelChoices.current.delete(activeId);
+    else if (intent.modelKey) modelAccepted(activeId, intent.modelKey);
     if (!intent.separate && drafts.current.get(activeId).revision === intent.revision)
       drafts.current.take(activeId);
     changed();
@@ -875,6 +894,7 @@ export function useDesktopController(
     const selection: {
       modelKey?: string;
       nativeConnectionId?: string;
+      expectedModel?: string | null;
       modelTraceSource?: string;
       permissionMode: RemoteApp["permissionMode"];
     } =
@@ -882,19 +902,28 @@ export function useDesktopController(
         ? {
             modelKey: retry.modelKey,
             nativeConnectionId: retry.nativeConnectionId,
+            ...(retry.expectedModel !== undefined && { expectedModel: retry.expectedModel }),
             ...(retry.modelTraceSource ? { modelTraceSource: retry.modelTraceSource } : {}),
             permissionMode: retry.permissionMode,
           }
         : {
             ...(connectionId
               ? { nativeConnectionId: connectionId }
-              : selectedModel && selectedModel !== CURRENT_NATIVE_MODEL
+              : selectedModel &&
+                  selectedModel !== CURRENT_NATIVE_MODEL &&
+                  // The Host runs a listed Session with its own model. Sending the one shown
+                  // here would only be refused once somebody changed it elsewhere.
+                  (chosenModel || !modelRow)
                 ? { modelKey: selectedModel }
                 : app.nativeModelSelection &&
-                    modelChoices.current.has(id) &&
+                    chosenModel !== undefined &&
                     configuration?.defaults.text
                   ? { nativeConnectionId: configuration.defaults.text }
                   : {}),
+            ...(chosenModel !== undefined &&
+              pickedFrom.current.get(id)?.base !== undefined && {
+                expectedModel: pickedFrom.current.get(id)!.base,
+              }),
             permissionMode: app.permissionMode,
             ...(options?.modelTraceSource ? { modelTraceSource: options.modelTraceSource } : {}),
           };
@@ -977,8 +1006,7 @@ export function useDesktopController(
         } else {
           // A chosen connection is a next-turn intent, not proof of the model
           // that ran. After acceptance, the label follows Host session metadata.
-          if (selection.nativeConnectionId && modelChoices.current.get(id) === selectedModel)
-            modelChoices.current.delete(id);
+          if (selection.nativeConnectionId || selection.modelKey) modelAccepted(id, selectedModel);
           for (const file of submitted.draft.files) localFiles.current.delete(file.id);
           if (pending) pending.settled = true;
           if (mounted.current) changed();
@@ -1140,6 +1168,7 @@ export function useDesktopController(
       if (!modelKey) setError("已新建默认模型会话，输入内容已保留。");
     } else {
       modelChoices.current.set(activeId, modelKey);
+      pickedFrom.current.set(activeId, modelRow ? { base: sessionRowModel(modelRow) } : {});
     }
     changed();
   };

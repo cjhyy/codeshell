@@ -50,34 +50,33 @@ export function visibleItems(
   full: (id: string) => boolean,
 ): SessionItem[] {
   const continued = new Set<string>();
-  const replies = new Map<string, string>();
   const first = new Map<string, string>();
-  for (const t of turns) {
-    if (t.finalAgentItemId || t.status === "completed")
-      replies.set(t.turnId, t.finalAgentItemId ?? "");
-    if (t.firstUserItemId) first.set(t.turnId, t.firstUserItemId);
-  }
-  for (let index = items.length - 1; index >= 0; index--) {
-    const i = items[index]!;
-    // Live items may arrive before the updated turn counts. Keep both sides
-    // once the conversation includes a top-level follow-up.
+  for (const t of turns) if (t.firstUserItemId) first.set(t.turnId, t.firstUserItemId);
+  // Live items may arrive before the updated turn counts. Keep every user
+  // message once the conversation includes a top-level follow-up.
+  for (const i of items)
     if (
       i.type === "userMessage" &&
       !i.parentItemId &&
       (i.steer || i.withinRun || (first.has(i.turnId) && first.get(i.turnId) !== i.itemId))
     )
       continued.add(i.turnId);
-    if (!i.parentItemId && i.type === "agentMessage" && !replies.has(i.turnId))
-      replies.set(i.turnId, i.itemId);
-  }
   return items.filter((i) => {
     if (full(i.turnId)) return true;
     if (!summaryItem(i)) return false;
     if (continued.has(i.turnId)) return true;
-    if (i.type === "agentMessage") return i.itemId === replies.get(i.turnId);
     if (i.type === "userMessage") return !first.has(i.turnId) || i.itemId === first.get(i.turnId);
     return true;
   });
+}
+
+/** How many replies of a turn `items` lacks: a long turn's summary leaves out
+ * the oldest ones, and an older Host sends only the last one. */
+export function missingReplies(turn: SessionTurn, items: readonly SessionItem[]): number {
+  const held = items.filter(
+    (i) => i.type === "agentMessage" && i.turnId === turn.turnId && !i.parentItemId,
+  ).length;
+  return Math.max(0, (turn.stats.byType.agentMessage ?? 0) - held);
 }
 
 export type Direction = "asc" | "desc";

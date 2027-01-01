@@ -138,6 +138,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const modelCatalog = useRuntimeModelCatalog();
   const { runtimeModels, nativeModelCatalog, runtimeModelsLoading, runtimeModelsError } =
     modelCatalog;
+  const modelCatalogRef = useRef(modelCatalog);
+  modelCatalogRef.current = modelCatalog;
   const acceptModelCatalog = modelCatalog.accept;
   const resetModels = modelCatalog.reset;
   const forgetNativeModels = modelCatalog.forgetNative;
@@ -1952,6 +1954,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             largeUploads: largeUploadsRef.current,
             mode: permissionModeRef.current,
           }),
+          modelLabel: (key) =>
+            modelCatalogRef.current.runtimeModels?.find((model) => model.key === key)?.label ??
+            modelCatalogRef.current.nativeModelCatalog?.connections.find((c) => c.id === key)
+              ?.label ??
+            key,
           finishCreation: finishUnusedSession,
           clearUncertain,
           sessionPins: uncertainMessageSessionsRef.current,

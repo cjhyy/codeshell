@@ -2,7 +2,14 @@ import { searchEntries, searchResults } from "../src/conversation-search";
 import { describe, expect, test } from "bun:test";
 import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
 import { phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
-import { commandTerminal, fileDiffLines, itemTitle, workItemKind } from "../src/work-turns";
+import {
+  commandTerminal,
+  fileDiffLines,
+  itemTitle,
+  turnSummary,
+  workItemKind,
+  workTurns,
+} from "../src/work-turns";
 
 type Of<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
 const base = {
@@ -19,6 +26,33 @@ const item = <T extends SessionItem["type"]>(type: T, fields: object = {}) =>
   ({ ...base, type, ...fields }) as unknown as Of<T>;
 
 describe("work item drawing by type", () => {
+  test("a folded turn shows every reply it has and counts the ones it lacks", () => {
+    const t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args);
+    const stats = {
+      operations: 2,
+      subAgents: 0,
+      backgroundRunning: 0,
+      byType: { agentMessage: 3 },
+    };
+    const replies = ["A", "B", "C"].map((itemId) =>
+      item("agentMessage", { itemId, text: text(itemId) }),
+    );
+    const view = (visibleItems: SessionItem[], expanded: string[] = []) =>
+      workTurns({
+        turns: [{ turnId: "t1", status: "completed", stats }],
+        visibleItems,
+        expanded,
+      } as never)[0]!;
+    const all = view(replies);
+    expect(all.items).toEqual(replies);
+    expect(turnSummary(all.turn, t, all.missing)).toBe("2 个操作");
+    // An older computer sends only the last one.
+    const one = view(replies.slice(2));
+    expect(one.missing).toBe(2);
+    expect(turnSummary(one.turn, t, one.missing)).toContain("还有 2 段较早的回复");
+    expect(view(replies.slice(2), ["t1"]).missing).toBe(0);
+  });
+
   test("a compaction says whether earlier messages were summarized or deleted", () => {
     const t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args);
     const boundary = (strategy: string) =>
