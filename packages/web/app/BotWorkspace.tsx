@@ -1,6 +1,6 @@
 import React from "react";
 import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
-import { teamMessagePreview } from "@cjhyy/code-shell-session-client";
+import { teamMessagePreview } from "../src/session/client.js";
 import {
   botNameLimit,
   botSize,
