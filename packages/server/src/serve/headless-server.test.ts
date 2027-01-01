@@ -33,6 +33,9 @@ process.stdin.on("data", (chunk) => {
     let msg;
     try { msg = JSON.parse(line); } catch { continue; }
     if (process.env.CODE_SHELL_NOTIFY_SESSION_INDEX === "1") {
+      for (const extra of [{}, { id: "unexpected" }, { jsonrpc: "invalid" }]) {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "host/teamSessionCreated", params: { proofId: "private-proof" }, ...extra }) + "\\n");
+      }
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "host/sessionIndexChanged", params: { ids: ["private-session"] } }) + "\\n");
     }
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "test/received", params: { method: msg.method } }) + "\\n");
@@ -433,6 +436,7 @@ describe("headless serve — WS pipe", () => {
     const reply = await nextMessage(ws, (m) => m.id === "r1");
     expect(observed).toContain("test/received");
     expect(observed).not.toContain("host/sessionIndexChanged");
+    expect(observed).not.toContain("host/teamSessionCreated");
     expect(reply.result).toEqual({
       echo: { task: "hi", cwd: dir, permissionMode: "acceptEdits", planMode: false },
       dataRoot: expect.stringContaining("runtime-"),

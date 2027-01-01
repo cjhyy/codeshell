@@ -28,6 +28,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import { CONTRACTS, SessionManager, SettingsManager } from "@cjhyy/code-shell-core";
 import { SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
+import { consumeWorkerDirectoryFrame } from "./worker-directory-frame.js";
 import { routeHubSessionInput } from "./hub-session-route.js";
 import { AccessPasscode } from "../mobile-remote/access-passcode.js";
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
@@ -548,37 +549,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
       liveSource?.background(message.params);
       return;
     }
-    if (message?.method === "host/teamSessionCreated") {
-      // Private worker frames never enter any client stream, including on failure.
-      if (message.id === undefined && message.jsonrpc === "2.0")
-        hubInputs?.registerMember(message.params);
-      return;
-    }
-    if (message?.method === "host/sessionIndexChanged") {
-      const ids = (message.params as { ids?: unknown } | undefined)?.ids;
-      if (
-        message.jsonrpc === "2.0" &&
-        message.id === undefined &&
-        Array.isArray(ids) &&
-        ids.length <= 512
-      ) {
-        const valid: string[] = [];
-        for (const id of ids) {
-          if (
-            typeof id === "string" &&
-            /^[A-Za-z0-9_.-]{1,128}$/.test(id) &&
-            id !== "." &&
-            !id.includes("..")
-          ) {
-            liveSource?.invalidate(id);
-            void sessionIndex?.changed(id).catch(() => {});
-            valid.push(id);
-          }
-        }
-        hubInputs?.directoryChanged(valid);
-      }
-      return;
-    }
+    if (consumeWorkerDirectoryFrame(message, hubInputs, liveSource, sessionIndex)) return;
     if (hubInputs && answerHubBackground(bridge, message, hubInputs.hostRun)) return;
     if (interceptWorkerRequest(message, line)) return;
     if (!message || message.id === undefined || message.method !== undefined) {
