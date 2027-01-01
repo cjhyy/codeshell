@@ -167,6 +167,17 @@ export type SessionStateFieldPatch = Readonly<
   >
 >;
 
+type AuxiliaryUsageSnapshot = Pick<
+  SessionState,
+  | "tokenUsage"
+  | "cacheUsageVersion"
+  | "cumulativePromptTokens"
+  | "cumulativeCacheReadTokens"
+  | "cumulativeCacheCreationTokens"
+  | "costState"
+  | "stateRevision"
+>;
+
 const RUN_FINAL_STATE_FIELDS = [
   "status",
   "lastCompletionKind",
@@ -1473,27 +1484,36 @@ export class SessionManager {
     beforeCommit?: () => void,
   ): number {
     assertSafeSessionId(sessionId);
-    for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
-      const state = this.readPersistedState(sessionId);
-      // Re-check on every CAS retry: an older run must not merge its terminal
-      // status into a newer run's identity after another writer wins the lock.
+    // Prepare outside the lock. If a writer wins before we acquire it,
+    // recompute only this field patch against the locked snapshot. A stale
+    // whole-state save never gets this authority.
+    const apply = (state: SessionState): boolean => {
       if (expectedRunId !== undefined && state.runId !== expectedRunId) {
         throw new SessionError(`Session run identity conflict for ${sessionId}`);
       }
       const partial = update(structuredClone(state));
       // A conditional metadata update may stop after a CAS retry observes a
       // different owner. Do not write or advance that owner's revision.
-      if (partial === undefined) return state.stateRevision ?? 0;
+      if (partial === undefined) return false;
       if (
         partial.kind !== undefined &&
         normalizedSessionKind(partial.kind) !== normalizedSessionKind(state.kind)
       ) {
         throw new SessionError(`Session kind is immutable for ${sessionId}`);
       }
-      Object.assign(state, normalizeSessionProfilePatch(partial));
-      state.sessionId = sessionId;
-      const result = this.saveStateAttempt(state, undefined, beforeCommit);
-      if (result.ok) return state.stateRevision!;
+      Object.assign(state, normalizeSessionProfilePatch(partial), {
+        sessionId,
+        stateRevision: state.stateRevision,
+      });
+      return true;
+    };
+    for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
+      const state = this.readPersistedState(sessionId);
+      if (!apply(state)) return state.stateRevision ?? 0;
+      const result = this.saveStateAttempt(state, undefined, beforeCommit, {
+        reapplyFields: apply,
+      });
+      if (result.ok) return state.stateRevision ?? 0;
       if (result.reason === "generation_conflict") {
         throw new SessionError(`Session generation conflict for ${sessionId}`);
       }
@@ -1503,9 +1523,7 @@ export class SessionManager {
       if (result.reason === "kind_conflict") {
         throw new SessionError(`Session kind is immutable for ${sessionId}`);
       }
-      // A field-level update is explicitly authorized to merge into the newest
-      // snapshot. Re-read it on the next iteration instead of treating its CAS
-      // miss like a lock collision.
+      // Process-local Sessions still use their in-memory CAS.
     }
     throw new SessionError(`Session state revision conflict for ${sessionId}`);
   }
@@ -1623,8 +1641,7 @@ export class SessionManager {
         latest,
         generation,
         assertAdmission,
-        !!admission,
-        admission,
+        { durable: !!admission, admission },
       );
       if (result.ok) {
         if (admission?.replay && historyAdvanced) rebaseLiveState(state, latest);
@@ -1704,47 +1721,21 @@ export class SessionManager {
     sessionId: string,
     usage: TokenUsage,
     costState?: Record<string, unknown> | (() => Record<string, unknown>),
-  ): Pick<
-    SessionState,
-    | "tokenUsage"
-    | "cacheUsageVersion"
-    | "cumulativePromptTokens"
-    | "cumulativeCacheReadTokens"
-    | "cumulativeCacheCreationTokens"
-    | "costState"
-    | "stateRevision"
-  > {
-    assertSafeSessionId(sessionId);
+  ): AuxiliaryUsageSnapshot {
     const capturedUsage = structuredClone(usage);
-    for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
-      const state = this.readPersistedState(sessionId);
-      Object.assign(state, normalizeCumulativeUsageCounters(state, state.tokenUsage));
-      state.tokenUsage = addTokenUsage(state.tokenUsage, capturedUsage);
-      if (costState !== undefined) {
-        state.costState = typeof costState === "function" ? costState() : costState;
-      }
-      const result = this.saveStateAttempt(state);
-      if (result.ok) {
-        return {
-          tokenUsage: state.tokenUsage,
-          cacheUsageVersion: state.cacheUsageVersion,
-          cumulativePromptTokens: state.cumulativePromptTokens,
-          cumulativeCacheReadTokens: state.cumulativeCacheReadTokens,
-          cumulativeCacheCreationTokens: state.cumulativeCacheCreationTokens,
-          costState: state.costState,
-          stateRevision: state.stateRevision,
-        };
-      }
-      if (result.reason === "generation_conflict") {
-        throw new SessionError(`Session generation conflict for ${sessionId}`);
-      }
-      if (result.reason === "lock_conflict") {
-        throw new SessionError(`Session state lock contention for ${sessionId}`);
-      }
-      // Recompute the delta from the latest counters after a CAS miss so the
-      // auxiliary usage is added exactly once without overwriting another writer.
-    }
-    throw new SessionError(`Session state revision conflict for ${sessionId}`);
+    let committed!: AuxiliaryUsageSnapshot;
+    const stateRevision = this.mergeSessionState(sessionId, (latest) => {
+      // Recompute from durable counters on a collision, never from an earlier
+      // attempt's sum. Only the winning snapshot is returned to the caller.
+      committed = {
+        ...normalizeCumulativeUsageCounters(latest, latest.tokenUsage),
+        tokenUsage: addTokenUsage(latest.tokenUsage, capturedUsage),
+        costState:
+          typeof costState === "function" ? costState() : (costState ?? latest.costState),
+      };
+      return committed;
+    });
+    return { ...committed, stateRevision };
   }
 
   /** @deprecated Compatibility fixture writer; runtime code must use domain updates. */
@@ -1996,7 +1987,9 @@ export class SessionManager {
         latest.externalGoalReply = { ...reply, phase: "accepted" };
       }
       hydrateGoalLifecycle(latest);
-      const result = this.saveStateAttempt(latest, undefined, undefined, replyRunId !== undefined);
+      const result = this.saveStateAttempt(latest, undefined, undefined, {
+        durable: replyRunId !== undefined,
+      });
       if (result.ok) {
         rebaseLiveState(state, latest);
         return true;
@@ -2101,9 +2094,13 @@ export class SessionManager {
     state: SessionState,
     owner?: number | GoalWriteCondition,
     beforeCommit?: () => void,
-    durable = false,
-    admission?: RunInputCommit,
+    options: {
+      durable?: boolean;
+      admission?: RunInputCommit;
+      reapplyFields?: (current: SessionState) => boolean;
+    } = {},
   ): StateSaveAttempt {
+    const { durable = false, admission, reapplyFields } = options;
     // state.sessionId could come from a deserialized state.json that was
     // tampered with on disk. Validate before joining.
     assertSafeSessionId(state.sessionId);
@@ -2160,7 +2157,7 @@ export class SessionManager {
     // proper-lockfile uses an atomic mkdir lock plus an mtime lease. It
     // recovers crash-orphaned locks after `stale` and refreshes live locks so a
     // slow writer is not stolen. Short genuine contention gets bounded retry.
-    const release = acquireStateLock(target);
+    const release = acquireStateLock(target, undefined, reapplyFields ? "fields" : "default");
     if (!release) return { ok: false, reason: "lock_conflict" };
 
     try {
@@ -2175,6 +2172,18 @@ export class SessionManager {
         }
       }
 
+      if (reapplyFields) {
+        if (
+          !persisted ||
+          persisted.sessionId !== state.sessionId ||
+          persisted.startedAt !== state.startedAt
+        )
+          throw new SessionError(`Session replaced during field update: ${state.sessionId}`);
+        if (persisted.stateRevision !== state.stateRevision) {
+          rebaseLiveState(state, persisted);
+          if (!reapplyFields(state)) return { ok: true };
+        }
+      }
       if (goalWrite && !matchesGoalWrite(this.sessionsDir, persisted, goalWrite))
         return { ok: false, reason: "generation_conflict" };
       const incomingKind = normalizedSessionKind(state.kind);

@@ -29,6 +29,7 @@ import { replaceFileAtomically } from "../utils/file-mutex.js";
 
 const stateCommitted = channel("codeshell.session.state-committed");
 const SESSION_STATE_LOCK_STALE_MS = 10_000;
+const FIELD_LOCK_WAIT_MS = 500;
 /** Lock retry delays; CAS loops also make `length + 1` attempts. */
 export const SESSION_STATE_LOCK_RETRY_DELAYS_MS = [5, 10, 20, 40] as const;
 const syncSleepCell = new Int32Array(new SharedArrayBuffer(4));
@@ -88,35 +89,41 @@ export function writeStateAtomically(
   }
 }
 
-export function acquireStateLock(target: string, lockFs?: object): (() => void) | undefined {
+export function acquireStateLock(
+  target: string,
+  lockFs?: object,
+  mode: "default" | "fields" = "default",
+): (() => void) | undefined {
   // A reentrant/asynchronous holder in this process cannot release while we
   // synchronously wait, including when recording an output failure barrier.
   if (isLockHeldInProcess(target, { realpath: false })) return undefined;
   const lockPath = `${target}.lock`;
-  for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
-    if (!prepareLegacyStateLock(lockPath)) {
-      const delay = SESSION_STATE_LOCK_RETRY_DELAYS_MS[attempt];
-      if (delay === undefined) return undefined;
-      sleepSync(delay);
-      continue;
+  // Frequent title and usage saves can repeatedly overtake a field writer
+  // sleeping on the same exponential schedule. Spread short probes over a
+  // bounded window. Keep run admission's existing asynchronous retry budget.
+  const deadline = mode === "fields" ? performance.now() + FIELD_LOCK_WAIT_MS : undefined;
+  for (let attempt = 0; ; attempt++) {
+    if (prepareLegacyStateLock(lockPath)) {
+      try {
+        return lockSync(target, {
+          ...(lockFs && { fs: lockFs }),
+          stale: SESSION_STATE_LOCK_STALE_MS,
+          update: SESSION_STATE_LOCK_STALE_MS / 2,
+          retries: 0,
+          realpath: false,
+        });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== "ELOCKED" && code !== "EEXIST") throw err;
+      }
     }
-    try {
-      return lockSync(target, {
-        ...(lockFs && { fs: lockFs }),
-        stale: SESSION_STATE_LOCK_STALE_MS,
-        update: SESSION_STATE_LOCK_STALE_MS / 2,
-        retries: 0,
-        realpath: false,
-      });
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== "ELOCKED" && code !== "EEXIST") throw err;
-      const delay = SESSION_STATE_LOCK_RETRY_DELAYS_MS[attempt];
-      if (delay === undefined) return undefined;
-      sleepSync(delay);
-    }
+    const delay =
+      deadline === undefined
+        ? SESSION_STATE_LOCK_RETRY_DELAYS_MS[attempt]
+        : Math.min(deadline - performance.now(), 1 + Math.floor(Math.random() * 4));
+    if (delay === undefined || delay <= 0) return undefined;
+    sleepSync(delay);
   }
-  return undefined;
 }
 
 /** Recover only the old implementation's regular-file orphan lock. */
