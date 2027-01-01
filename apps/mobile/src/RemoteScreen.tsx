@@ -2363,7 +2363,15 @@ function ChatView({
       )}
       {bots?.draftIssue && (
         <Row
-          title={t(bots.draftIssue === "retry" ? "botDraftRetry" : "botDraftChanged")}
+          icon="refresh-cw"
+          title={t(
+            bots.draftIssue === "retry"
+              ? "botDraftRetry"
+              : bots.draft?.start.kind === "direct"
+                ? "botDirectChanged"
+                : "botDraftChanged",
+          )}
+          detail={t("botDraftRefresh")}
           onPress={bots.refresh}
         />
       )}

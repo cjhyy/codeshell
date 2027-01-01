@@ -1,9 +1,9 @@
-/* global document, innerWidth */
+/* global document, innerWidth, navigator */
 /** Run through scripts/run-isolated-node-smoke.mjs. Uses a compiled Hub and a
  * real browser plus a fixture-owned loopback model and two Session workers. */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createWebHostOperationsFixture } from "./fixtures/web-host-operations.mjs";
 import { installLocalNetworkGuard } from "./runtime-cost-smoke-isolation.mjs";
@@ -30,13 +30,14 @@ const calls = [];
 let workflowTurn = 0;
 const textModels = { lead: "gpt-4o", web: "gpt-4.1-mini", qa: "gpt-4o-mini" };
 const models = [];
-let teamFile, duplicateContact, renameContact;
+let teamFile, duplicateContact, renameContact, retireContact;
 const scripted = {
   textModels,
   async seed(home) {
     const team = join(home, "digital-human-teams", "review");
     await mkdir(team, { recursive: true });
     teamFile = join(team, "team.json");
+    retireContact = (name) => rename(join(home, "profiles", name), join(home, "retired-" + name));
     renameContact = async (name, label) => {
       const path = join(home, "profiles", name, "profile.json");
       const current = JSON.parse(await readFile(path, "utf8"));
@@ -293,18 +294,34 @@ try {
   changed.workflow[0].task = "计划有变。";
   await writeFile(teamFile, JSON.stringify(changed));
   await button("刷新联系人").click();
-  const warning = page.getByText(/成员或团队配置已变化/);
+  const warning = page.locator(".bc-recover");
+  const recheck = warning.getByRole("button", { name: "刷新", exact: true });
+  await warning.getByText("成员或团队配置已变化").waitFor();
   await warning.waitFor();
   assert.equal(await box.inputValue(), workflowGoal);
   assert(await button("发送").isDisabled());
   assert.equal(await page.locator(".bc-title b").innerText(), "注册上线检查");
   await shot("draft-changed");
+  // Leave the invalid draft, then re-open it from a narrow layout. The
+  // original intent must not become an ordinary Session on either path.
+  await direct.click();
+  const paused = page.locator(".bc-row").filter({ hasText: "暂不可发送" });
+  await paused.getByText("注册上线检查", { exact: true }).waitFor();
+  await page.setViewportSize({ width: 375, height: 700 });
+  await page.locator('[aria-controls="workbench-sidebar"]').first().click();
+  await paused.click();
+  await warning.waitFor();
+  assert.equal(await box.inputValue(), workflowGoal);
+  assert(await button("发送").isDisabled());
+  await warning.getByRole("button", { name: "复制草稿" }).waitFor();
+  await shot("draft-recovered");
+  await page.setViewportSize({ width: 1100, height: 800 });
   await button("Session").click();
   await warning.waitFor();
   assert(await button("发送").isDisabled());
   await button("Bot").click();
   await writeFile(teamFile, saved);
-  await warning.click();
+  await recheck.click();
   await warning.waitFor({ state: "hidden" });
   assert.equal(await box.inputValue(), workflowGoal);
   await button("发送").click();
@@ -382,12 +399,45 @@ try {
   assert(await button("发送").isDisabled());
   assert.equal(await box.inputValue(), "请 @测试工程师·qa，验证表单。");
   await renameContact("qa", "测试工程师");
-  await warning.click();
+  await recheck.click();
   await warning.waitFor({ state: "hidden" });
   // The warning clears while reloading. Keep input blocked until the new
   // catalog is verified, then check actionability without posting a turn.
   await button("发送").click({ trial: true });
   assert(await button("发送").isEnabled());
+  const removedNote = "再检查一次失焦反馈。";
+  await page.locator('[data-bot-row="direct:retest"]').click();
+  await box.fill(removedNote);
+  await qa.click();
+  await retireContact("retest");
+  await button("刷新联系人").click();
+  const retired = paused.filter({ hasText: removedNote });
+  await retired.waitFor();
+  await shot("removed-contact");
+  await retired.click();
+  await warning.getByText("联系人暂不可用").waitFor();
+  assert.equal(await box.inputValue(), removedNote);
+  assert(await button("发送").isDisabled());
+  await box.press("Enter");
+  assert.equal(await box.inputValue(), removedNote);
+  await shot("removed-draft");
+  // Exercise the recovery control without touching the machine's clipboard.
+  await page.evaluate(() => {
+    let copied;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text) => {
+          copied = text;
+        },
+        readText: async () => copied,
+      },
+    });
+  });
+  await warning.getByRole("button", { name: "复制草稿" }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), removedNote);
+  await page.evaluate(() => delete navigator.clipboard);
+  assert.equal(await box.inputValue(), removedNote);
   assert.deepEqual(
     calls.filter((role) => role !== "lead"),
     ["web", "web", "web", "qa"],

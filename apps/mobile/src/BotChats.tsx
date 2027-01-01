@@ -441,7 +441,7 @@ export function BotList({
             <PersonRow
               people={chat.people}
               title={chat.title}
-              disabled={!chat.enabled && !row}
+              disabled={!chat.enabled && !row && !chat.draft}
               hint={[badge, preview].filter(Boolean).join(" · ")}
               caption={
                 <>
@@ -668,7 +668,8 @@ export function BotInfo({ bots, start, open }: Navigation) {
   const t = useCopy();
   const [shown, show] = useState(false);
   const chat = bots.current;
-  if (!chat || chat.parentGroup || (chat.draft && !chat.enabled)) return null;
+  if (!chat || chat.parentGroup || (chat.draft && !chat.enabled && !chat.history.length))
+    return null;
   const group = chat.kind === "group";
   return (
     <>

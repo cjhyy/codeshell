@@ -247,3 +247,84 @@ test("the newest private draft does not hide a live request or absorb a differen
     await unmount();
   }
 });
+
+test("only the same authorized project can reopen drafts whose contact or team disappeared", async () => {
+  const starts = {
+    a: { kind: "direct", profile: "web" },
+    b: { kind: "direct", profile: "web" },
+    c: { kind: "team", id: "review", revision: "b".repeat(64) },
+  } as const;
+  let activeId: keyof typeof starts | "other" = "a";
+  let fail = false;
+  let projects = [
+    { projectId, name: "demo" },
+    { projectId: "elsewhere", name: "elsewhere" },
+  ];
+  const client = {
+    authorityEpoch: Symbol(),
+    hello: { hostId: "retired-contacts" },
+    botCatalog: async () => {
+      if (fail) throw Error("offline");
+      return { contacts: [], teams: [] };
+    },
+    cachedReplyExcerpt: () => undefined,
+  };
+  const { result, rerender, unmount } = await renderHook(() => {
+    const directory = useBotChats({
+      client: client as unknown as SessionClient,
+      projects,
+      activeId,
+      online: true,
+      rows: [],
+      draft:
+        activeId === "other"
+          ? undefined
+          : {
+              sessionId: activeId,
+              projectId,
+              start: starts[activeId],
+              title: "留存的名字",
+            },
+    });
+    return useBotDraftList(directory, activeId, (id) => ({ text: "note " + id }));
+  });
+  const keys = () => result.current.chats.map((item) => item.resumeKey).sort();
+  try {
+    await act(async () => result.current.setEnabled(true));
+    for (const id of ["b", "c", "other"] as const) {
+      activeId = id;
+      await rerender();
+    }
+    expect(keys()).toEqual(["a", "b", "c"]);
+    expect(new Set(result.current.chats.map((chat) => chat.key)).size).toBe(3);
+    for (const chat of result.current.chats) {
+      expect(chat.enabled).toBe(false);
+      expect(chat.title).toBe("留存的名字");
+      expect(chat.draft).toBe(starts[chat.resumeKey as keyof typeof starts]);
+      expect(chat.draftPreview).toBe("note " + chat.resumeKey);
+    }
+    activeId = "a";
+    await rerender();
+    expect(result.current.blocked).toBe(true);
+    expect(result.current.draftIssue).toBe("changed");
+    expect(result.current.input).toBe(starts.a);
+    activeId = "other";
+    fail = true;
+    await act(async () => result.current.refresh());
+    expect(result.current.failed).toBe(true);
+    expect(keys()).toEqual([]);
+    fail = false;
+    await act(async () => result.current.refresh());
+    expect(keys()).toEqual(["a", "b", "c"]);
+    await act(async () => result.current.selectProject("elsewhere"));
+    expect(keys()).toEqual([]);
+    const granted = projects;
+    projects = projects.slice(1);
+    await rerender();
+    projects = granted;
+    await act(async () => result.current.selectProject(projectId));
+    expect(keys()).toEqual([]);
+  } finally {
+    await unmount();
+  }
+});

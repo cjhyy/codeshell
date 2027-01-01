@@ -350,7 +350,7 @@ export function BotList({ bots, start, open }: Go) {
               className="bc-row"
               data-bot-row={chat.key}
               aria-current={chat.active || undefined}
-              disabled={!row && !chat.enabled}
+              disabled={!row && !chat.enabled && !chat.draft}
               onClick={() => {
                 if (row) open(row.sessionId);
                 else if (chat.draft && chat.active) open("");
@@ -541,7 +541,7 @@ export function BotTitle({ bots, start, open }: Go) {
     group && chat.people.length >= 2 && !bots.loadingGroup && !bots.legacyGroup
       ? " (" + chat.people.length + ")"
       : "";
-  const unavailable = !!chat.draft && !chat.enabled;
+  const unavailable = !!chat.draft && !chat.enabled && !chat.history.length;
   return (
     <>
       <button
@@ -557,11 +557,13 @@ export function BotTitle({ bots, start, open }: Go) {
             {number}
           </b>
           <small>
-            {group
-              ? chat.stepCount
-                ? chat.stepCount + t(" 步工作流", " steps")
-                : t("群聊", "Group")
-              : t("单聊", "Direct")}{" "}
+            {bots.draftIssue
+              ? t("草稿已保留", "Draft kept")
+              : group
+                ? chat.stepCount
+                  ? chat.stepCount + t(" 步工作流", " steps")
+                  : t("群聊", "Group")
+                : t("单聊", "Direct")}{" "}
             · {bots.project?.name}
           </small>
         </span>

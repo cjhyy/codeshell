@@ -100,7 +100,13 @@ export function botListInfo(chat: BotChat, t: (zh: string, en: string) => string
   const hasDraft =
     chat.draftPreview !== undefined || !!(chat.resumeKey || chat.localDrafts?.length);
   const caption = (preview: string) => ({ pending, running, hasDraft, preview });
-  if (chat.draft && !chat.enabled) return caption(t("等待确认收件人", "Checking recipients"));
+  if (chat.draft && !chat.enabled) {
+    if (chat.resumeKey) {
+      const hint = t("暂不可发送", "Sending unavailable");
+      return caption(chat.draftPreview ? hint + " · " + chat.draftPreview : hint);
+    }
+    return caption(t("等待确认收件人", "Checking recipients"));
+  }
   if (chat.startOnDesktop && !chat.row)
     return caption(t("请在桌面端发起单聊", "Start a direct chat on desktop"));
   if (pending) return caption(t("等待你处理", "Needs your attention"));
@@ -147,7 +153,9 @@ export function groupInfo(
 ) {
   const names = contactLabels(chat.people);
   const members = chat.people.map((person, index) => {
-    const direct = chats.find((c) => c.kind === "direct" && c.people[0]?.name === person.name);
+    const direct = chats.find(
+      (c) => c.kind === "direct" && c.people[0]?.name === person.name && (c.enabled || c.row),
+    );
     const label = names.get(person.name) ?? person.label;
     const role = !index
       ? t("团长", "Lead")

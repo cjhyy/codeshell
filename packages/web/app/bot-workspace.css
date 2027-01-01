@@ -331,6 +331,48 @@ button.bc-note {
 button.bc-note {
   color: var(--bc-green);
 }
+.bc-recover {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 8px;
+  margin: 0 2px 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.bc-recover > span {
+  padding: 4px 6px;
+}
+.bc-recover > div {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+.bc-recover :is(.message-copy, .bc-recheck) {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 5px 10px;
+  min-height: 38px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.bc-recover .bc-recheck {
+  color: var(--bc-green);
+  font-weight: 600;
+  background: var(--bc-wash);
+}
+.bc-recover button:focus-visible {
+  outline: 2px solid var(--bc-green);
+}
+@media (hover: hover) {
+  .bc-recover button:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
+}
 .bc-sheet {
   position: fixed;
   margin: auto;
@@ -471,10 +513,14 @@ button.bc-note {
   min-width: 0;
   border-radius: 10px;
 }
+.shell[data-bot-mode] button.bc-title:disabled {
+  opacity: 1;
+  cursor: default;
+}
 .bc-title b {
   font-size: 16px;
 }
-.bc-title > span:last-child {
+.bc-title > span:last-child[aria-hidden="true"] {
   margin-left: auto;
   color: var(--muted);
   letter-spacing: 1px;

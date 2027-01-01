@@ -42,10 +42,13 @@ export function useBotDraftList<T extends BotChats | undefined>(
     }
   });
   if (!bots?.enabled || !bots.ready || !bots.hostId || !bots.projectId || !owner) return bots;
+  const resumable = !bots.loading && !bots.failed;
+  const available = new Set(bots.groupContacts.map((person) => person.name));
   const resumed: BotChat[] = [];
   const privateDrafts = new Map<string, PendingBotChat[]>();
   for (const { draft, key: stored, owner: authority, at } of index.current.values()) {
     if (
+      !resumable ||
       authority !== owner ||
       // On phone Back the Session id can remain selected after its empty
       // creation was retired. Only a live draft can reopen in place.
@@ -57,7 +60,7 @@ export function useBotDraftList<T extends BotChats | undefined>(
     const saved = localDraft(stored);
     if (!saved) continue;
     const preview = botDraftPreview(saved.text);
-    if (draft.start.kind === "direct") {
+    if (draft.start.kind === "direct" && available.has(draft.start.profile)) {
       const id = draft.start.profile;
       const list = privateDrafts.get(id) ?? [];
       list.push({ key: stored, start: draft.start, at, preview });
@@ -72,7 +75,17 @@ export function useBotDraftList<T extends BotChats | undefined>(
       activeId: draft.sessionId,
       draft,
     }).find((row) => row.active);
-    if (chat) resumed.push({ ...chat, active: false, resumeKey: stored, draftPreview: preview });
+    // A removed contact or a retired team may have several private drafts.
+    // Each must remain reachable without replacing an existing Host row or
+    // letting a member shortcut route a new conversation to an old draft.
+    if (chat)
+      resumed.push({
+        ...chat,
+        key: chat.kind === "direct" ? "draft:" + draft.sessionId : chat.key,
+        active: false,
+        resumeKey: stored,
+        draftPreview: preview,
+      });
   }
 
   // A profile may have several unfinished new chats as well as its Host

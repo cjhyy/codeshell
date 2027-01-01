@@ -2,6 +2,7 @@ import React from "react";
 import { chatMentions } from "../src/lib/botChats.js";
 import { getApiProject } from "./api-context.js";
 import { BotMentionButton } from "./BotWorkspace.js";
+import { MessageCopyButton } from "./MessageContent.js";
 import { ComposerInput } from "./ComposerInput.js";
 import {
   submitsOnEnter,
@@ -113,15 +114,33 @@ export function WorkbenchComposer({
         </div>
       )}
       {bots?.draftIssue && (
-        <button className="bc-note" onClick={bots.refresh}>
-          {bots.draftIssue === "retry"
-            ? language === "en"
-              ? "Can’t check recipients. Retry"
-              : "暂时无法确认收件人，点此重试"
-            : language === "en"
-              ? "Recipients changed. Your draft is here. Refresh or choose another chat."
-              : "成员或团队配置已变化，草稿已保留。点此刷新或重新选择聊天。"}
-        </button>
+        <div className="bc-recover">
+          <span role="status">
+            {bots.draftIssue === "retry"
+              ? language === "en"
+                ? "Couldn’t check recipients"
+                : "暂时无法确认收件人"
+              : bots.draft?.start.kind === "direct"
+                ? language === "en"
+                  ? "Contact unavailable"
+                  : "联系人暂不可用"
+                : language === "en"
+                  ? "Group or workflow changed"
+                  : "成员或团队配置已变化"}
+          </span>
+          <div>
+            {draft.trim() && (
+              <MessageCopyButton
+                key={activeId}
+                text={draft}
+                label={language === "en" ? "Copy draft" : "复制草稿"}
+              />
+            )}
+            <button className="bc-recheck" onClick={bots.refresh}>
+              {language === "en" ? "Refresh" : "刷新"}
+            </button>
+          </div>
+        </div>
       )}
       {botChat && bots?.legacyGroup && (
         <button className="bc-note" onClick={bots.refresh}>
