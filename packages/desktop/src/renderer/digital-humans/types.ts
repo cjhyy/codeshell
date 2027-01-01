@@ -135,6 +135,7 @@ export type DigitalHumanSelection =
   | { kind: "single"; id: string; label: string }
   | {
       kind: "team";
+      leadOnly?: true;
       id: string;
       label: string;
       members: string[];

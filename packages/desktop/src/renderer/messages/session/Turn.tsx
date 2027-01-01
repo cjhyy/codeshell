@@ -11,6 +11,7 @@ import {
   turnState,
   type StepsPart,
 } from "@cjhyy/code-shell-session-client";
+import { useTeamChat } from "../../digital-humans/teamChat";
 import { formatTok } from "../../chat/ContextRing";
 import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
 import { useT } from "../../i18n/I18nProvider";
@@ -108,6 +109,7 @@ export function Turn({
     { read: load, phase } = useRead();
   const [routes] = useState(() => new Map<string, PageRoute>());
   const items = withoutRepeatedRounds(all.filter((item) => !blank(item)));
+  const hideActivity = useTeamChat()?.activityHidden && !!teamEntries;
   const live = turn.status === "inProgress";
   const time = live ? undefined : elapsed(turn, all);
   // Only the actual final item may break an otherwise continuous browser task.
@@ -183,7 +185,7 @@ export function Turn({
         data-turn-status={turn.status}
         className="min-w-0 space-y-1"
       >
-        {turn.trigger === "backgroundWake" && (
+        {!hideActivity && turn.trigger === "backgroundWake" && (
           <p
             className={
               teamEntries && !live && !ended ? "sr-only" : "px-4 text-xs text-muted-foreground"
@@ -220,6 +222,7 @@ export function Turn({
               <Item key={itemKey(part.item)} item={part.item} childRows={childRows} live={live} />
             );
           }
+          if (hideActivity && !ended) return null;
           // Reasoning alone folds behind its own line.
           if (!part.count && !part.partial)
             return part.items.map((item) => (

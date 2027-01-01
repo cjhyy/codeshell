@@ -63,13 +63,15 @@ export function TeamWelcome() {
         </h2>
         <p className="max-w-lg text-[13px] leading-5 text-muted-foreground [overflow-wrap:anywhere]">
           {t(
-            team.restored
-              ? "digitalHumans.chat.restored"
-              : chat.dispatchUnavailable
-                ? "digitalHumans.chat.leadOnly"
-                : steps
-                  ? "digitalHumans.chat.lead"
-                  : "digitalHumans.chat.hint",
+            team.leadOnly
+              ? "digitalHumans.chat.leadChat"
+              : team.restored
+                ? "digitalHumans.chat.restored"
+                : chat.dispatchUnavailable
+                  ? "digitalHumans.chat.leadOnly"
+                  : steps
+                    ? "digitalHumans.chat.lead"
+                    : "digitalHumans.chat.hint",
             { name: lead.label },
           )}
         </p>

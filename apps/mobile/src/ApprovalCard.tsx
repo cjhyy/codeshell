@@ -77,7 +77,7 @@ function RequestCard({
 
   const allowLabel = oneTimeOnly
     ? t("approveFullAccess")
-    : canRemember && scope === "once"
+    : (canRemember || approval.relayedBy) && scope === "once"
       ? t("homeOnce")
       : t("allow");
   const hold = () => {

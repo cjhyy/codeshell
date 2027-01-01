@@ -724,14 +724,14 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
         approved ? "approve" : "reject",
         isAsk
           ? { answer: selectedAnswer }
-          : { scope, pathScope: approval.pathScoped ? pathScope : undefined },
+          : approval.relayedBy ? { scope: "once" } : { scope, pathScope: approval.pathScoped ? pathScope : undefined },
       );
   };
   return (
     <div className="approval">
       <div className="approval-title">
-        {isAsk ? "Agent 提问" : `工具审批：${approval.toolName}`}
-        <em> · {approval.risk}</em>
+        {isAsk ? (approval.relayedBy ? "需要你回答" : "Agent 提问") : `工具审批：${approval.toolName}`}
+        {(!isAsk || !approval.relayedBy) && <em> · {approval.risk}</em>}
       </div>
       {approval.keepWaitable && !approval.roomId ? (
         <QuestionCountdown
@@ -790,7 +790,7 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
         </>
       ) : hostModeCard ? (
         <div className="approval-desc">只对这一次切换有效；拒绝或超时会保持当前模式。</div>
-      ) : (
+      ) : approval.relayedBy ? null : (
         <div className="desktop-approval-scope">
           <label>
             授权范围
@@ -823,7 +823,7 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
       <div className="approval-actions">
         {!isAsk ? (
           <button className="send" disabled={app.status !== "online" || approval.tooLong} onClick={() => respond(true)}>
-            {hostModeCard ? "批准全放行" : "允许"}
+            {hostModeCard ? "批准全放行" : approval.relayedBy ? "仅本次允许" : "允许"}
           </button>
         ) : null}
         <button className="stop" disabled={app.status !== "online"} onClick={() => respond(false)}>

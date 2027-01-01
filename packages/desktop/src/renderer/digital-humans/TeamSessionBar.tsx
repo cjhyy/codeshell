@@ -54,11 +54,19 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
           >
             {participants ? (
               <>
-                <GroupPortrait people={participants} />
+                {team.leadOnly ? (
+                  <TeamAvatar id={lead.profileName} label={lead.label} className="size-9" />
+                ) : (
+                  <GroupPortrait people={participants} />
+                )}
                 <div className="min-w-0">
                   <strong className="block truncate text-sm font-semibold">{team.name}</strong>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {participants.map((person) => person.label).join(lang === "zh" ? "、" : ", ")}
+                    {team.leadOnly
+                      ? t("digitalHumans.chat.leadOnly", { name: lead.label })
+                      : participants
+                          .map((person) => person.label)
+                          .join(lang === "zh" ? "、" : ", ")}
                   </span>
                 </div>
               </>
@@ -130,7 +138,28 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
               );
             })}
           </div>
-          {(steps || reports) && (
+          {chat.toggleActivity && (
+            <button
+              type="button"
+              className={cn(control, !chat.activityHidden && "bg-primary/10 text-primary")}
+              data-team-activity=""
+              aria-expanded={!chat.activityHidden}
+              onClick={chat.toggleActivity}
+            >
+              <ListOrdered size={15} aria-hidden />
+              {t(
+                chat.activityHidden
+                  ? "digitalHumans.chat.activity"
+                  : "digitalHumans.chat.hideActivity",
+              )}
+              {progress && (
+                <span className="tabular-nums">
+                  {progress.reports}/{progress.total}
+                </span>
+              )}
+            </button>
+          )}
+          {!chat.toggleActivity && (steps || reports) && (
             <button
               type="button"
               data-team-progress={progress && `${progress.reports}/${progress.total}`}

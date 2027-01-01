@@ -768,6 +768,47 @@ describe("mobile question answer acknowledgment", () => {
     expect(harness.pendingApprovals.find("session-1", "live")).toBeDefined();
   });
 
+  test("a team request cannot outlive selection, membership or producer, or remember approval", async () => {
+    const { ctx, pendingApprovals, metas, replies } = createHarness({
+      requestedWorkspaceRoot: "/primary", lookupSession: () => undefined,
+    });
+    pendingApprovals.observeOutboundLine(JSON.stringify({
+      method: "agent/approvalRequest",
+      params: { sessionId: "peer", requestId: "live", connectionId: "worker", generation: 2,
+        request: { toolName: "Bash", args: { command: "ls" } } },
+    }));
+    let current = true;
+    let reads = 0;
+    ctx.remote.hasAuthenticatedViewer = () => true;
+    ctx.externalCommands = {
+      observe: () => undefined,
+      captureSelectedAuthority: () => ({
+        signal: new AbortController().signal,
+        assertCurrent() { if (!current) throw new Error("changed selection"); },
+      }),
+      isExternal: () => false,
+    } as unknown as MobileExternalRuntimeCommands;
+    ctx.verifyRelay = async ({relay}) => {
+      reads++;
+      if (relay.teamId === "wrong") return false;
+      current = false;
+      return true;
+    };
+    const relay = {sessionId: "lead", teamId: "team", projectId: "project", hostId: "host"};
+    const event = { type: "approval.respond", decision: "approve", viewerId: "tab", deviceId: "phone",
+      sessionId: "peer", approvalId: "live", connectionId: "worker", generation: 2, relay } as const;
+    await handleClientEvent(ctx, {...event, scope:"session"});
+    await handleClientEvent(ctx, {...event, generation:undefined});
+    await handleClientEvent(ctx, {...event, connectionId:"old"});
+    await handleClientEvent(ctx, {...event, relay:{...relay, teamId:"wrong"}});
+    await handleClientEvent(ctx, event);
+    expect(reads).toBe(2);
+    expect(metas).toEqual([]);
+    expect(replies).toHaveLength(5);
+    expect(replies.every(reply => reply.type === "error")).toBe(true);
+    expect(pendingApprovals.find("peer","live")).toBeDefined();
+  });
+
   for (const success of [true, false]) {
     test(`only resolves an answer after worker acceptance (success: ${success})`, async () => {
       const harness = createHarness({

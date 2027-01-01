@@ -200,10 +200,24 @@ export function useBotChats({
           excerpt: (row) => client.cachedReplyExcerpt(row),
         })
       : [];
-  const current = chats.find((chat) => chat.active) ?? botMemberChat(chats, activeId);
+  const [expanded, setExpanded] = useState<{ epoch?: symbol; key: string }>();
+  const currentChat = chats.find((chat) => chat.active) ?? botMemberChat(chats, activeId);
+  const activityHidden = !expanded || expanded.epoch !== epoch || expanded.key !== currentChat?.key;
+  const current = currentChat?.leadOnly
+    ? {
+        ...currentChat,
+        activityHidden,
+        toggleActivity: () =>
+          setExpanded(activityHidden ? { epoch, key: currentChat.key } : undefined),
+      }
+    : currentChat;
   const awaiting = enabled && !ready && !!activeId && previous?.chatId === activeId;
   const transcript: BotTranscript | undefined = current
-    ? { people: current.people, receipts: current.receipts }
+    ? {
+        people: current.people,
+        receipts: current.receipts,
+        ...(current.leadOnly && { activityHidden }),
+      }
     : awaiting && !hello && !client?.isRevoked(activeId)
       ? previous.transcript
       : awaiting

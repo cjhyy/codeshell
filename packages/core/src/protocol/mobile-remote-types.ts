@@ -278,6 +278,8 @@ export type MobileClientEvent =
   // scope (once/session/project) + path scope (file/dir/tool).
   | {
       type: "approval.respond";
+      /** Displayed lead. The Host checks selection and registered membership again. */
+      relay?: { sessionId: string; teamId: string; projectId: string; hostId: string };
       approvalId: string;
       decision: "approve" | "reject";
       sessionId?: string;
@@ -291,6 +293,8 @@ export type MobileClientEvent =
   // Keep a model question open past its auto-resolve deadline (一直等).
   | {
       type: "approval.keepWaiting";
+      /** Displayed lead. The Host checks selection and registered membership again. */
+      relay?: { sessionId: string; teamId: string; projectId: string; hostId: string };
       approvalId: string;
       sessionId?: string;
       connectionId?: string;

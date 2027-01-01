@@ -3,6 +3,7 @@ export const NO_REPO_KEY = "__no_repo__";
 /** Display only, scoped to one launch. No dispatch authority. */
 export interface TeamView {
   launchId?: string;
+  leadOnly?: true;
   /** Reconstructed from the authorized directory, without the original plan. */
   restored?: boolean;
   /** Public profile roster for the mention editor. No unpublished Session addresses. */
@@ -55,6 +56,7 @@ export interface SessionSummary {
     teamId: string;
     ids: string[];
     expectedLabels?: string[];
+    leadOnly?: true;
     goal?: string;
   };
   /** Participants and optional steps for the unsent coordinator draft. */

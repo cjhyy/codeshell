@@ -180,6 +180,7 @@ export function withGroupRoster(
     name: team.name === generatedTitle ? group.name : team.name,
     restored: false,
     directoryGroup: detail,
+    leadOnly: group.leadOnly,
     usingProfileIds: false,
     unavailable: unavailable.length || undefined,
     roster,

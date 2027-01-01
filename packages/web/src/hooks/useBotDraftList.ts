@@ -132,7 +132,7 @@ export function useBotDraftList<T extends BotChats | undefined>(
             localDrafts,
           }
         : chat;
-    if (chat.active) currentChat = entry;
+    if (chat.active) currentChat = currentChat?.leadOnly ? { ...currentChat, ...entry } : entry;
     listed.push(entry);
   }
   return { ...bots, current: currentChat, chats: resumed.concat(listed) };

@@ -201,6 +201,7 @@ function bindLaunch(
   ids: string[],
   expectedLabels?: unknown,
   goal?: string,
+  leadOnly?: true,
 ): BotRunFields {
   const roster: TeamMemberSlot[] = team.members.map((profileName, index) => {
     const profile = profileFor(profileName);
@@ -219,9 +220,11 @@ function bindLaunch(
       roster.some(({ label }, i) => label !== expectedLabels[i]))
   )
     noLongerAvailable();
-  const lead = buildTeamBriefings(team, roster, goal).find((slot) => slot.sessionId === sessionId);
+  const lead = buildTeamBriefings(team, roster, goal, leadOnly).find(
+    (slot) => slot.sessionId === sessionId,
+  );
   if (!team.lead || !lead?.sessionMessagePlan) noLongerAvailable();
-  const group = describeBotGroup(team, roster);
+  const group = { ...describeBotGroup(team, roster), ...(leadOnly && { leadOnly }) };
   const peers = lead.sessionMessagePlan.members.map((id) => ({ id, available: true }));
   return {
     workspaceProfile: team.lead,
@@ -245,9 +248,13 @@ export function prepareWorkbenchGroup(turn: BotTurn, candidates: unknown) {
     !Array.isArray(candidates)
   )
     noLongerAvailable();
-  const { team, teamId, ids, goal, expectedLabels } = turn.choice as Record<string, unknown>;
+  const { team, teamId, ids, goal, expectedLabels, leadOnly } = turn.choice as Record<
+    string,
+    unknown
+  >;
   const definition = parseDigitalHumanTeam(team);
   if (
+    (leadOnly !== undefined && leadOnly !== true) ||
     !definition.lead ||
     !Array.isArray(ids) ||
     ids.length !== definition.members.length ||
@@ -271,7 +278,7 @@ export function prepareWorkbenchGroup(turn: BotTurn, candidates: unknown) {
     )
   )
     noLongerAvailable();
-  return bindLaunch(turn, definition, teamId, ids, expectedLabels, goal);
+  return bindLaunch(turn, definition, teamId, ids, expectedLabels, goal, leadOnly);
 }
 
 /** Called after reservation, never on an idempotent replay. Only the Host
@@ -320,6 +327,8 @@ export function prepareBotTurn(turn: BotTurn, conversation?: BotParticipants): B
       "team." + randomUUID(),
       team.members.map((name) => (name === team.lead ? sessionId : "s-bot-" + randomUUID())),
       start.expectedLabels,
+      undefined,
+      start.leadOnly,
     );
     return { ...launch, ...modelFor(launch.workspaceProfile!) };
   } catch (error) {

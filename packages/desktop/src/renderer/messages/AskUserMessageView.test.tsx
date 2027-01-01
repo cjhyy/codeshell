@@ -383,6 +383,54 @@ describe("AskUserMessageView auto-continue countdown", () => {
     }
   });
 
+  test("a quick answer waits for the same prompt's extension without duplicating the decision", async () => {
+    ensureMiniDom();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const answers: string[] = [];
+    try {
+      await act(async () => {
+        root.render(
+          <AskUserMessageView
+            message={ask({ options: undefined, keepWaitable: true, expiresAt: Date.now() + 90000 })}
+            onAnswer={(_id, answer) => {
+              answers.push(answer);
+            }}
+            onKeepWaiting={() => pending}
+          />,
+        );
+        await flushMicrotasks();
+      });
+      const input = descendants(container).find((node) => node.tagName === "INPUT")!;
+      await act(async () => {
+        props(input).onChange({ target: { value: "只测重试" } });
+        await flushMicrotasks();
+      });
+      const send = descendants(container).find(
+        (node) => node.tagName === "BUTTON" && textOf(node) === "发送",
+      )!;
+      await act(async () => {
+        props(send).onClick({});
+        props(send).onClick({});
+        await flushMicrotasks();
+      });
+      expect(answers).toEqual([]);
+      await act(async () => {
+        finish();
+        await flushMicrotasks();
+      });
+      expect(answers).toEqual(["只测重试"]);
+    } finally {
+      await act(async () => root.unmount());
+      document.body.removeChild(container);
+    }
+  });
+
   test("keep waiting fires once from the button or from starting to type", async () => {
     ensureMiniDom();
     const container = document.createElement("div");

@@ -10,6 +10,7 @@ import {
   withBotTones,
   botMemberChat,
   botWaiting,
+  relayMember,
   chatMentions,
   groupChoice,
   groupInfo,
@@ -65,6 +66,37 @@ const group = {
   name: "小组",
   roster: catalog.contacts.map((c) => ({ profileName: c.name, label: c.label })),
 };
+
+test("only an active lead can relay a confirmed member, and never shows a mention picker", () => {
+  const chats = projectChats({
+    ...source,
+    rows: [lead, member],
+    activeId: "group",
+    group: { ...group, leadOnly: true },
+  });
+  const current = chats.find((chat) => chat.active)!;
+  expect(current.leadOnly).toBe(true);
+  expect(chatMentions(current, "@web ", [])).toBeUndefined();
+  expect(relayMember(current, "member")?.name).toBe("web");
+  expect(relayMember(current, "group")).toBeUndefined();
+  for (const change of [{ active: false }, { leadOnly: undefined }, { receipts: undefined }])
+    expect(relayMember({ ...current, ...change }, "member")).toBeUndefined();
+  for (const change of [
+    { projectId: "two" },
+    { hostId: "other" },
+    { archivedAt: 9 },
+    { team: { id: "team.two", role: "member" as const } },
+  ]) {
+    const tasks = [{ ...current.tasks![0]!, row: { ...member, ...change } }];
+    expect(relayMember({ ...current, tasks }, "member")).toBeUndefined();
+  }
+  expect(templateChoice(catalog.teams[0]!, catalog.contacts, true)).toMatchObject({
+    leadOnly: true,
+  });
+  expect(groupChoice("小组", ["lead", "web"], "lead", catalog.contacts, true)).toMatchObject({
+    leadOnly: true,
+  });
+});
 
 test("a private chat never opens a delegate, a child, a different host or another project", () => {
   const rows = [

@@ -253,6 +253,7 @@ interface Props {
   onBeginAttachmentSelection?: () => AttachmentSelection | null;
   /** Provider-agnostic image clarity; drives renderer-side downscale before send. */
   imageDetail?: ImageDetail;
+  leadRequests?: React.ReactNode;
   pendingApproval?: ApprovalRequestEnvelope | null;
   browserTakeovers?: readonly PendingBrowserTakeover[];
   approvalEpoch?: number;
@@ -390,6 +391,7 @@ export function ChatView({
   onPrepareAttachmentSession,
   onBeginAttachmentSelection,
   imageDetail,
+  leadRequests,
   pendingApproval,
   browserTakeovers,
   approvalEpoch = 0,
@@ -2100,6 +2102,7 @@ export function ChatView({
             smaller on every re-layout (session switch with the dock open),
             collapsing the input row by row. Pinning shrink to 0 keeps it at its
             content height regardless of how tall the stream gets. */}
+        {leadRequests}
         <div
           ref={questionComposerRef}
           className={cn(

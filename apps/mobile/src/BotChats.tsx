@@ -6,6 +6,7 @@ import { type BotChats, type BotStartAction } from "@codeshell/web/hooks/useBotC
 import {
   botListInfo,
   botWaiting,
+  relayMember,
   botStamp,
   botSpeaker,
   botNameLimit,
@@ -163,7 +164,8 @@ function GroupSheet({
   const contacts = bots.groupContacts;
   const { teams } = bots.library;
   const labels = contactLabels(contacts);
-  const group = groupChoice(title, picks, lead, contacts);
+  const [leadOnly, setLeadOnly] = useState(false);
+  const group = groupChoice(title, picks, lead, contacts, leadOnly);
   return (
     <WorkbenchSheet
       title={t("发起群聊", "New group")}
@@ -172,6 +174,29 @@ function GroupSheet({
       onClose={close}
     >
       <KeyboardAvoidingBox style={styles.flex}>
+        <View style={styles.tabs}>
+          {[false, true].map((only) => (
+            <Pressable
+              key={String(only)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: leadOnly === only }}
+              onPress={() => setLeadOnly(only)}
+              style={[styles.mode, leadOnly === only && styles.highlight]}
+            >
+              <Text style={styles.name}>
+                {only ? t("只和团长聊", "Lead only") : t("群聊", "Group chat")}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+        {leadOnly && (
+          <Text style={[ui.muted, { paddingHorizontal: 16, paddingBottom: 8 }]}>
+            {t(
+              "团长负责分工和汇总，也会转交成员的提问和审批。",
+              "Your lead coordinates work and relays questions and approvals here.",
+            )}
+          </Text>
+        )}
         {!!teams.length && (
           <View style={styles.tabs}>
             {[false, true].map((flag) => (
@@ -210,7 +235,7 @@ function GroupSheet({
                   .join(" · ")}
                 onPress={() => {
                   close();
-                  start(bots.projectId!, templateChoice(item, contacts), item.name);
+                  start(bots.projectId!, templateChoice(item, contacts, leadOnly), item.name);
                 }}
               />
             )}
@@ -289,7 +314,9 @@ function GroupSheet({
               </View>
             )}
             <Action
-              label={t("开始群聊", "Start group")}
+              label={
+                leadOnly ? t("与团长开始对话", "Chat with lead") : t("开始群聊", "Start group")
+              }
               disabled={group?.kind !== "group"}
               onPress={() => {
                 if (group?.kind === "group") {
@@ -480,6 +507,22 @@ export function BotList({
   );
 }
 
+export function BotRelayHeader({ chat, sessionId }: { chat: BotChat; sessionId?: string }) {
+  const t = useCopy();
+  const member = relayMember(chat, sessionId);
+  if (!member) return null;
+  return (
+    <View style={[ui.row, { gap: 8, paddingHorizontal: 16, paddingTop: 8 }]}>
+      <Portrait people={chat.people.slice(0, 1)} size={26} />
+      <Text style={[ui.muted, { flex: 1 }]}>
+        {chat.people[0]?.label}
+        {t(" 代为转达 · ", " relayed a request from ")}
+        {contactLabels(chat.people).get(member.name) ?? member.label}
+      </Text>
+    </View>
+  );
+}
+
 export function BotTaskBar({ chat, open }: { chat: BotChat; open(id: string): void }) {
   const t = useCopy();
   const parent = chat.parentGroup;
@@ -497,6 +540,25 @@ export function BotTaskBar({ chat, open }: { chat: BotChat; open(id: string): vo
       </Pressable>
     );
   const waiting = botWaiting(chat);
+  if (chat.toggleActivity)
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: !chat.activityHidden }}
+        style={[ui.row, styles.taskBar]}
+        onPress={chat.toggleActivity}
+      >
+        <Feather name="layers" size={16} color={colors.ok} />
+        <Text numberOfLines={1} style={[ui.muted, { flex: 1 }]}>
+          {t("团长 · ", "Lead · ")}
+          {chat.people[0]?.label}
+          {waiting.length ? " · " + waiting.length + t(" 项待处理", " pending") : ""}
+        </Text>
+        <Text style={{ color: colors.ok }}>
+          {chat.activityHidden ? t("协作记录", "Team activity") : t("收起记录", "Hide activity")}
+        </Text>
+      </Pressable>
+    );
   if (!waiting.length) return null;
   return (
     <ScrollView
@@ -543,14 +605,26 @@ function GroupDetails({
     <>
       <View style={styles.infoHeading}>
         <Text style={styles.name} accessibilityRole="header">
-          {t("群成员", "Members")}
+          {chat.leadOnly ? t("团队成员", "Team members") : t("群成员", "Members")}
         </Text>
         <Text style={[ui.muted, { flexShrink: 1 }]}>
-          {t("点击头像单聊", "Tap a member to message")}
+          {chat.leadOnly
+            ? t("由团长转达提问与审批", "Requests come through the lead")
+            : t("点击头像单聊", "Tap a member to message")}
         </Text>
       </View>
       <View style={styles.people}>
         {members.map(({ person, label, direct, role }) => {
+          if (chat.leadOnly)
+            return (
+              <View key={person.name} style={styles.person}>
+                <Portrait people={[person]} size={46} />
+                <Text numberOfLines={2} style={styles.personName}>
+                  {label}
+                </Text>
+                {!!role && <Text style={[styles.highlight, styles.role]}>{role}</Text>}
+              </View>
+            );
           const disabled = !direct?.enabled && !direct?.row;
           return (
             <Pressable
@@ -596,7 +670,7 @@ function GroupDetails({
           ))}
         </>
       )}
-      {!!tasks.length && (
+      {!chat.leadOnly && !!tasks.length && (
         <>
           <View style={styles.infoHeading}>
             <Text style={styles.name} accessibilityRole="header">
@@ -641,7 +715,13 @@ export function BotInfo({ bots, start, open }: Navigation) {
     <>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={group ? t("群聊信息", "Group info") : t("聊天信息", "Chat info")}
+        accessibilityLabel={
+          chat.leadOnly
+            ? t("团队信息", "Team info")
+            : group
+              ? t("群聊信息", "Group info")
+              : t("聊天信息", "Chat info")
+        }
         style={styles.icon}
         onPress={() => show(true)}
       >
@@ -656,7 +736,7 @@ export function BotInfo({ bots, start, open }: Navigation) {
         >
           <ScrollView>
             <View style={styles.welcome}>
-              <Portrait people={chat.people} size={64} />
+              <Portrait people={chat.leadOnly ? chat.people.slice(0, 1) : chat.people} size={64} />
               <Text style={ui.title}>{chat.title}</Text>
               {!!chat.description && <Text style={ui.muted}>{chat.description}</Text>}
             </View>
@@ -822,19 +902,24 @@ export function BotWelcome({ chat }: { chat: BotChat }) {
   const t = useCopy();
   return (
     <View style={[styles.welcome, styles.flex]}>
-      <Portrait people={chat.people} size={64} />
+      <Portrait people={chat.leadOnly ? chat.people.slice(0, 1) : chat.people} size={64} />
       <Text style={ui.title}>{chat.title}</Text>
       <Text style={[ui.muted, { textAlign: "center" }]}>
         {!chat.people.length
           ? ""
-          : chat.kind === "group"
-            ? chat.stepCount
-              ? t("按团队流程协作", "Uses the team workflow")
-              : t(
-                  "由 " + chat.people[0]?.label + " 分配任务，也可以 @ 成员",
-                  "Coordinated by " + chat.people[0]?.label + ". Use @ to choose members.",
-                )
-            : (chat.description ?? t("发送第一条消息", "Send the first message"))}
+          : chat.leadOnly
+            ? t(
+                "你只需和团长对话，提问和审批也会转到这里。",
+                "Your lead brings results, questions and approvals here.",
+              )
+            : chat.kind === "group"
+              ? chat.stepCount
+                ? t("按团队流程协作", "Uses the team workflow")
+                : t(
+                    "由 " + chat.people[0]?.label + " 分配任务，也可以 @ 成员",
+                    "Coordinated by " + chat.people[0]?.label + ". Use @ to choose members.",
+                  )
+              : (chat.description ?? t("发送第一条消息", "Send the first message"))}
       </Text>
     </View>
   );
@@ -846,6 +931,8 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
   const [show, details] = useState(false);
   if (!chat) return <>{children}</>;
   const receipt = chat.receipts && teamExchange(item, chat.receipts);
+  if (chat.activityHidden && (receipt || item.type === "toolCall" || item.type === "subAgent"))
+    return null;
   if (!receipt && item.type === "subAgent" && item.agentId?.startsWith("session-message-"))
     return (
       <View style={{ paddingHorizontal: 16 }}>
@@ -883,6 +970,14 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
               <Text selectable style={ui.chatText}>
                 {receipt.body || (receipt.status === "reply" && t("成员已回复", "Member replied"))}
               </Text>
+              {!!receipt.handoff && (
+                <View style={{ borderLeftWidth: 2, borderColor: colors.ok, paddingLeft: 8 }}>
+                  <Text style={ui.muted}>{t("交接背景", "Handoff")}</Text>
+                  <Text selectable style={ui.chatText}>
+                    {receipt.handoff}
+                  </Text>
+                </View>
+              )}
               {!!receipt.immediate && (
                 <Text selectable style={ui.chatText}>
                   {receipt.target?.label} {receipt.immediate}

@@ -9,6 +9,7 @@ import React, {
 } from "react";
 import { NativeOutputHistoryRecoveryController } from "./app/NativeOutputHistoryRecovery";
 import { ChatView, type AttachmentSelection } from "./ChatView";
+import { LeadRequests } from "./digital-humans/LeadRequests";
 import { TeamConversation } from "./digital-humans/TeamConversation";
 import { BotSidebar } from "./digital-humans/BotSidebar";
 import { BotDirectBar, BotDialogs, BotWelcome } from "./digital-humans/BotChat";
@@ -2975,6 +2976,9 @@ function App() {
                       busy || feed.occupied ? undefined : runController.retryInput,
                       openSubagent,
                       activeTeam,
+                    )}
+                    leadRequests={botIdentity && activeTeam?.leadOnly && !feed.offline && !feed.occupied && (
+                      <LeadRequests questions={pendingQuestions} holders={questionHolders} approvalForBucket={approvalForBucket} onDecide={decideEnvelope} onAnswer={handleAskUserAnswer} />
                     )}
                     messages={feed.questions(mainLocal.messages)}
                     composerDisabled={feed.offline || externalHandoffPending || !!feed.occupied}

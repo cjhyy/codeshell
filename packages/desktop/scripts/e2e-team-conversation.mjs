@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|namesakes|question|approval|cancel|queued] [repeat|restart|bot|paired|paired-question]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|namesakes|question|approval|cancel|queued] [repeat|restart|bot|lead|paired|paired-question|paired-lead|paired-approval]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -31,13 +31,15 @@ if (process.argv[4] === "restart") assert(["parallel", "quick"].includes(scenari
 const parallel = scenario === "parallel";
 const revision = scenario === "revision";
 const early = scenario === "early";
-const pairedQuestion = process.argv[4] === "paired-question";
+const pairedLead = ["paired-lead", "paired-approval"].includes(process.argv[4]);
+const pairedQuestion = ["paired-question", "paired-lead"].includes(process.argv[4]);
 const question = scenario === "question" || pairedQuestion;
-const approval = scenario === "approval";
+const approval = scenario === "approval" || process.argv[4] === "paired-approval";
 const cancel = scenario === "cancel";
 const queued = scenario === "queued";
-const paired = process.argv[4] === "paired" || pairedQuestion;
-const botMode = process.argv[4] === "bot" || paired;
+const paired = process.argv[4] === "paired" || pairedQuestion || pairedLead;
+const leadOnly = process.argv[4] === "lead";
+const botMode = process.argv[4] === "bot" || paired || leadOnly;
 const namesakes = scenario === "namesakes";
 if (namesakes) assert.equal(process.argv[4], "bot");
 const quick = scenario === "quick" || namesakes;
@@ -48,7 +50,7 @@ const followupPrompt = "如果连续失败三次呢？";
 const followupAnswer =
   "按服务端返回的状态分两种情况处理。\n\n- 还可以重试时，把焦点放回验证码输入框。\n- 需要等待时，显示倒计时，结束后恢复「重新发送」。\n\n两种情况都保留手机号。";
 const nextDraft = "倒计时结束后，按钮用什么文案？";
-const targeted = scenario === "targeted" || quick;
+const targeted = scenario === "targeted" || (quick && !pairedLead);
 const roles = { lead: "产品经理", web: "前端工程师", qa: "测试工程师" };
 if (namesakes) roles.qa = roles.web = "工程师";
 if (parallel) roles.review = "发布负责人";
@@ -219,6 +221,7 @@ function scriptResponse(body) {
     };
   }
   if (role === "qa") {
+    event.handoff = messages.includes("【交接背景】") && messages.includes(webReport);
     event.assigned = messages.includes(qaTask);
     return parallel
       ? {
@@ -247,7 +250,11 @@ function scriptResponse(body) {
     event.dispatch = id;
     return tool("CallTool", {
       name: "SendMessageToSession",
-      args: { target_session_id: targets.get(id), message },
+      args: {
+        target_session_id: targets.get(id),
+        message,
+        ...(id === "qa" && event.web && !parallel && { handoff: "前端工程师回报 · " + webReport }),
+      },
     });
   };
   if (turn === 0) return search();
@@ -580,11 +587,56 @@ async function busyMember({ group, fixture }) {
   await group.locator('[data-team-count="running"]').waitFor();
 }
 
+async function checkLeadRequest(group, composer) {
+  const card = group.locator("[data-lead-request]");
+  await card.waitFor({ timeout: 45_000 });
+  await composer.fill("团长汇总后再发的追问");
+  assert.equal(await group.locator("[data-team-exchange]").count(), 0);
+  assert((await card.innerText()).includes(roles.web));
+  assert(!timeline.some((event) => event.role === "qa"));
+  await shot("relay");
+  if (approval) {
+    assert(!(await readdir(project)).includes(marker));
+    assert((await card.innerText()).includes(approvedCommand));
+    await card.getByRole("button", { name: /^仅本次批准$|^Approve once$/ }).click();
+  } else {
+    assert((await card.innerText()).includes(scopeQuestion));
+    await card.locator("input").fill(scopeAnswer);
+    await card.locator("input").press("Enter");
+  }
+  await group.getByText(decision).first().waitFor({ timeout: 40_000 });
+  if (approval) assert((await readdir(project)).includes(marker));
+  assert.equal(await card.count(), 0);
+  assert.equal(await group.locator("[data-team-exchange]").count(), 0);
+  assert.equal(await composer.inputValue(), "团长汇总后再发的追问");
+  assert.equal(timeline.filter((e) => e.role === "qa" && e.handoff && e.assigned).length, 1);
+  assert(timeline.some((e) => e.role === "web" && e.answered));
+  await shot("leader");
+  await group.locator("[data-team-activity]").click();
+  await group.locator("[data-team-handoff] summary").click();
+  assert((await group.locator("[data-team-handoff]").innerText()).includes(webReport));
+  await shot("handoff");
+  await group.locator("[data-team-members]").click();
+  const members = group.locator("[data-team-panel=members]");
+  await members.getByText(roles.web, { exact: true }).first().waitFor();
+  assert.equal(
+    await members.getByRole("button", { name: /打开.*单聊|Open direct chat/i }).count(),
+    0,
+  );
+  await group.locator("[data-team-members]").click();
+  await group.locator("[data-team-activity]").click();
+  await win.reload();
+  await group.locator('[data-team-activity][aria-expanded="false"]').waitFor();
+  await group.getByText(decision).first().waitFor();
+  assert.equal(await group.locator("[data-team-exchange]").count(), 0);
+}
+
 async function checkWorkflow({ group, composer, fixture, showProject }) {
   if (queued) await busyMember({ group, fixture });
   await composer.fill(goal);
   await composer.press("Enter");
   if (!queued) await fixture.assertWorker(app);
+  if (leadOnly) return checkLeadRequest(group, composer);
   const delivered = queued ? "queued" : "sent";
   await group.locator(`[data-team-exchange="${delivered}"]`).first().waitFor({ timeout: 45_000 });
   await composer.fill("我还想了解网络超时的情况。");
@@ -1099,7 +1151,7 @@ try {
   await seed();
   await launch(fixture);
   const sidebar = win.locator("aside");
-  await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
+  await sidebar.getByRole("button", { name: "注册体验", exact: true }).click({ timeout: 45000 });
   if (paired) {
     assert(quick);
     const { checkPairedBots } = await import("./paired-bots.mjs");
@@ -1109,6 +1161,8 @@ try {
       roles,
       privatePrompt,
       privateAnswer,
+      leadOnly: pairedLead,
+      approvedCommand: approval ? approvedCommand : undefined,
       memberQuestion: pairedQuestion ? { prompt: scopeQuestion, answer: scopeAnswer } : undefined,
       goal,
       scopedReply,
@@ -1118,12 +1172,23 @@ try {
       openRegisteredGroup,
       verify: () => fixture.assertWorker(app),
     });
-    assert(timeline.some((event) => event.rejected));
+    if (pairedLead) {
+      assert.equal(timeline.filter((e) => e.role === "web" && e.answered).length, 1);
+      assert.equal(timeline.filter((e) => e.role === "qa" && e.handoff && e.assigned).length, 1);
+      if (approval) assert((await readdir(project)).includes(marker));
+    } else assert(timeline.some((event) => event.rejected));
     if (pairedQuestion) assert(timeline.some((event) => event.role === "web" && event.answered));
-    assert.deepEqual(
-      timeline.filter((row) => row.role !== "lead").map((row) => row.role),
-      ["web", "web", ...(pairedQuestion ? ["web"] : []), "qa", ...(process.argv[5] ? ["web"] : [])],
-    );
+    if (!pairedLead)
+      assert.deepEqual(
+        timeline.filter((row) => row.role !== "lead").map((row) => row.role),
+        [
+          "web",
+          "web",
+          ...(pairedQuestion ? ["web"] : []),
+          "qa",
+          ...(process.argv[5] ? ["web"] : []),
+        ],
+      );
   } else {
     if (botMode && quick) {
       await win.locator('[data-navigation-mode="bot"]').click();
@@ -1172,7 +1237,9 @@ try {
       }
       await win
         .locator('[data-digital-human-team-card="release-check"]')
-        .getByRole("button", { name: /^开始使用团队$|^Start using team$/i })
+        .getByRole("button", {
+          name: leadOnly ? /^只和团长聊$|^Lead only$/i : /^开始使用团队$|^Start using team$/i,
+        })
         .click();
     }
     const group = win.locator('[data-team-conversation="group"]');

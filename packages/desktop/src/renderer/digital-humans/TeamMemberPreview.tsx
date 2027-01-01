@@ -105,13 +105,15 @@ export function TeamMemberPreview({ actor, chat }: { actor: TeamParticipant; cha
           )}
         >
           {t(
-            actor.activity === "approval"
-              ? "digitalHumans.chat.approvalRequired"
-              : actor.activity === "question"
-                ? "digitalHumans.chat.answerRequired"
-                : waiting
-                  ? "digitalHumans.chat.actionRequired"
-                  : "digitalHumans.chat.runFailed",
+            chat.toggleActivity && waiting
+              ? "digitalHumans.team.withLeadHint"
+              : actor.activity === "approval"
+                ? "digitalHumans.chat.approvalRequired"
+                : actor.activity === "question"
+                  ? "digitalHumans.chat.answerRequired"
+                  : waiting
+                    ? "digitalHumans.chat.actionRequired"
+                    : "digitalHumans.chat.runFailed",
           )}
         </p>
       )}
@@ -169,16 +171,18 @@ export function TeamMemberPreview({ actor, chat }: { actor: TeamParticipant; cha
           size="sm"
           className="min-w-0 flex-1"
           data-team-open-private=""
-          onClick={() => chat.select(sessionId)}
+          onClick={() => (chat.toggleActivity ? chat.close() : chat.select(sessionId))}
         >
           {t(
-            actor.activity === "approval"
-              ? "digitalHumans.chat.openApproval"
-              : actor.activity === "question"
-                ? "digitalHumans.chat.openQuestion"
-                : waiting
-                  ? "digitalHumans.chat.process"
-                  : "digitalHumans.chat.openShort",
+            chat.toggleActivity
+              ? "digitalHumans.team.openLead"
+              : actor.activity === "approval"
+                ? "digitalHumans.chat.openApproval"
+                : actor.activity === "question"
+                  ? "digitalHumans.chat.openQuestion"
+                  : waiting
+                    ? "digitalHumans.chat.process"
+                    : "digitalHumans.chat.openShort",
           )}
           <ArrowUpRight aria-hidden />
         </Button>

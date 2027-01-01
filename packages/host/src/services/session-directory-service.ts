@@ -371,7 +371,7 @@ export class SessionDirectoryService {
     }
     if ((await authority.projects(projectId)).scope !== scope) throw denied();
     authority.assertCurrent();
-    return { teamId, conversation };
+    return { teamId, conversation, registered: answer.registered };
   }
 
   /** The caller has already reserved this exact input and checked its draft
@@ -394,9 +394,15 @@ export class SessionDirectoryService {
     const { projectId, hostId } = input;
     if (projectId === unassignedSessionProject || hostId !== await this.deps.hostId()) throw denied();
     if (input.kind === "group") {
-      const { teamId, conversation } = await this.group(authority, projectId, input.sessionId);
+      const { teamId, conversation, registered } = await this.group(authority, projectId, input.sessionId);
+      const target = input.relayFor;
+      if (target && (
+        teamId !== target.teamId || !conversation?.group.leadOnly ||
+        !registered?.some((row) => row.sessionId === target.sessionId && row.projectId === projectId) ||
+        !conversation.peers.some((peer) => peer.id === target.sessionId && peer.available)
+      )) throw denied();
       return {
-        ...input, teamId, group: conversation?.group ?? null,
+        kind: "group", sessionId: input.sessionId, hostId, projectId, teamId, group: conversation?.group ?? null,
         unavailable: conversation?.peers.flatMap((p, i) =>
           p.available ? [] : [conversation.group.roster[i + 1]!.profileName]) ?? [],
       };

@@ -941,6 +941,7 @@ button.bc-note {
   grid-template-columns: repeat(auto-fill, minmax(min(80px, 100%), 1fr));
   padding: 0 0 10px;
 }
+.bc-sheet .bc-people > div,
 .bc-sheet .bc-people button {
   display: flex;
   flex-direction: column;
@@ -954,7 +955,7 @@ button.bc-note {
 .bc-sheet .bc-people button:hover:enabled {
   background: var(--subtle);
 }
-.bc-people button > span:nth-child(2) {
+.bc-people > * > span:nth-child(2) {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -994,4 +995,31 @@ button.bc-note {
   width: 34px;
   height: 34px;
   font-size: 16px;
+}
+
+.bc-lead-note,
+.bc-relay {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.bc-relay {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+.bc-relay .bc-avatar {
+  width: 26px;
+  height: 26px;
+}
+.bc-handoff {
+  margin-block: 6px;
+  border-left: 2px solid var(--bc-green);
+  padding-left: 10px;
+}
+.bc-waiting button[aria-expanded] {
+  color: var(--bc-green);
+  background: var(--surface);
+  border-color: var(--line);
 }

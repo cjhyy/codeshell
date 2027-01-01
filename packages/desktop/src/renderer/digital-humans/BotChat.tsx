@@ -48,10 +48,11 @@ export function BotDialogs({
           profiles={bot.profiles}
           busy={bot.busy}
           onOpenChange={onOpenChange}
-          onSave={(team) => {
+          onSave={(team, leadOnly) => {
             if (team.lead)
               void bot.launch({
                 kind: "team",
+                leadOnly,
                 id: team.id,
                 label: team.name,
                 members: team.members,

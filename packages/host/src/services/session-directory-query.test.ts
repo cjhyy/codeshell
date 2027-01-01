@@ -2280,7 +2280,7 @@ test("retains staged attachments once their message has entered the durable queu
   expect(retained).toEqual([{ cwd: join(f.path, ".."), session: sessionId, attachments }]);
 });
 
-test("group projection is scoped to the lead and never revives a removed member as a draft", async () => {
+test.each([true, false])("group projection is scoped to the lead and never revives a removed member as a draft (lead only %s)", async (leadOnly) => {
   const f = fixture();
   const lead = f.register("owner", "a", false);
   const teamId = "team.example";
@@ -2289,7 +2289,7 @@ test("group projection is scoped to the lead and never revives a removed member 
     { profileName: "writer", label: "作者" },
     { profileName: "qa", label: "审阅者" },
   ];
-  const group = { name: "发布", roster };
+  const group = { name: "发布", roster, ...(leadOnly && { leadOnly: true as const }) };
   const plan = { teamId, members: ["member-one", "member-two"], group };
   f.manager.saveStateOrUpdateFields(lead, {
     sessionBrief: "secret-guide", workspaceProfile: "manager", sessionMessagePlan: plan,
@@ -2302,6 +2302,10 @@ test("group projection is scoped to the lead and never revives a removed member 
   const read = async (projectId = "a") => sessionV3[methods.bots].result.parse(
     await f.service.read(methods.bots, { kind: "group", hostId: f.hostId, projectId, sessionId: "owner" }, f.auth),
   );
+  const relay = (sessionId = "member-one", binding = teamId) =>
+    f.service.read(methods.bots, {kind:"group", hostId:f.hostId, projectId:"a", sessionId:"owner",
+      relayFor:{sessionId, teamId:binding}}, f.auth);
+  await expect(relay()).rejects.toThrow();
   const visible = await read();
   expect(visible).toEqual({ hostId: f.hostId, projectId: "a", kind: "group", sessionId: "owner", teamId, group, unavailable: [] });
   expect(JSON.stringify(visible)).not.toMatch(/secret-guide|member-one|member-two/);
@@ -2314,10 +2318,17 @@ test("group projection is scoped to the lead and never revives a removed member 
   await f.refresh("member-one");
   f.reopen();
   expect((await read())).toMatchObject({ unavailable: [] });
+  if (leadOnly) expect(await relay()).toEqual(visible);
+  else await expect(relay()).rejects.toThrow();
+  await expect(relay("member-one","another")).rejects.toThrow();
+  await expect(relay("owner")).rejects.toThrow();
+  await expect(relay("member-two")).rejects.toThrow();
   f.hidden.add("member-one");
+  await expect(relay()).rejects.toThrow();
   expect(await read()).toMatchObject({ unavailable: ["writer"] });
   f.hidden.clear();
   await f.meta("member-one", { archived: true });
+  await expect(relay()).rejects.toThrow();
   expect(await read()).toMatchObject({ unavailable: ["writer"] });
   await f.meta("member-one", { archived: false });
   await f.store.deleteSession("member-one", async () => {

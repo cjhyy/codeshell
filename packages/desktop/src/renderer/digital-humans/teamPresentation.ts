@@ -87,7 +87,7 @@ export function teamPresentation(
     recipients,
     dormant,
     dispatchUnavailable,
-    canMention: leadChat && !team.steps && !dispatchUnavailable,
+    canMention: leadChat && !team.leadOnly && !team.steps && !dispatchUnavailable,
   };
 }
 

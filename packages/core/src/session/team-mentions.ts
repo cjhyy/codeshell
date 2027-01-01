@@ -4,6 +4,7 @@ type TeamView = {
   roster: readonly TeamMemberSlot[];
   steps?: readonly unknown[];
   restored?: boolean;
+  leadOnly?: boolean;
 };
 
 type Match = { member: TeamMemberSlot; start: number; end: number };
@@ -14,7 +15,7 @@ type Unresolved = { candidates: TeamMemberSlot[]; start: number; end: number };
  * put @ immediately after a Han character or use a full-width ＠. An
  * email address, a file path or a prefix of a member name is not a mention. */
 export function teamMentions(team: TeamView, text: string) {
-  if (team.steps || team.restored || !/[@＠]/u.test(text)) return;
+  if (team.leadOnly || team.steps || team.restored || !/[@＠]/u.test(text)) return;
   const tokens = team.roster
     .filter((m) => m.sessionId !== team.leadSessionId)
     .flatMap((member) => {
@@ -140,7 +141,7 @@ export function teamMentionCompletion(
   at: number,
   parsed?: ReturnType<typeof teamMentions>,
 ) {
-  if (team.steps || team.restored) return;
+  if (team.leadOnly || team.steps || team.restored) return;
   if (at < 1 || at > text.length || !Number.isInteger(at)) return;
   const before = text.slice(Math.max(0, at - 129), at);
   const token = /[@＠]([^\s@＠，。、！？；：,;:!?]*)$/u.exec(before);

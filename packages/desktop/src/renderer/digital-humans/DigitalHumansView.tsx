@@ -550,10 +550,11 @@ export function DigitalHumansView({
 
   // A one-off group and a saved team both go through the regular project
   // and profile requirements gate. Only a template goes to the library.
-  const startTeam = (team: DigitalHumanTeam, starterPrompt?: string) =>
+  const startTeam = (team: DigitalHumanTeam, starterPrompt?: string, leadOnly?: true) =>
     useSelection(
       {
         kind: "team",
+        leadOnly,
         id: team.id,
         label: team.name,
         members: team.members,
@@ -1189,6 +1190,7 @@ export function DigitalHumansView({
                           )}
                           busy={selectionBusy || operations.isBusy(`delete-team:${team.id}`)}
                           onUse={() => startTeam(team)}
+                          onLead={() => startTeam(team, undefined, true)}
                           onDetails={() => setDetail({ kind: "team", team })}
                           onEdit={() => setTeamEditor({ team })}
                           onManageSource={team.sourceRepo ? onOpenSettings : undefined}
@@ -1350,9 +1352,9 @@ export function DigitalHumansView({
         onOpenChange={(open) => {
           if (!open) setTeamEditor(null);
         }}
-        onSave={(team) => {
+        onSave={(team, leadOnly) => {
           if (teamEditor?.quick) {
-            if (hasRepositoryTarget && team.lead) startTeam(team);
+            if (hasRepositoryTarget && team.lead) startTeam(team, undefined, leadOnly);
             return;
           }
           void (async () => {
@@ -1803,6 +1805,7 @@ function ProfileCard({
 }
 
 function TeamCard({
+  onLead,
   team,
   memberLabels,
   busy,
@@ -1814,6 +1817,7 @@ function TeamCard({
 }: {
   team: DigitalHumanTeam;
   memberLabels: string[];
+  onLead: () => void;
   busy: boolean;
   onUse: () => void;
   onDetails: () => void;
@@ -1884,6 +1888,11 @@ function TeamCard({
         })}
       </CardContent>
       <CardFooter className="gap-2 border-t border-border/60 bg-muted/15 p-3.5">
+        {team.lead && (
+          <Button size="sm" variant="outline" onClick={onLead} disabled={busy}>
+            {t("digitalHumans.team.withLead")}
+          </Button>
+        )}
         <Button size="sm" className="min-w-28 flex-1" onClick={onUse} disabled={busy}>
           <Sparkles size={14} aria-hidden="true" />
           {t("digitalHumans.summonTeam")}
@@ -2515,8 +2524,10 @@ export function TeamDialog({
   profiles: DigitalHumanProfileEntry[];
   busy: boolean;
   onOpenChange: (open: boolean) => void;
-  onSave: (team: DigitalHumanTeam) => void;
+  onSave: (team: DigitalHumanTeam, leadOnly?: true) => void;
 }) {
+  const [leadOnly, setLeadOnly] = React.useState(false);
+  React.useEffect(() => { if (!open) setLeadOnly(false); }, [open]);
   const { t } = useT();
   const confirm = useConfirm();
   const {
@@ -2583,7 +2594,7 @@ export function TeamDialog({
   const submit = () => {
     if (!canSave) return;
     const value = toTeam();
-    if (value) onSave(value);
+    if (value) onSave(value, quick && leadOnly ? true : undefined);
   };
   const requestClose = (next: boolean) => {
     if (!next && busy) return;
@@ -2633,6 +2644,20 @@ export function TeamDialog({
           <div className={cn("min-h-0 overflow-y-auto",
             !quick && "grid flex-1 grid-cols-1 content-start md:grid-cols-[44%_56%] md:grid-rows-1 md:overflow-hidden")}>
             <div className={cn("min-w-0 space-y-4 p-5", !quick && "border-b border-border/70 md:overflow-y-auto md:border-b-0 md:border-r")}>
+              {quick && (
+                <div className="space-y-1.5">
+                  <div className="flex gap-1 rounded-xl bg-muted/70 p-1">
+                    {[false, true].map((only) => (
+                      <button key={String(only)} type="button" aria-pressed={only === leadOnly}
+                        className={cn("flex-1 rounded-lg px-2 py-2 text-sm font-medium", only === leadOnly ? "bg-background text-primary shadow-sm" : "text-muted-foreground hover:text-foreground")}
+                        onClick={() => setLeadOnly(only)}>
+                        {t(only ? "digitalHumans.team.withLead" : "digitalHumans.team.groupDiscussion")}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs leading-5 text-muted-foreground">{t(leadOnly ? "digitalHumans.team.withLeadHint" : "digitalHumans.team.groupDiscussionHint")}</p>
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label htmlFor="digital-human-team-name">
                   {t(quick ? "digitalHumans.team.quickName" : "digitalHumans.team.name")}
@@ -2737,7 +2762,7 @@ export function TeamDialog({
               {t("common.cancel")}
             </Button>
             <Button type="submit" variant="solid" disabled={!canSave}>
-              {quick ? t("digitalHumans.team.openGroup") :
+              {quick ? t(leadOnly ? "digitalHumans.team.openLead" : "digitalHumans.team.openGroup") :
                 busy ? t("digitalHumans.team.saving") : t("digitalHumans.team.save")}
             </Button>
           </DialogFooter>

@@ -670,7 +670,7 @@ export class SessionClient {
     projectId: string,
     sessionId: string | undefined,
     read: (request: (
-      params: { kind: "catalog"; offset: number; revision?: string } | { kind: "group"; sessionId: string },
+      params: { kind: "catalog"; offset: number; revision?: string } | { kind: "group"; sessionId: string; relayFor?: { teamId: string; sessionId: string } },
     ) => Promise<SessionV3Result<"session-v2/sessions/bots">>) => Promise<T>,
   ): Promise<T> {
     const c = this.connection();
@@ -723,12 +723,17 @@ export class SessionClient {
       return catalog;
     });
   }
-  botGroup(row: SessionDirectoryEntry) {
+  botGroup(row: SessionDirectoryEntry, relay?: SessionDirectoryEntry) {
     const { projectId, sessionId, team, hostId } = row;
     check(hostId === this.connection().hostId && team?.role === "lead" &&
       !row.parentSessionId && row.archivedAt === undefined, "Invalid group");
     return this.readBots(projectId, sessionId, async (request) => {
-      const result = await request({ kind: "group", sessionId });
+      if (relay) check(this.selectedSessionId === sessionId && relay.team?.id === team.id &&
+        relay.team.role === "member" && relay.projectId === projectId && relay.hostId === hostId &&
+        !relay.parentSessionId && relay.archivedAt === undefined && !this.isRevoked(relay.sessionId),
+        "Invalid member request");
+      const result = await request({ kind: "group", sessionId,
+        ...(relay && {relayFor: {teamId: team.id, sessionId: relay.sessionId}}) });
       check(result.kind === "group" && result.sessionId === sessionId && result.teamId === team.id,
         "Wrong group");
       return result;

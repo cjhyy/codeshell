@@ -1,8 +1,16 @@
-import { BotList, BotContext, BotInfo, BotTaskBar, BotMentions, BotWelcome } from "./BotChats";
+import {
+  BotList,
+  BotContext,
+  BotInfo,
+  BotTaskBar,
+  BotRelayHeader,
+  BotMentions,
+  BotWelcome,
+} from "./BotChats";
 import type { BotStart } from "@cjhyy/code-shell-core/session-v2";
 import { workDraftKey } from "@codeshell/web/hooks/mobileSessionReads";
 import { useBotDraftList } from "@codeshell/web/hooks/useBotDraftList";
-import { chatMentions } from "@codeshell/web/lib/botChats";
+import { chatMentions, relayMember } from "@codeshell/web/lib/botChats";
 import type { BotStartAction } from "@codeshell/web/hooks/useBotChats";
 import { initialHome, scopeOf, type HomeFilter } from "./session-home";
 import { useQuickChat } from "./QuickChatSheet";
@@ -21,7 +29,15 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { CurrentComputer } from "./direct-computer-list";
 import { updateRecentComputer } from "./recent-computers";
 import { type HostTarget } from "./host-target";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AppState,
   BackHandler,
@@ -1987,13 +2003,15 @@ function Header({
                 {online
                   ? botChat
                     ? [
-                        botChat.kind === "group"
-                          ? botChat.people.length >= 2 &&
-                            !app.bots?.legacyGroup &&
-                            !app.bots?.loadingGroup
-                            ? t("botMembers", { count: botChat.people.length })
-                            : t("botGroup")
-                          : botChat.parentGroup?.title || t("botDirect"),
+                        botChat.leadOnly
+                          ? t("botTeam")
+                          : botChat.kind === "group"
+                            ? botChat.people.length >= 2 &&
+                              !app.bots?.legacyGroup &&
+                              !app.bots?.loadingGroup
+                              ? t("botMembers", { count: botChat.people.length })
+                              : t("botGroup")
+                            : botChat.parentGroup?.title || t("botDirect"),
                         projectName,
                       ]
                         .filter(Boolean)
@@ -2242,7 +2260,11 @@ function ChatView({
   const writer = read.writer?.sessionId === sessionId ? read.writer : undefined;
   const online = !writer && !replacing && app.status === "online" && workWritable(selectedRead);
   const approvals = app.approvals.filter(
-    (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
+    (a) =>
+      !a.roomId &&
+      (!a.sessionId ||
+        a.sessionId === sessionId ||
+        (a.relayedBy?.sessionId === sessionId && relayMember(bot, a.sessionId))),
   );
 
   const { inputs, send } = useSessionDelivery({
@@ -2317,14 +2339,20 @@ function ChatView({
       {approvals.length > 0 && (
         <ScrollView style={{ maxHeight: "42%", flexGrow: 0 }} keyboardShouldPersistTaps="handled">
           {approvals.map((approval) => (
-            <ApprovalCard
-              key={approval.requestId}
-              approval={approval}
-              online={online}
-              keepWaiting={app.keepWaitingApproval}
-              rememberScope
-              respond={app.respondApproval}
-            />
+            <Fragment
+              key={JSON.stringify([approval.sessionId, approval.requestId, approval.generation])}
+            >
+              {approval.relayedBy && bot && (
+                <BotRelayHeader chat={bot} sessionId={approval.sessionId} />
+              )}
+              <ApprovalCard
+                approval={approval}
+                online={online}
+                keepWaiting={app.keepWaitingApproval}
+                rememberScope={!approval.relayedBy}
+                respond={app.respondApproval}
+              />
+            </Fragment>
           ))}
         </ScrollView>
       )}

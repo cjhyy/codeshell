@@ -41,6 +41,7 @@ export function useDigitalHumanLaunch({
     }
     const members = selection.kind === "single" ? [selection.id] : selection.members;
     if (members.length === 0) return;
+    const leadOnly = selection.kind === "team" ? selection.leadOnly : undefined;
     const team = selection.kind === "team" ? selection.team : undefined;
     if (team?.lead && profiles.some((p) => members.includes(p.name) && botNeedsDesktop(p))) {
       toast({ message: t("digitalHumans.team.directOnly"), variant: "error" });
@@ -84,10 +85,11 @@ export function useDigitalHumanLaunch({
       // user had typed a specification, and one stray edit or Enter
       // destroyed it. Nothing auto-sends either way: summoning a
       // team must not fire N runs behind the user's back.
-      const briefings = buildTeamBriefings(team, roster, starterPrompt);
+      const briefings = buildTeamBriefings(team, roster, starterPrompt, leadOnly);
       const teamView = team.lead
         ? {
             launchId,
+            leadOnly,
             name: team.name,
             leadSessionId: activeCreatedId,
             roster,
@@ -104,6 +106,7 @@ export function useDigitalHumanLaunch({
               botDraft: {
                 team,
                 teamId: launchId!,
+                leadOnly,
                 ids: roster.map((slot) => slot.sessionId),
                 expectedLabels: roster.map((slot) => slot.label.trim()),
                 goal: starterPrompt,

@@ -57,6 +57,7 @@ export function buildTeamBriefings(
   team: DigitalHumanTeam,
   roster: readonly TeamMemberSlot[],
   goal: string | undefined,
+  leadOnly = false,
 ): TeamBriefing[] {
   const reachable = roster
     .filter((slot) => slot.sessionId)
@@ -112,6 +113,19 @@ export function buildTeamBriefings(
       );
     }
 
+    if (isLead) {
+      lines.push(
+        "每位成员有独立会话，看不到你或其他成员的对话。派单的 message 写明任务和验收条件。" +
+          "接续别人的工作时，用 handoff 字段交接必要背景、已核实的结论、产物路径与待确认项，并注明来源。" +
+          "只转交本任务所需的信息，不复制聊天历史、私密配置或凭据。遇到成员回报缺少信息，先用已有上下文澄清，缺少用户决定时再向用户提问。",
+      );
+      if (leadOnly)
+        lines.push(
+          "用户只与你对话。由你安排成员、核验交付并统一回复。派发成功后静候回报，避免逐条播报分工。" +
+            "成员的权限请求和交互式问题由系统在你的对话中转交用户。不得代替用户授权、伪造答案或重复询问。",
+        );
+    }
+
     if (isLead && team.workflow && plan) {
       lines.push(
         [
@@ -143,7 +157,9 @@ export function buildTeamBriefings(
     } else if (isLead) {
       lines.push(
         "根据用户目标和成员职责自行分工。用 `SendMessageToSession` 给对应成员派活，独立任务可以并行，写清目标、上下文和验收标准。" +
-          "用户用 @姓名 点名时，先确认所有被点名的成员都能唯一匹配，再只向这些成员派发。缺人或重名先问用户。" +
+          (leadOnly
+            ? ""
+            : "用户用 @姓名 点名时，先确认所有被点名的成员都能唯一匹配，再只向这些成员派发。缺人或重名先问用户。") +
           "queued 或 started 只表示已派发。结束本轮等待自动回报，不轮询或重复派发。" +
           "对照消息编号验收结果，必要时在原成员会话追问、要求修改，或把结论交给下一位成员。收齐后汇总证据、产物和遗留问题。" +
           "工具不可用、缺少指定成员、失败或取消时向用户说明，不要代做或假称完成。",

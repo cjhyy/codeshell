@@ -80,7 +80,7 @@ function MemberRow({ member, chat }: { member: TeamParticipant; chat: TeamChat }
             <AtSign aria-hidden />
           </Button>
         )}
-      {!lead && (
+      {!lead && !chat.toggleActivity && (
         <Button
           type="button"
           variant="ghost"

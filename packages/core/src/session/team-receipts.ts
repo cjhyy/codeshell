@@ -9,6 +9,7 @@ export type Exchange = {
   status: "sent" | "sending" | "queued" | "reply" | "cancelled" | "failed" | "denied";
   messageId?: string;
   body: string;
+  handoff?: string;
   report?: Extract<SessionItem, { type: "subAgent" }>;
   failure?: string;
   refusal?: "deniedDetail" | "orderDetail" | "pendingDetail" | "closedDetail";
@@ -69,7 +70,8 @@ export function teamExchange(item: SessionItem, team: TeamView): Exchange | unde
   const sender = member(team.leadSessionId);
   const target = member(args.target_session_id);
   if (!sender || !target || target === sender) return;
-  const dispatch = { sender, target, body: args.message };
+  const handoff = typeof args.handoff === "string" ? args.handoff.trim() : "";
+  const dispatch = { sender, target, body: args.message, ...(handoff && { handoff }) };
   const text = item.result?.text ?? "";
   if (item.cancelled) return { ...dispatch, status: "cancelled" };
   const refusal = refusedBeforeSend(item.error?.text || text);

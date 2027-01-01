@@ -459,7 +459,7 @@ const Turn = memo(function Turn({
             <BotItem item={part.item} key={part.id}>
               <WorkItem item={part.item} {...shared} />
             </BotItem>
-          ) : (
+          ) : bot?.activityHidden ? null : (
             <Steps
               key={"steps:" + part.id}
               part={part}

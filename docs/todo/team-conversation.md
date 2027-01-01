@@ -15,6 +15,10 @@
 3. Worker 可以用 `send_to_lead` 主动上报。若终态缺少回报，运行时会检查是否需要补发并唤醒 Lead。用户手动中断有独立的静默收尾路径。Lead 等事件，无需反复查询。
 4. Lead 保留主界面。一个协同视图可以切换多个 Worker，深链接通过所属 Lead 定位具体成员。Worker 的上下文各自独立，协作通过 Lead 传递。
 
+在 Cindy 本地版本 `2f409937` 中，`orca-bridge-prompt.ts` 要求成员说明阻塞原因并向 Lead 求助。`orca-bridge-mcp.ts` 的 `read_lead` 给出状态和捕获的末次输出。`orcaInterAgentDispatcher.ts` 传递发送者明确写出的内容。成员不会自动继承 Lead 和其他成员的完整会话。
+
+CodeShell 的 `SendMessageToSession` 保留任务正文 `message`，另支持可选的 `handoff`，最多 8,000 个字符。团长应写清来源、已确认的结论、相关产物和剩余问题。Host 将两者作为同一条输入投递，界面将交接背景单独展示。任何交接文字都不构成审批。只和团长聊时，界面从真实请求通道转交用户决定，不能由模型通过文字模拟批准。
+
 主要依据为 Cindy 的 `docs/dev-rules/orca-team-architecture.md`、`packages/orca-workflow/src/orca-bridge-prompt.ts`、`apps/desktop/src/main/maker-ipc/` 与 `apps/desktop/src/renderer/features/cc-agent/`。以下决定针对 CodeShell 当前能力。
 
 | 实际入口 | 行为 | 给 CodeShell 的设计决定 |

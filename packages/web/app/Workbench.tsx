@@ -73,7 +73,7 @@ import {
   BotTitle,
   BotGreeting,
 } from "./BotWorkspace.js";
-import { botWaiting } from "../src/lib/botChats.js";
+import { botWaiting, relayMember } from "../src/lib/botChats.js";
 import "./bot-workspace.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
@@ -705,13 +705,14 @@ export function Workbench({
       if (operation === bindingOperation.current) setBindingPending("");
     }
   };
-  const approvals = controller.approvals.filter((a) => !a.sessionId || a.sessionId === activeId);
+  const approvals = controller.approvals.filter((a) => !a.sessionId || a.sessionId === activeId || relayMember(bots?.current, a.sessionId));
   const blockingApprovals = approvals.filter((approval) => !approval.asynchronous);
   const waitingMembers = botChat ? botWaiting(botChat) : [];
   const otherApprovals = controller.approvals.filter(
     (a) =>
       a.sessionId &&
       a.sessionId !== activeId &&
+      !relayMember(bots?.current, a.sessionId) &&
       !waitingMembers.some((member) => member.row.sessionId === a.sessionId),
   );
   const empty =

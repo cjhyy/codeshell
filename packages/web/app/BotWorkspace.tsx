@@ -11,6 +11,7 @@ import {
   type BotMentionChoice,
   contactLabels,
   groupChoice,
+  relayMember,
   groupInfo,
   matchingChats,
   templateChoice,
@@ -125,7 +126,8 @@ function NewGroup({
   const [query, setQuery] = React.useState("");
   const [templates, setTemplates] = React.useState(false);
   const t = useCopy();
-  const selection = groupChoice(name, members, lead, contacts);
+  const [leadOnly, setLeadOnly] = React.useState(false);
+  const selection = groupChoice(name, members, lead, contacts, leadOnly);
   function toggle(id: string) {
     const ids = members.includes(id) ? members.filter((n) => n !== id) : [...members, id];
     setMembers(ids);
@@ -133,6 +135,22 @@ function NewGroup({
   }
   return (
     <Sheet title={t("发起群聊", "New group")} close={close}>
+      <div className="bc-tabs" role="group" aria-label={t("对话方式", "Conversation style")}>
+        <button aria-pressed={!leadOnly} onClick={() => setLeadOnly(false)}>
+          {t("群聊", "Group chat")}
+        </button>
+        <button aria-pressed={leadOnly} onClick={() => setLeadOnly(true)}>
+          {t("只和团长聊", "Lead only")}
+        </button>
+      </div>
+      {leadOnly && (
+        <small className="bc-lead-note">
+          {t(
+            "团长负责分工和汇总，也会转交成员的提问和审批。",
+            "Your lead coordinates work and relays questions and approvals here.",
+          )}
+        </small>
+      )}
       {teams.length > 0 && (
         <div className="bc-tabs">
           <button aria-pressed={!templates} onClick={() => setTemplates(false)}>
@@ -150,7 +168,7 @@ function NewGroup({
               className="bc-row"
               key={team.id}
               onClick={() => {
-                start(bots.projectId!, templateChoice(team, contacts), team.name);
+                start(bots.projectId!, templateChoice(team, contacts, leadOnly), team.name);
                 close();
               }}
             >
@@ -244,7 +262,7 @@ function NewGroup({
                 }
               }}
             >
-              {t("开始群聊", "Start group")}
+              {leadOnly ? t("与团长开始对话", "Chat with lead") : t("开始群聊", "Start group")}
             </button>
           </footer>
         </>
@@ -360,7 +378,7 @@ export function BotList({ bots, start, open }: Go) {
                   start(project, { kind: "direct", profile: chat.people[0]!.name }, chat.title);
               }}
             >
-              <BotAvatar people={chat.people} />
+              <BotAvatar people={chat.leadOnly ? chat.people.slice(0, 1) : chat.people} />
               <span>
                 <b>{chat.title}</b>
                 <small data-running={running}>
@@ -412,11 +430,34 @@ export function BotList({ bots, start, open }: Go) {
   );
 }
 
+export function RelayHeader({ chat, sessionId }: { chat?: BotChat; sessionId?: string }) {
+  const t = useCopy();
+  const member = relayMember(chat, sessionId);
+  if (!chat || !member) return null;
+  return (
+    <div className="bc-relay" data-bot-relay="">
+      <BotAvatar people={chat.people.slice(0, 1)} />
+      {chat.people[0]?.label}
+      {t(" 代为转达 · ", " relayed a request from ")}
+      {contactLabels(chat.people).get(member.name) ?? member.label}
+    </div>
+  );
+}
+
 export function BotTaskBar({ bots, open }: Go) {
   const t = useCopy();
   const chat = bots.current;
   if (!chat || chat.parentGroup) return null;
   const waiting = botWaiting(chat);
+  if (chat.toggleActivity)
+    return (
+      <div className="bc-waiting">
+        <button type="button" aria-expanded={!chat.activityHidden} onClick={chat.toggleActivity}>
+          {chat.activityHidden ? t("协作记录", "Team activity") : t("收起记录", "Hide activity")}
+          {waiting.length > 0 && " · " + waiting.length + t(" 项待处理", " pending")}
+        </button>
+      </div>
+    );
   if (!waiting.length) return null;
   return (
     <div className="bc-waiting" role="group" aria-label={t("群内待处理", "Group requests")}>
@@ -447,30 +488,42 @@ function GroupDetails({ bots, start, open, chat, close }: Go & { chat: BotChat; 
   return (
     <>
       <h3 className="bc-info-heading">
-        {t("群成员", "Members")}
-        <small>{t("点击头像单聊", "Choose a member to message")}</small>
+        {chat.leadOnly ? t("团队成员", "Team members") : t("群成员", "Members")}
+        <small>
+          {chat.leadOnly
+            ? t("由团长转达提问与审批", "Requests come through the lead")
+            : t("点击头像单聊", "Choose a member to message")}
+        </small>
       </h3>
       <div className="bc-people">
-        {members.map(({ person, label, direct, role }) => (
-          <button
-            key={person.name}
-            type="button"
-            disabled={!direct?.enabled && !direct?.row}
-            title={label + " · @" + person.name}
-            aria-label={[t("单聊", "Message"), label, role].filter(Boolean).join(" · ")}
-            onClick={() => {
-              if (direct?.row) open(direct.row.sessionId);
-              else if (direct?.resumeKey && direct.draft)
-                start(bots.projectId!, direct.draft, direct.title, direct.resumeKey);
-              else start(bots.projectId!, { kind: "direct", profile: person.name }, label);
-              close();
-            }}
-          >
-            <BotAvatar people={[person]} />
-            <span>{label}</span>
-            {role && <small>{role}</small>}
-          </button>
-        ))}
+        {members.map(({ person, label, direct, role }) =>
+          chat.leadOnly ? (
+            <div key={person.name} title={label + " · @" + person.name}>
+              <BotAvatar people={[person]} />
+              <span>{label}</span>
+              {role && <small>{role}</small>}
+            </div>
+          ) : (
+            <button
+              key={person.name}
+              type="button"
+              disabled={!direct?.enabled && !direct?.row}
+              title={label + " · @" + person.name}
+              aria-label={[t("单聊", "Message"), label, role].filter(Boolean).join(" · ")}
+              onClick={() => {
+                if (direct?.row) open(direct.row.sessionId);
+                else if (direct?.resumeKey && direct.draft)
+                  start(bots.projectId!, direct.draft, direct.title, direct.resumeKey);
+                else start(bots.projectId!, { kind: "direct", profile: person.name }, label);
+                close();
+              }}
+            >
+              <BotAvatar people={[person]} />
+              <span>{label}</span>
+              {role && <small>{role}</small>}
+            </button>
+          ),
+        )}
       </div>
       {steps?.length ? (
         <>
@@ -485,7 +538,7 @@ function GroupDetails({ bots, start, open, chat, close }: Go & { chat: BotChat; 
           </ol>
         </>
       ) : null}
-      {!!tasks.length && (
+      {!chat.leadOnly && !!tasks.length && (
         <>
           <h3 className="bc-info-heading">{t("群内任务", "Group tasks")}</h3>
           {tasks.map(({ person, label, row, status, waiting }) => (
@@ -526,7 +579,7 @@ export function BotTitle({ bots, start, open }: Go) {
         onClick={() => open(parent.sessionId)}
         aria-label={t("返回群聊", "Back to group") + " · " + parent.title}
       >
-        <BotAvatar people={chat.people} />
+        <BotAvatar people={chat.leadOnly ? chat.people.slice(0, 1) : chat.people} />
         <span>
           <b>{chat.title}</b>
           <small>
@@ -538,7 +591,7 @@ export function BotTitle({ bots, start, open }: Go) {
     );
   const group = chat.kind === "group";
   const number =
-    group && chat.people.length >= 2 && !bots.loadingGroup && !bots.legacyGroup
+    group && !chat.leadOnly && chat.people.length >= 2 && !bots.loadingGroup && !bots.legacyGroup
       ? " (" + chat.people.length + ")"
       : "";
   const unavailable = !!chat.draft && !chat.enabled && !chat.history.length;
@@ -550,7 +603,7 @@ export function BotTitle({ bots, start, open }: Go) {
         disabled={unavailable}
         onClick={() => setDetails(true)}
       >
-        <BotAvatar people={chat.people} />
+        <BotAvatar people={chat.leadOnly ? chat.people.slice(0, 1) : chat.people} />
         <span>
           <b>
             {chat.title}
@@ -559,11 +612,13 @@ export function BotTitle({ bots, start, open }: Go) {
           <small>
             {bots.draftIssue
               ? t("草稿已保留", "Draft kept")
-              : group
-                ? chat.stepCount
-                  ? chat.stepCount + t(" 步工作流", " steps")
-                  : t("群聊", "Group")
-                : t("单聊", "Direct")}{" "}
+              : chat.leadOnly
+                ? t("团长 · ", "Lead · ") + chat.people[0]?.label
+                : group
+                  ? chat.stepCount
+                    ? chat.stepCount + t(" 步工作流", " steps")
+                    : t("群聊", "Group")
+                  : t("单聊", "Direct")}{" "}
             · {bots.project?.name}
           </small>
         </span>
@@ -571,11 +626,17 @@ export function BotTitle({ bots, start, open }: Go) {
       </button>
       {details && !unavailable && (
         <Sheet
-          title={group ? t("群聊信息", "Group info") : t("聊天信息", "Chat info")}
+          title={
+            chat.leadOnly
+              ? t("团队信息", "Team info")
+              : group
+                ? t("群聊信息", "Group info")
+                : t("聊天信息", "Chat info")
+          }
           close={() => setDetails(false)}
         >
           <div className="bc-profile">
-            <BotAvatar people={chat.people} />
+            <BotAvatar people={chat.leadOnly ? chat.people.slice(0, 1) : chat.people} />
             <strong>
               {chat.title}
               {number}
@@ -755,6 +816,8 @@ export function BotBubble({
 }) {
   const t = useCopy();
   const exchange = chat.receipts && teamExchange(item, chat.receipts);
+  if (chat.activityHidden && (exchange || item.type === "toolCall" || item.type === "subAgent"))
+    return null;
   const sender = exchange?.sender;
   if (!exchange && item.type === "subAgent" && item.agentId?.startsWith("session-message-"))
     return (
@@ -800,6 +863,12 @@ export function BotBubble({
           <div className="bc-exchange" data-kind={exchange.status}>
             {failed && <strong>{t("未完成", "Not completed")}</strong>}
             {exchange.body || (!failed && t("成员已回复", "Member replied"))}
+            {exchange.handoff && (
+              <details className="bc-handoff">
+                <summary>{t("交接背景", "Handoff")}</summary>
+                {exchange.handoff}
+              </details>
+            )}
             {exchange.immediate && (
               <p>
                 {exchange.target?.label} {exchange.immediate}

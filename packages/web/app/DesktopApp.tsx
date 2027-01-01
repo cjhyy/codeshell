@@ -7,6 +7,7 @@ import {
   type MobileSessionCreateTarget,
 } from "../src/hooks/useRemoteApp.js";
 import { hostOwnedComposerIntents } from "../src/hooks/turnQueueState.js";
+import { RelayHeader } from "./BotWorkspace.js";
 import { useBotDraftList } from "../src/hooks/useBotDraftList.js";
 import { sessionModelRow, sessionRowModel } from "../src/hooks/sessionModel.js";
 import { remoteDeviceCredential } from "../src/lib/accountRelaySession.js";
@@ -1250,7 +1251,10 @@ export function useDesktopController(
     ],
     approvalCount: (id) => app.approvals.filter((approval) => approval.sessionId === id).length,
     approvalContent: app.approvals.map((approval) => (
-      <DesktopApproval key={approval.requestId} approval={approval} app={app} />
+      <React.Fragment key={JSON.stringify([approval.sessionId, approval.requestId, approval.generation])}>
+        {approval.relayedBy && <RelayHeader chat={botList?.current} sessionId={approval.sessionId} />}
+        <DesktopApproval approval={approval} app={app} />
+      </React.Fragment>
     )),
     error: error || app.notice || "",
     clearError: () => setError(""),

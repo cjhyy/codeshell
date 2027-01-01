@@ -23,6 +23,9 @@ export type BotChat = {
    * the same person's private chat history. */
   parentGroup?: { sessionId: string; title: string };
   tasks?: BotTask[];
+  leadOnly?: true;
+  activityHidden?: boolean;
+  toggleActivity?(): void;
   key: string;
   kind: "direct" | "group";
   title: string;
@@ -51,7 +54,7 @@ export type BotChat = {
 
 /** Only presentation data for already held messages. No directory rows,
  * drafts, member controls or implicit permission to open a conversation. */
-export type BotTranscript = Pick<BotChat, "people" | "receipts">;
+export type BotTranscript = Pick<BotChat, "people" | "receipts" | "activityHidden">;
 export type BotFilter = "all" | "direct" | "group";
 export type BotDraft = {
   sessionId: string;
@@ -65,7 +68,9 @@ export const botSize = DIGITAL_HUMAN_TEAM_MEMBER_MAX;
 export const templateChoice = (
   { id, revision, members }: BotTemplate,
   contacts: readonly BotContact[],
+  leadOnly = false,
 ): BotStart => ({
+  ...(leadOnly && { leadOnly: true as const }),
   kind: "team",
   id,
   revision,
@@ -80,6 +85,31 @@ export function botPending(row?: SessionDirectoryEntry) {
 
 export function botWaiting(chat: BotChat) {
   return chat.tasks?.filter((task) => botPending(task.row) > 0) ?? [];
+}
+
+/** A team name or profile match cannot route a prompt. Use only the
+ * validated open group and its registered, authorized member Sessions. */
+export function relayMember(chat: BotChat | undefined, sessionId?: string) {
+  const lead = chat?.row;
+  if (
+    !sessionId ||
+    !chat?.active ||
+    !chat.leadOnly ||
+    !lead ||
+    lead.team?.role !== "lead" ||
+    chat.receipts?.leadSessionId !== lead.sessionId
+  )
+    return;
+  return chat.tasks?.find(
+    ({ row }) =>
+      row.sessionId === sessionId &&
+      row.team?.role === "member" &&
+      row.team.id === lead.team?.id &&
+      row.hostId === lead.hostId &&
+      row.projectId === lead.projectId &&
+      row.archivedAt === undefined &&
+      chat.receipts?.roster.some((actor) => actor.sessionId === sessionId),
+  );
 }
 
 /** Keep only one short line for the list, never filenames or attachment data. */
@@ -212,6 +242,7 @@ export function groupChoice(
   picks: string[],
   lead: string,
   contacts: BotContact[],
+  leadOnly = false,
 ): BotStart | undefined {
   const members = Array.from(new Set(picks));
   if (members.length < 2 || members.length > botSize || !members.includes(lead)) return;
@@ -226,6 +257,7 @@ export function groupChoice(
   if (name && name.length <= botNameLimit)
     return {
       kind: "group",
+      ...(leadOnly && { leadOnly: true as const }),
       members,
       lead,
       name,
@@ -369,6 +401,7 @@ export function projectChats({
     chats.push({
       key: "group:" + row.sessionId,
       tasks,
+      ...(active && group?.leadOnly && { leadOnly: group.leadOnly }),
       kind: "group",
       row,
       title: row.titleSource !== "custom" && active && group ? group.name : row.title,
@@ -399,6 +432,7 @@ export function projectChats({
         : catalog.teams.find((t) => t.id === start.id && t.revision === start.revision);
     chats.push({
       key: "group:" + activeId,
+      ...(start.leadOnly && { leadOnly: start.leadOnly }),
       kind: "group",
       title: team?.name ?? draft?.title ?? "Bot",
       people: team
@@ -437,7 +471,7 @@ export function matchingChats(chats: BotChat[], filter: BotFilter, query: string
 /** Use profile names only as local selection keys. The Host alone knows
  * dormant addresses and resolves the submitted text against its sealed plan. */
 export function chatMentions(chat: BotChat, text: string, unavailable: string[]) {
-  if (chat.kind !== "group" || chat.stepCount || chat.people.length < 2) return;
+  if (chat.kind !== "group" || chat.leadOnly || chat.stepCount || chat.people.length < 2) return;
   const team = profileMentionRoster(
     chat.people.map(({ name, label }) => ({ profileName: name, label })),
   );

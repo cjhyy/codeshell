@@ -212,6 +212,7 @@ export function HubSessionTranscript({
             return <HubItemView key={key} item={row.item} context={context} />;
           case "steps":
           case "changes": {
+            if (bot?.activityHidden) return null;
             const View = row.kind === "steps" ? Steps : Changes;
             return (
               <View

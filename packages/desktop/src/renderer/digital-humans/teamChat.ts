@@ -16,6 +16,8 @@ export function activeFilter(page: TeamPanelPage | undefined) {
 export type TeamComposer = (insert: { mention: string } | { prompt: string }) => void;
 
 export interface TeamChat extends TeamPresentation {
+  activityHidden?: boolean;
+  toggleActivity?(): void;
   page?: TeamPanelPage;
   progress?: TeamProgress;
   reportProgress(value: TeamProgress | undefined): void;

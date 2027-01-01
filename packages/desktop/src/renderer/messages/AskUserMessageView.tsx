@@ -50,12 +50,20 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
   const timeoutDefault = recommendedAnswer(message);
   const [keepWaitingState, setKeepWaitingState] = useState<"idle" | "pending" | "failed">("idle");
   const keepWaitingRef = useRef(false);
+  const extending = useRef<Promise<void> | undefined>(undefined);
+  const activePrompt = useRef<symbol | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    activePrompt.current = Symbol();
+    return () => {
+      activePrompt.current = undefined;
+    };
+  }, [message.requestId, message.engineSessionId, message.answer]);
   /** Codex-style: any engagement with the card stops the auto-continue clock. */
   const keepWaiting = (): void => {
     if (!countdownActive || keepWaitingRef.current || !onKeepWaiting) return;
     keepWaitingRef.current = true;
     setKeepWaitingState("pending");
-    void onKeepWaiting(message).then(
+    extending.current = onKeepWaiting(message).then(
       () => setKeepWaitingState("idle"),
       () => {
         keepWaitingRef.current = false;
@@ -135,6 +143,13 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
     setSubmitFailed(null);
     void (async () => {
       try {
+        // Core serializes these operations on the original request. A fast
+        // Enter can arrive while typing has just extended the same deadline.
+        if (extending.current) {
+          const prompt = activePrompt.current;
+          await extending.current;
+          if (!prompt || activePrompt.current !== prompt) return;
+        }
         const origin = message.engineSessionId
           ? { engineSessionId: message.engineSessionId }
           : undefined;

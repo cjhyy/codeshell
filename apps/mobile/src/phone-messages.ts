@@ -733,6 +733,7 @@ const messages = {
   incomingTask: ["转入的任务", "Incoming task"],
   botDirect: ["单聊", "Direct chat"],
   botGroup: ["群聊", "Group chat"],
+  botTeam: ["只和团长聊", "Lead only"],
   botMembers: ["{count} 人群聊", "Group of {count}"],
   messageCodeshell: ["给 CodeShell 发消息", "Message CodeShell"],
   messageInput: ["消息输入框", "Message input"],

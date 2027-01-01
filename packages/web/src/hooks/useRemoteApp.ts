@@ -1,3 +1,4 @@
+import { botWaiting, relayMember, type BotChat } from "../lib/botChats.js";
 import { useBotMessages } from "./useBotMessages.js";
 import { useBotChats } from "./useBotChats.js";
 import type { BotStart } from "@cjhyy/code-shell-core/session-v2";
@@ -196,6 +197,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     ),
   );
   const observeSubagents = subagents.observe;
+  const relayChat = useRef<BotChat | undefined>(undefined);
+  const [relayRefresh, setRelayRefresh] = useState(0);
   const approvalsRef = useRef(approvals);
   approvalsRef.current = approvals;
   const submittingAsyncApprovalsRef = useRef(new Set<string>());
@@ -614,7 +617,15 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     // so the request the user sees belongs to the conversation they're driving.
     if (activeRoomIdRef.current) return; // rooms don't surface chat approvals
     if (a.sessionId) {
-      if (boundSessionRef.current && a.sessionId !== boundSessionRef.current) return;
+      if (boundSessionRef.current && a.sessionId !== boundSessionRef.current) {
+        if (relayChat.current?.row?.sessionId !== boundSessionRef.current ||
+            !relayMember(relayChat.current, a.sessionId)) return;
+        const lead = relayChat.current.row;
+        if (!lead?.team) return;
+        a = { ...a, relayedBy: {
+          sessionId: lead.sessionId, teamId: lead.team.id, projectId: lead.projectId, hostId: lead.hostId,
+        }};
+      }
       // A pending creation owns the unbound view; only its acceptance binds it.
       if (!boundSessionRef.current && pendingCreateRef.current) return;
       if (!boundSessionRef.current) {
@@ -623,6 +634,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
     }
     setApprovals((prev) => {
+      // A relay must not replace another producer's decision with the same request id.
+      if (prev.some((p) => (p.relayedBy || a.relayedBy) && p.requestId === a.requestId &&
+          approvalRouteKey(p) !== approvalRouteKey(a))) return prev;
       const existing = prev.find((p) => approvalRouteKey(p) === approvalRouteKey(a));
       if (existing?.offline) return prev.map((p) => (p === existing ? a : p));
       if (!existing) return [...prev.filter((p) => p.requestId !== a.requestId), a];
@@ -1289,6 +1303,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             // The decision did not reach Core. The request may still be
             // pending there; an authoritative resync replays its card.
             if (submittedApprovalsRef.current.delete(event.approvalId)) {
+              // The lead's own resync cannot replay another producer's card.
+              if (relayChat.current) setRelayRefresh(n => n + 1);
               requestActiveResyncRef.current();
             }
           }
@@ -1923,6 +1939,27 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       ? { start: unusedBot.bot, sessionId: unusedBot.sessionId, projectId: unusedBot.target.projectId, title: unusedBot.botTitle }
       : undefined,
   });
+  const leadChat = bots.current?.leadOnly && bots.current.row?.sessionId === activeSessionId &&
+    workRead.selection?.sessionId === activeSessionId && workRead.selection?.phase === "ready" &&
+    workRead.selection.bound && socket.status === "online" && !activeRoomId ? bots.current : undefined;
+  const waitingMembers = leadChat ? botWaiting(leadChat) : [];
+  const relayKey = JSON.stringify(waitingMembers.map(({row}) =>
+    [row.sessionId, row.pendingApprovals, row.pendingQuestions]));
+  useLayoutEffect(() => { relayChat.current = leadChat; });
+  useEffect(() => {
+    const lead = leadChat?.row;
+    setApprovals(prev => {
+      const next = prev.filter(a => !a.relayedBy ||
+        (a.relayedBy.sessionId === lead?.sessionId && !!relayMember(leadChat, a.sessionId)));
+      return next.length === prev.length ? prev : next;
+    });
+    // A request may have arrived before the first membership snapshot or
+    // while this viewer was away. Do not select the member or change drafts.
+    if (lead) for (const {row} of waitingMembers) {
+      if (relayMember(leadChat, row.sessionId))
+        void sessionReads.queueClient.botGroup(lead, row).catch(() => {});
+    }
+  }, [sessionReads, socket.connectionGeneration, bots.epoch, leadChat?.key, relayKey, relayRefresh]);
   const shownSelection = useBotMessages(sessionReads.queueClient, workRead.selection, bots.current);
   const sendChat = useCallback<RemoteApp["sendChat"]>(
     (input) => {
@@ -2364,9 +2401,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         return;
       }
       if (a.asynchronous && submittingAsyncApprovalsRef.current.has(requestId)) return;
-      const sent = socket.send(sessionApproval(a, {
+      const sent = socket.send({ relay: a.relayedBy, ...sessionApproval(a, {
         ...opts, approved: decision === "approve",
-      }).paired());
+      }).paired() });
       if (!sent) return;
       if (a.asynchronous) {
         // Keep the card until the worker accepts this late answer. A rejected
@@ -2402,7 +2439,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         );
         pending.set(requestId, { route: approvalRouteKey(a), resolve: done, reject: settle });
         // Core republishes the request without a deadline; addApproval settles it.
-        const sent = socket.send(sessionApproval(a, "keepWaiting").paired());
+        const sent = socket.send({ relay: a.relayedBy, ...sessionApproval(a, "keepWaiting").paired() });
         if (!sent) settle(new Error(t("mobile.notice.waitOffline")));
       });
     },
@@ -2718,7 +2755,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     projects,
     activeRoom,
     activeRoomId,
-    approvals,
+    approvals: approvals.filter((a) => !a.relayedBy ||
+      (a.relayedBy.sessionId === activeSessionId && !!relayMember(leadChat, a.sessionId))),
     roomAttention,
     roomApprovalReview: { ...roomReview, close: closeRoomReview },
     subagents,

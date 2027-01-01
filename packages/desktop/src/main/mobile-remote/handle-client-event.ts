@@ -100,6 +100,13 @@ export interface OrchestratorCtx extends SessionInputDispatchContext {
   remote: RemoteHostManager;
   roomManager?: RoomManager;
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
+  verifyRelay?: (input: {
+    deviceId: string;
+    viewerId: string;
+    relay: NonNullable<Extract<AuthenticatedMobileClientEvent, { type: "approval.respond" }>["relay"]>;
+    sessionId: string;
+    signal: AbortSignal;
+  }) => Promise<boolean>;
   pendingApprovals: Pick<MobileApprovalAccess, "find" | "pendingSessions">;
   /** Desktop's local log of people's decisions. Recording never changes a decision. */
   approvalLog: PhoneApprovalLog;
@@ -687,9 +694,33 @@ export async function handleClientEvent(
       });
     return;
   }
+  // The relay never selects a different Session. Fence this exact viewer before
+  // reading the worker, then recheck membership and the fence just before use.
+  const relayApproval = async (
+    command: Extract<AuthenticatedMobileClientEvent, { type: "approval.respond" | "approval.keepWaiting" }>,
+  ) => {
+    const { viewerId, deviceId, sessionId, relay } = command;
+    const commands = ctx.externalCommands;
+    if (!viewerId || !deviceId || !sessionId || !relay || !commands || !ctx.verifyRelay ||
+        sessionId === relay.sessionId ||
+        (command.type === "approval.respond" && (command.pathScope || (command.scope && command.scope !== "once"))))
+      return;
+    const selection = commands.captureSelectedAuthority(viewerId, deviceId, relay.sessionId);
+    if (commands.isExternal(relay.sessionId, viewerId) || commands.isExternal(sessionId)) return;
+    const pending = await ctx.pendingApprovals.find(sessionId, command.approvalId);
+    if (!pending || pending.connectionId !== command.connectionId || pending.generation !== command.generation)
+      return;
+    if (!await ctx.verifyRelay({ viewerId, deviceId, sessionId, relay, signal: selection.signal })) return;
+    return { pending, current: () => {
+      try {
+        selection.assertCurrent();
+        return !commands.isExternal(relay.sessionId, viewerId) && !commands.isExternal(sessionId);
+      } catch { return false; }
+    }};
+  };
   if (event.type === "approval.respond") {
     const selectedSessionId = resolveSessionId(event.sessionId);
-    if (ctx.externalCommands?.isExternal(selectedSessionId, event.viewerId)) {
+    if (!event.relay && ctx.externalCommands?.isExternal(selectedSessionId, event.viewerId)) {
       try {
         const settled = await ctx.externalCommands.respondApproval(
           event.viewerId,
@@ -717,11 +748,12 @@ export async function handleClientEvent(
       return;
     }
     const sessionId = selectedSessionId;
-    const pending = await ctx.pendingApprovals.find(sessionId, event.approvalId);
+    const relay = event.relay ? await relayApproval(event).catch(() => undefined) : undefined;
+    const pending = event.relay ? relay?.pending : await ctx.pendingApprovals.find(sessionId, event.approvalId);
     if (event.viewerId && deviceId && !ctx.remote.hasAuthenticatedViewer(event.viewerId, deviceId))
       return;
     if (
-      !pending ||
+      !pending || (relay && !relay.current()) ||
       (event.connectionId !== undefined && event.connectionId !== pending.connectionId) ||
       (event.generation !== undefined && event.generation !== pending.generation)
     ) {
@@ -784,13 +816,14 @@ export async function handleClientEvent(
   }
   if (event.type === "approval.keepWaiting") {
     const sessionId = resolveSessionId(event.sessionId);
-    const pending = ctx.externalCommands?.isExternal(sessionId, event.viewerId)
+    const relay = event.relay ? await relayApproval(event).catch(() => undefined) : undefined;
+    const pending = event.relay ? relay?.pending : ctx.externalCommands?.isExternal(sessionId, event.viewerId)
       ? undefined
       : await ctx.pendingApprovals.find(sessionId, event.approvalId);
     if (event.viewerId && deviceId && !ctx.remote.hasAuthenticatedViewer(event.viewerId, deviceId))
       return;
     if (
-      !pending ||
+      !pending || (relay && !relay.current()) ||
       (event.connectionId !== undefined && event.connectionId !== pending.connectionId) ||
       (event.generation !== undefined && event.generation !== pending.generation)
     ) {

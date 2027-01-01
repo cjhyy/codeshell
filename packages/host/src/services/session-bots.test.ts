@@ -80,6 +80,24 @@ test("a pasted mention limits delivery even without a space or with a full-width
   }
 });
 
+test("the lead handles a team's conversation, including apparent mentions", () => {
+  const fields = prepareBotTurn({
+    ...draft,
+    choice: { ...group, leadOnly: true },
+    text: "请 @web 核对",
+  });
+  const plan = fields.sessionMessagePlan!;
+  expect(plan.group?.leadOnly).toBe(true);
+  expect(fields.sessionBrief).toContain("不得代替用户授权");
+  expect(fields.sessionBrief).toContain("handoff");
+  expect(fields.sessionMessageTargets).toHaveLength(2);
+  expect(validSessionMessagePlan(plan, "lead")).toBe(true);
+  for (const leadOnly of [1, "true", false])
+    expect(() =>
+      prepareBotTurn({ ...draft, text: "任务", choice: { ...group, leadOnly } }),
+    ).toThrow();
+});
+
 test("a launch seals a lead-first, disambiguated roster, and only a named peer receives a target", () => {
   const text = "请 @工程师·web，检查这个版本";
   const fields = prepareBotTurn({ ...draft, choice: group, text });

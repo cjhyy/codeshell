@@ -19,7 +19,10 @@ const actor = z.strictObject({ profileName: profile, label });
 
 /** The order is the lead, followed by the peers in plan.members order.
  * No Session ids, private prompts, credentials, model settings or paths. */
+// Per-launch, independent of the reusable team's roster and workflow.
+const leadOnly = z.literal(true).optional();
 export const botGroup = z.strictObject({
+  leadOnly,
   name,
   roster: z.array(actor).min(DIGITAL_HUMAN_TEAM_MEMBER_MIN).max(DIGITAL_HUMAN_TEAM_MEMBER_MAX),
   steps: z
@@ -65,8 +68,15 @@ const expectedLabels = z
 /** A choice on an ordinary first input. The Host binds the actual Sessions. */
 export const botStart = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("direct"), profile }),
-  z.strictObject({ kind: z.literal("group"), name, members, lead: profile, expectedLabels }),
-  z.strictObject({ kind: z.literal("team"), id: profile, revision, expectedLabels }),
+  z.strictObject({
+    kind: z.literal("group"),
+    name,
+    members,
+    lead: profile,
+    expectedLabels,
+    leadOnly,
+  }),
+  z.strictObject({ kind: z.literal("team"), id: profile, revision, expectedLabels, leadOnly }),
 ]);
 export type BotStart = z.infer<typeof botStart>;
 export const botInput = z.union([
@@ -90,7 +100,14 @@ export function botDirectoryMethod(id: z.ZodString, sessionId: z.ZodString) {
         offset: offset.optional(),
         revision: revision.optional(),
       }),
-      z.strictObject({ ...scope, kind: z.literal("group"), sessionId }),
+      z.strictObject({
+        ...scope,
+        kind: z.literal("group"),
+        sessionId,
+        // A paired viewer can request a replay of an already listed peer's
+        // pending cards without making that peer its selected Session.
+        relayFor: z.strictObject({ teamId: id, sessionId }).optional(),
+      }),
     ]),
     result: z.discriminatedUnion("kind", [
       z.strictObject({

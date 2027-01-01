@@ -52,6 +52,8 @@ export async function checkPairedBots({
   roles,
   privatePrompt,
   privateAnswer,
+  leadOnly,
+  approvedCommand,
   memberQuestion,
   goal,
   scopedReply,
@@ -133,6 +135,77 @@ export async function checkPairedBots({
     const sheet = page.locator("dialog.bc-sheet");
     await sheet.locator("input").first().fill("注册体验优化");
     for (const role of Object.values(roles)) await sheet.getByText(role, { exact: true }).click();
+    if (leadOnly) {
+      await sheet.getByRole("button", { name: "只和团长聊", exact: true }).click();
+      await shot("lead-create");
+      await button("与团长开始对话").click();
+      await button("协作记录").waitFor();
+      assert.equal(await button("选择回复成员").count(), 0);
+      await box.fill(goal);
+      await button("发送").click();
+      release();
+      const relay = page.locator("[data-bot-relay]").filter({ hasText: roles.web });
+      await relay.waitFor({ timeout: 45000 });
+      const card = page
+        .locator(".approval:visible")
+        .filter({ hasText: memberQuestion?.prompt ?? approvedCommand });
+      await card.waitFor();
+      assert.equal(await page.locator(".bc-exchange").count(), 0);
+      await box.fill("等团长汇总");
+      await shot("web-relay");
+      // A fresh view must recover the member's card without selecting the member.
+      await disconnect(async () => {
+        await page.locator(".bc-list .bc-note[role=status]").waitFor();
+      });
+      await relay.waitFor({ timeout: 30000 });
+      await card.waitFor();
+      if (process.argv[5] && memberQuestion) {
+        await verifyExpo({
+          browser,
+          win,
+          evidence,
+          errors,
+          decision,
+          privateAnswer,
+          roles,
+          dist: resolve(process.argv[5]),
+          memberQuestion,
+        });
+      } else if (memberQuestion) {
+        await card.locator(".approval-answer").fill(memberQuestion.answer);
+        await card.getByRole("button", { name: "一直等" }).waitFor({ state: "hidden" });
+        assert.equal(await card.locator('[role="alert"]').count(), 0);
+        await card.getByRole("button", { name: "回答", exact: true }).click();
+      } else {
+        await card.getByRole("button", { name: "仅本次允许", exact: true }).click();
+      }
+      await card.waitFor({ state: "hidden" });
+      await page
+        .locator(".messages")
+        .getByText(decision, { exact: false })
+        .first()
+        .waitFor({ timeout: 45000 });
+      assert.equal(await box.inputValue(), "等团长汇总");
+      assert.equal(await page.locator(".bc-exchange").count(), 0);
+      await shot("web-leader");
+      await page.locator("button.bc-title").click();
+      const details = page.getByRole("dialog", { name: "团队信息" });
+      await details.getByText("由团长转达提问与审批").waitFor();
+      assert.equal(await details.locator("[data-bot-task], .bc-people button").count(), 0);
+      await shot("web-team");
+      await page.keyboard.press("Escape");
+      await details.waitFor({ state: "hidden" });
+      await button("协作记录").click();
+      await page.locator(".bc-handoff summary").click();
+      await shot("web-handoff");
+      const group = await openRegisteredGroup(win);
+      await win.locator('[data-navigation-mode="bot"]').click();
+      await group.locator('[data-team-activity][aria-expanded="false"]').waitFor();
+      await group.getByText(decision).first().waitFor();
+      await shot("web-activity");
+      assert.deepEqual(errors, []);
+      return;
+    }
     await button("开始群聊").click();
     await button("选择回复成员").click();
     await sheet.getByText(roles.web, { exact: true }).click();
@@ -268,6 +341,7 @@ async function verifyExpo({
   privateAnswer,
   roles,
   dist,
+  memberQuestion,
 }) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -323,6 +397,25 @@ async function verifyExpo({
     await phone.evaluate(() => document.fonts.ready);
     await capture("contacts");
     await button("注册体验优化").click();
+    if (memberQuestion) {
+      await phone
+        .getByText(memberQuestion.prompt, { exact: false })
+        .first()
+        .waitFor({ timeout: 25000 });
+      await phone.getByText("代为转达 · ", { exact: false }).first().waitFor();
+      await phone.getByPlaceholder("输入回答").fill(memberQuestion.answer);
+      await phone.getByText("一直等", { exact: true }).waitFor({ state: "hidden" });
+      assert.equal(await phone.getByText("没能改为一直等", { exact: false }).count(), 0);
+      await capture("lead-request");
+      await phone.getByText("发送", { exact: true }).first().click();
+      await phone.getByText(decision, { exact: false }).first().waitFor({ timeout: 45000 });
+      assert.equal(await button("选择回复成员").count(), 0);
+      await capture("leader");
+      await phone.getByText("协作记录", { exact: true }).first().click();
+      await phone.getByText("交接背景", { exact: true }).first().waitFor();
+      await capture("handoff");
+      return;
+    }
     await phone.getByText(decision, { exact: false }).first().waitFor();
     await button("选择回复成员").waitFor();
     await phone.getByText("已复现。输错一次验证码", { exact: false }).first().waitFor();

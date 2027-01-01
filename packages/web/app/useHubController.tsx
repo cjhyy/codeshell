@@ -45,6 +45,8 @@ import { captureApiScope, type ApiScope } from "./api-context.js";
 import { HubQuickChat } from "./HubQuickChat.js";
 import { useBotChats } from "../src/hooks/useBotChats.js";
 import { useBotDraftList } from "../src/hooks/useBotDraftList.js";
+import { RelayHeader } from "./BotWorkspace.js";
+import { relayMember } from "../src/lib/botChats.js";
 import type { BotDraft } from "../src/lib/botChats.js";
 import { hubInput, useHubQueue } from "./hub-session/queue.js";
 import { HubSessionLink } from "./hub-session/link.js";
@@ -1416,10 +1418,11 @@ export function useHubController({
     // Keep unanswered form state for each request while other sessions are open.
     // A resolution removes its card; changing the selected session only hides it.
     approvalContent: Object.values(approvalState).map((a) => (
+      <React.Fragment key={JSON.stringify([a.payload.sessionId,a.payload.requestId])}>
+      <RelayHeader chat={bots.current} sessionId={a.payload.sessionId} />
       <HubApprovalCard
-        key={a.payload.requestId}
         payload={a.payload}
-        hidden={!!a.payload.sessionId && a.payload.sessionId !== activeId}
+        hidden={!!a.payload.sessionId && a.payload.sessionId !== activeId && !relayMember(bots.current,a.payload.sessionId)}
         onDecide={decide}
         onKeepWaiting={keepWaiting}
         busy={
@@ -1428,6 +1431,7 @@ export function useHubController({
         }
         connected={connection === "open"}
       />
+      </React.Fragment>
     )),
     workerNote,
     replayNote,

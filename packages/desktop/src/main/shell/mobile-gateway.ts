@@ -166,6 +166,9 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     signal: AbortSignal,
   ) => mobileOrchestrator.captureSessionV2Input(viewer, device, key, signal);
   const queueViews = new WeakSet<AbortSignal>();
+  // A phone may type and send before the worker acknowledges cancelling
+  // the countdown. Serialize only that viewer's exact pending request.
+  const extending = new Map<string, Promise<void>>();
   const quickView = phoneQuickChatView({
     capture: (...args) => mobileOrchestrator.captureDirectoryWrite(...args),
     read: (input, signal) => desktopHost.callBusiness("mobile/sessionV2Read", input, signal),
@@ -258,7 +261,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
               return { error: { code: -32010, message: "Session write authority unavailable" } };
             }
           }
-          return desktopHost.callBusiness(
+          const read = () => desktopHost.callBusiness(
             "mobile/sessionV2Read",
             {
               deviceId,
@@ -271,6 +274,33 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
             },
             lifetime,
           );
+          if (method === "session-v2/sessions/bots" && input.viewerId) {
+            const request = sessionV3[method].params.safeParse(params);
+            if (request.success && request.data.kind === "group" && request.data.relayFor) {
+              const { relayFor, sessionId } = request.data;
+              // Recheck membership and grant after the asynchronous snapshot.
+              // Replay only to the same authenticated viewer, never broadcast or rebind.
+              try {
+                const selection = await quickView.captureForRead(input.viewerId, deviceId, sessionId, lifetime);
+                const first = await read();
+                if ("error" in first) return first;
+                selection.assertCurrent();
+                const lines = await pendingMobileApprovals.replayLines(relayFor.sessionId);
+                const reply = await read();
+                if ("error" in reply) return reply;
+                const parsed = sessionV3[method].result.safeParse(reply.result);
+                selection.assertCurrent();
+                if (parsed.success && parsed.data.kind === "group" && parsed.data.sessionId === sessionId &&
+                    parsed.data.group?.leadOnly && parsed.data.teamId === relayFor.teamId && !lifetime.aborted &&
+                    mobileRemote.hasAuthenticatedViewer(input.viewerId, deviceId))
+                  for (const line of lines) mobileRemote.sendRawToViewer(input.viewerId, line);
+                return reply;
+              } catch {
+                return { error: { code: -32010, message: "Team selection unavailable" } };
+              }
+            }
+          }
+          return read();
         }
         return submitPhoneSessionInput(
           {
@@ -381,6 +411,33 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       // per-socket viewer id. Device state/replies remain shared per phone, while
       // transcript ownership follows the exact tab that subscribed.
       const command = event as AuthenticatedMobileClientEvent;
+      if ((command.type === "approval.keepWaiting" || command.type === "approval.respond") &&
+          command.relay && command.viewerId && command.deviceId) {
+        const { viewerId, deviceId, relay } = command;
+        const key = JSON.stringify([deviceId, viewerId, relay.sessionId, relay.teamId, command.sessionId,
+          command.approvalId, command.connectionId, command.generation]);
+        const pending = extending.get(key);
+        if (command.type === "approval.keepWaiting") {
+          if (pending) return pending;
+          const request = mobileOrchestrator.handleMobileClientEvent(command);
+          extending.set(key, request);
+          try { await request; } finally { extending.delete(key); }
+          return;
+        }
+        if (pending) {
+          try {
+            const lead = mobileOrchestrator.captureDirectoryWrite(viewerId, deviceId, relay.sessionId);
+            await pending.catch(() => {});
+            lead.assertCurrent();
+          } catch {
+            if (mobileRemote.hasAuthenticatedViewer(viewerId, deviceId))
+              mobileRemote.sendToViewer(viewerId, {
+                type: "error", approvalId: command.approvalId, message: "团队对话已切换，请核对后重试。",
+              });
+            return;
+          }
+        }
+      }
       const verified = mobileOrchestrator.handleMobileClientEvent(command);
       if (command.type === "session.select" && command.viewerId)
         await quickView.selecting(command.viewerId, verified);
@@ -524,6 +581,19 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     terminals: remoteTerminals,
     uploads: mobileUploads,
     pendingApprovals: pendingMobileApprovals,
+    async verifyRelay({ deviceId, viewerId, sessionId, relay, signal }) {
+      const { teamId, ...lead } = relay;
+      const method = "session-v2/sessions/bots";
+      const reply = await desktopHost.callBusiness("mobile/sessionV2Read", {
+        deviceId, viewerId, sessionVersion: 3, method,
+        params: { kind: "group", ...lead, relayFor: { teamId, sessionId } },
+      }, signal);
+      if ("error" in reply) return false;
+      const result = sessionV3[method].result.safeParse(reply.result);
+      return result.success && result.data.kind === "group" && result.data.group?.leadOnly === true &&
+        result.data.teamId === teamId && result.data.sessionId === lead.sessionId &&
+        result.data.projectId === lead.projectId && result.data.hostId === lead.hostId;
+    },
     approvalLog: phoneApprovalLog({
       callBusiness: desktopHost.callBusiness,
       devices: mobileDevices,

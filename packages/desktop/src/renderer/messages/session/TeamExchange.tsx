@@ -204,6 +204,7 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
   const [expanded, setExpanded] = useState(false);
   const anchor = useAnchoredLayoutChange();
   const { sender, target, report, failure, body, immediate, status } = entry;
+  if (useTeamChat()?.activityHidden) return null;
   const failed = status === "failed";
   const cancelled = status === "cancelled";
   const label = t("digitalHumans.chat.details");
@@ -269,6 +270,14 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
       {target ? (
         <div className="mt-1 border-l-2 border-border/80 pl-3 text-[13px] leading-[1.65] text-muted-foreground">
           <MessageText text={body} />
+          {entry.handoff && (
+            <details data-team-handoff="" className="mt-1 min-w-0 break-words">
+              <summary className="cursor-pointer text-xs font-medium text-primary">
+                {t("digitalHumans.chat.handoff")}
+              </summary>
+              <MessageText text={entry.handoff} />
+            </details>
+          )}
           {entry.refusal && (
             <p className="mt-1 text-xs text-status-warn">
               {t(`digitalHumans.chat.${entry.refusal}`)}

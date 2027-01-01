@@ -73,6 +73,8 @@ function Conversation({
   const trigger = useRef<HTMLElement | null>(null);
   const restoreTrigger = useRef(false);
   const [split, setSplit] = useState(false);
+  const bot = React.useContext(BotChatContext);
+  const [activity, setActivity] = useState(false);
   const [selected, setSelected] = useState<TeamPanelPage>();
   const [progress, reportProgress] = useState<TeamChat["progress"]>();
   const focusOpener = () => {
@@ -106,6 +108,12 @@ function Conversation({
 
   const chat: TeamChat = {
     ...data,
+    ...(bot &&
+      data.team.leadOnly &&
+      data.active.lead && {
+        activityHidden: !activity,
+        toggleActivity: () => setActivity((shown) => !shown),
+      }),
     models,
     page,
     progress: data.active.lead ? progress : undefined,
@@ -126,6 +134,7 @@ function Conversation({
       if (split) focusOpener();
     },
     select(id) {
+      if (bot && data.team.leadOnly && data.active.lead && id !== data.lead.sessionId) return;
       if (id !== data.lead.sessionId && !data.members.some((m) => m.sessionId === id)) return;
       setSelected(undefined);
       if (id !== data.active.sessionId) onSelect(id);
@@ -144,6 +153,7 @@ function Conversation({
     <TeamChatContext.Provider value={chat}>
       <div
         ref={root}
+        data-lead-only={chat.activityHidden || undefined}
         data-team-conversation={data.active.lead ? "group" : "private"}
         className="@container/team flex min-h-0 min-w-0 flex-1 flex-col"
       >
