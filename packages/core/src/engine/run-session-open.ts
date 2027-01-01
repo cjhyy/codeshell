@@ -177,7 +177,8 @@ export function openRunSession(
         ...(typeof capture === "string" && {
           proof: {
             id: capture,
-            origin: args.origin === "automation" ? "automation" : "desktop",
+            origin: options?.trigger === "host_message" && options.sessionMessageOrigin === "hub"
+              ? "hub" : args.origin === "automation" ? "automation" : "desktop",
             runtime: "native",
           },
         }),

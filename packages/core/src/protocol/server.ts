@@ -1235,6 +1235,7 @@ export class AgentServer {
       // Only a newly materialized peer can acquire the launch's display group.
       sessionMessageTeamId: targetAlreadyExists ? undefined : input.teamId,
       captureSessionV2Creation: creation?.proofId,
+      sessionMessageOrigin: creation && !this.workspaceBridgeEnabled ? "hub" : undefined,
       sessionMessageTargets: input.catalog,
       trigger: "host_message",
       ...admittedTurnOpts(admitted),

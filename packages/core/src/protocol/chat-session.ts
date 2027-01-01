@@ -92,6 +92,8 @@ export interface TurnOpts {
   sessionBrief?: string;
   sessionMessagePlan?: import("../types.js").SessionState["sessionMessagePlan"];
   sessionMessageTeamId?: string;
+  /** Private Host origin of a newly materialized group member. */
+  sessionMessageOrigin?: "hub";
   onContextArchived?: EngineRunOptions["onContextArchived"];
   /** Archive history before this turn at the engine's pre-model safe point. */
   archiveBeforeCurrentTurn?: {
@@ -904,6 +906,7 @@ export class ChatSession {
         sessionBrief: next.opts.sessionBrief,
         sessionMessagePlan: next.opts.sessionMessagePlan,
         sessionMessageTeamId: next.opts.sessionMessageTeamId,
+        sessionMessageOrigin: next.opts.sessionMessageOrigin,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
         onContextArchived: next.opts.onContextArchived,
         attachments: next.opts.attachments,

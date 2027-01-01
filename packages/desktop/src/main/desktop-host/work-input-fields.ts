@@ -15,6 +15,8 @@ const NATIVE_FIELDS: readonly string[] = [
   "profileChoice",
   "sessionBrief",
   "sessionMessagePlan",
+  "botDraft",
+  "botReply",
   "sessionMessageTargets",
   "attachments",
   "model",

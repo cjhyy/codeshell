@@ -2705,3 +2705,43 @@ test("an unfinished turn cannot supply a Bot list preview", async () => {
   c.disconnect();
   expect(c.cachedReplyExcerpt(row)).toBeUndefined();
 });
+
+test("Bot catalog binds every page to the current Host, revision and project grant", async () => {
+  const wire = new Wire();
+  const c = await setup(wire, true);
+  const result = { kind: "catalog", hostId: "h", projectId: "p", revision: "012", teams: [] };
+  const first = { ...result, contacts: [{ name: "a", label: "A" }], next: 1 };
+  const next = { ...result, contacts: [{ name: "b", label: "B" }] };
+  wire.handlers["sessions/bots"] = ({ offset }) => offset ? next : first;
+  expect((await c.botCatalog("p")).contacts.map((c) => c.name)).toEqual(["a", "b"]);
+  expect(wire.requests("sessions/bots")[1]).toMatchObject({ offset: 1, revision: "012" });
+  for (const bad of [{ ...next, revision: "bad" }, { ...next, projectId: "another" },
+    { ...next, hostId: "bad" }, first]) {
+    wire.handlers["sessions/bots"] = ({ offset }) => offset ? bad : first;
+    await expect(c.botCatalog("p")).rejects.toThrow();
+  }
+  const held = deferred<unknown>();
+  wire.handlers["sessions/bots"] = () => held.promise;
+  const stale = c.botCatalog("p");
+  c.retainProjects([]);
+  c.retainProjects(["p"]);
+  held.resolve(next);
+  await expect(stale).rejects.toThrow();
+});
+
+test("late or foreign Bot group details never bind to another Session", async () => {
+  const wire = new Wire();
+  const c = await setup(wire, true);
+  const lead = { ...row, team: { role: "lead" as const, id: "team.a" } };
+  const group = { kind: "group" as const, hostId: "h", projectId: "p", sessionId: "s", teamId: "team.a", group: null, unavailable: [] };
+  wire.handlers["sessions/bots"] = () => group;
+  expect(await c.botGroup(lead)).toEqual(group);
+  wire.handlers["sessions/bots"] = () => ({ ...group, teamId: "team.b" });
+  await expect(c.botGroup(lead)).rejects.toThrow();
+  const held = deferred<unknown>();
+  wire.handlers["sessions/bots"] = () => held.promise;
+  const pending = c.botGroup(lead);
+  c.revoke("s");
+  held.resolve(group);
+  await expect(pending).rejects.toThrow();
+});

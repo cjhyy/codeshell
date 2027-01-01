@@ -547,6 +547,12 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
       liveSource?.background(message.params);
       return;
     }
+    if (message?.method === "host/teamSessionCreated") {
+      // Private worker frames never enter any client stream, including on failure.
+      if (message.id === undefined && message.jsonrpc === "2.0")
+        hubInputs?.registerMember(message.params);
+      return;
+    }
     if (message?.method === "host/sessionIndexChanged") {
       const ids = (message.params as { ids?: unknown } | undefined)?.ids;
       if (
@@ -789,6 +795,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
     buildEnv: () =>
       headlessWorkerEnv(process.env, {
         CODE_SHELL_BACKGROUND_ADMISSION: hubInputs ? "1" : undefined,
+        CODE_SHELL_HUB_TEAM_SESSIONS: hubInputs ? "1" : undefined,
         CODE_SHELL_NOTIFY_SESSION_INDEX: "1",
         CODE_SHELL_DATA_ROOT: workerDataRoot,
         CODE_SHELL_CAPABILITY_MODULES:

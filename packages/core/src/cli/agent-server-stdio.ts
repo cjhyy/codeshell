@@ -572,7 +572,8 @@ const agentServer = new AgentServer({
   composition,
   backgroundRunAdmission: process.env.CODE_SHELL_BACKGROUND_ADMISSION === "1",
   onTeamSessionCreated:
-    runsHostSessions && workspaceBridgeEnabled && process.env.CODE_SHELL_BACKGROUND_ADMISSION === "1"
+    runsHostSessions && (workspaceBridgeEnabled || process.env.CODE_SHELL_HUB_TEAM_SESSIONS === "1") &&
+    process.env.CODE_SHELL_BACKGROUND_ADMISSION === "1"
       ? (receipt) => stdioTransport.send(createNotification("host/teamSessionCreated", receipt))
       : undefined,
   workspaceBridge: workspaceBridgeEnabled,

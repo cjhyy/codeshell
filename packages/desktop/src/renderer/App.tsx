@@ -2649,7 +2649,7 @@ function App() {
             sessionBrief: brief,
             ...(teamView && { teamView }),
             ...(sessionMessagePlan && {
-              sessionMessagePlan: { ...sessionMessagePlan, teamId: launchId },
+              botDraft: { team, teamId: launchId!, ids: roster.map((slot) => slot.sessionId), goal: starterPrompt },
             }),
           }));
         }

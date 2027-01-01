@@ -1,4 +1,5 @@
 import type {
+  BotCatalog,
   SessionDirectoryEntry,
   SessionInput,
   SessionInputKey,
@@ -59,6 +60,7 @@ export class SessionClient {
   // A Session or project stays refused until a later list or grant names it.
   private readonly blocked = new RevokedSessions();
   private readonly deniedProjects = new Set<string>();
+  private readonly botReads = new Set<{ projectId: string; sessionId?: string }>();
   private inputs = new Inputs(
     () => this.connection(),
     () => this.changed(),
@@ -282,18 +284,21 @@ export class SessionClient {
   }
   /** The history goes. A message without an answer stays, or it would just vanish. */
   revoke(id: string) {
+    for (const read of this.botReads) if (read.sessionId === id) this.botReads.delete(read);
     this.blocked.add(id);
     this.forget(id, true);
     for (const d of this.directories) d.drop(id);
     this.changed();
   }
   private removed(id: string) {
+    for (const read of this.botReads) if (read.sessionId === id) this.botReads.delete(read);
     // Visibility can be lost temporarily. A future authorized open may
     // start again, but cannot reuse any previous snapshot or pending data.
     this.hidden.add(id);
     this.forget(id);
   }
   private denyProject(projectId: string) {
+    for (const read of this.botReads) if (read.projectId === projectId) this.botReads.delete(read);
     this.deniedProjects.add(projectId);
     const ids = this.inputs.projectSessions(projectId);
     for (const reader of this.readers) if (reader.projectId === projectId) ids.add(reader.id);
@@ -326,6 +331,7 @@ export class SessionClient {
   retainProjects(projects: Iterable<string>) {
     const scope = new Set(projects);
     this.scope = scope;
+    for (const read of this.botReads) if (!scope.has(read.projectId)) this.botReads.delete(read);
     this.quickChats.retainProjects(scope);
     const ids = new Set<string>();
     const outside = new Set([...this.projectsSeen].filter((p) => !scope.has(p)));
@@ -618,6 +624,76 @@ export class SessionClient {
   }
   isRevoked(id: string) {
     return this.blocked.has(id);
+  }
+  /** An optional directory extension. Old v3 Hosts keep their original
+   * handshake and may refuse the extension without losing the Session. */
+  private async readBots<T>(
+    projectId: string,
+    sessionId: string | undefined,
+    read: (request: (
+      params: { kind: "catalog"; offset: number; revision?: string } | { kind: "group"; sessionId: string },
+    ) => Promise<SessionV3Result<"session-v2/sessions/bots">>) => Promise<T>,
+  ): Promise<T> {
+    const c = this.connection();
+    const scope = { projectId, sessionId };
+    const current = () => {
+      this.inScope(projectId);
+      check(this.botReads.has(scope) && c === this.link && !this.deniedProjects.has(projectId));
+      if (sessionId) check(!this.blocked.has(sessionId) && !this.hidden.has(sessionId));
+    };
+    check(c.has("session-v2/sessions/list"), "Unavailable directory");
+    this.botReads.add(scope);
+    try {
+      const value = await read(async (query) => {
+        current();
+        const result = await c.wire.request("session-v2/sessions/bots", {
+          ...query, hostId: c.hostId, projectId,
+        });
+        current();
+        check(result.hostId === c.hostId && result.projectId === projectId, "Wrong Bot directory");
+        return result;
+      });
+      current();
+      return value;
+    } finally {
+      this.botReads.delete(scope);
+    }
+  }
+  botCatalog(projectId: string): Promise<BotCatalog> {
+    return this.readBots(projectId, undefined, async (request) => {
+      const catalog: BotCatalog = { contacts: [], teams: [] };
+      let offset = 0;
+      let revision: string | undefined;
+      for (;;) {
+        const page = await request({ kind: "catalog", offset, ...(revision && { revision }) });
+        check(page.kind === "catalog" && (!revision || page.revision === revision), "Bot directory changed");
+        revision = page.revision;
+        catalog.contacts.push(...page.contacts);
+        catalog.teams.push(...page.teams);
+        if (page.next === undefined) break;
+        check(page.next > offset && page.next <= 100_000 &&
+          page.next === offset + Math.max(page.contacts.length, page.teams.length), "Invalid Bot directory cursor");
+        offset = page.next;
+      }
+      const names = new Set(catalog.contacts.map((c) => c.name));
+      check(names.size === catalog.contacts.length &&
+        new Set(catalog.teams.map((t) => t.id)).size === catalog.teams.length &&
+        catalog.teams.every((team) => team.members.includes(team.lead) &&
+          team.members.length === new Set(team.members).size && team.members.every((id) => names.has(id))),
+        "Invalid Bot directory");
+      return catalog;
+    });
+  }
+  botGroup(row: SessionDirectoryEntry) {
+    const { projectId, sessionId, team, hostId } = row;
+    check(hostId === this.connection().hostId && team?.role === "lead" &&
+      !row.parentSessionId && row.archivedAt === undefined, "Invalid group");
+    return this.readBots(projectId, sessionId, async (request) => {
+      const result = await request({ kind: "group", sessionId });
+      check(result.kind === "group" && result.sessionId === sessionId && result.teamId === team.id,
+        "Wrong group");
+      return result;
+    });
   }
   async projects() {
     const c = this.connection();

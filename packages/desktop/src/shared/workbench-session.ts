@@ -44,6 +44,13 @@ export interface SessionSummary {
   teamView?: TeamView;
   /** Unsent draft only. The Host owns the brief after registration. */
   sessionBrief?: string;
+  /** Unregistered local drafts only. Bound by the Host on the lead's first input. */
+  botDraft?: {
+    team: import("./digital-human-team").DigitalHumanTeam;
+    teamId: string;
+    ids: string[];
+    goal?: string;
+  };
   /** Participants and optional steps for the unsent coordinator draft. */
   sessionMessagePlan?: import("@cjhyy/code-shell-core").SessionState["sessionMessagePlan"];
   /** Current, switchable digital-human identity for this project Session. */

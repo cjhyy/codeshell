@@ -37,6 +37,9 @@ import {
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   awaitInputAcceptance,
+  BotSelectionError,
+  prepareWorkbenchGroup,
+  type BotRunFields,
   goalRunFields,
   SessionCommandQueue,
   SessionCommandStopped,
@@ -112,7 +115,7 @@ export type MobileDraftRoot = {
 };
 
 export type MobileInputAdmission =
-  | { token: string; renewAfterMs?: number; registered?: true }
+  | { token: string; renewAfterMs?: number; registered?: true; bot?: BotRunFields }
   | { result: { receipt: SessionInputReceipt } }
   | Extract<MobileSessionReadReply, { error: unknown }>;
 
@@ -539,11 +542,12 @@ export function sessionV2Methods(
   if (directory && workspace) {
     for (const method of [
       directoryMethods.list,
+      directoryMethods.bots,
       directoryMethods.queue,
       directoryMethods.settings,
       directoryMethods.meta,
     ] as const) {
-      const write = method !== directoryMethods.list;
+      const write = method !== directoryMethods.list && method !== directoryMethods.bots;
       directoryReads.set(method, {
         ...(write && {
           ...(method === directoryMethods.queue ? { historyRead: "session-v2" as const } : { admission: true }),
@@ -936,7 +940,8 @@ export function sessionV2Methods(
     const { channel, input: fields } = input.channel === "work" ? workRuntimeInput(input.input) : input;
     // External runtimes can still use a team's standing brief. They do not
     // implement the native message tool that enforces ordered steps.
-    if (channel !== "native" && (input.input.sessionMessagePlan as { steps?: unknown } | undefined)?.steps !== undefined)
+    if (channel !== "native" && (input.input.botDraft !== undefined ||
+        (input.input.sessionMessagePlan as { steps?: unknown } | undefined)?.steps !== undefined))
       throw new InvalidParams("分步工作流需要跨会话消息工具，请为团长选择原生模型。");
     if (channel === "work" || channel === "mobile" || (!dispatchDesktop && !("local" in caller)))
       throw new InvalidParams();
@@ -950,7 +955,10 @@ export function sessionV2Methods(
     if (side !== input.sessionId.startsWith("qchat-") || (side && !quick))
       throw new InvalidParams();
     const draftId = draftTarget(fields);
-    const { target: _target, action, ...intent } = fields;
+    const { target: _target, action, botDraft, botReply, ...intent } = fields;
+    if ((botDraft !== undefined || botReply !== undefined) &&
+        (!("desktop" in caller) || channel !== "native" || !directory ||
+          (botDraft !== undefined && botReply !== undefined))) throw new InvalidParams();
     if (
       (draftId && !canDraft) ||
       (channel !== "session" && !isOrdinaryWorkInput(channel, fields))
@@ -995,8 +1003,23 @@ export function sessionV2Methods(
                 : { receipt: await receipt(key, record) };
             },
             dispatch: (token) =>
-              awaitInputAcceptance((progress) => {
+              awaitInputAcceptance(async (progress) => {
                 assertCurrent();
+                let binding: BotRunFields | undefined;
+                if (botDraft !== undefined || botReply !== undefined) {
+                  const turn = {
+                    projectId: key.projectId,
+                    sessionId: key.sessionId,
+                    workspaceRoot: draft?.cwd ?? currentWorkspace?.mainRoot ?? currentWorkspace?.cwd ?? "",
+                    creating: !!draft,
+                    text: typeof intent.displayText === "string" ? intent.displayText : text,
+                    choice: botDraft ?? { kind: "reply", teamId: botReply },
+                  };
+                  binding = botDraft !== undefined
+                    ? prepareWorkbenchGroup(turn, intent.sessionMessageTargets)
+                    : await directory!.service.botTurn(desktopDirectoryAuthority(directory!, ctx), turn, true);
+                  assertCurrent();
+                }
                 const send = (
                   params: Record<string, unknown>,
                   progress: NonNullable<HostRequestContext["progress"]>,
@@ -1017,6 +1040,7 @@ export function sessionV2Methods(
                 return send(
                   {
                     ...intent,
+                    ...binding,
                     ...(goal && goalRunFields(goal)),
                     ...(channel === "external" &&
                       intent.startup !== undefined && {
@@ -1157,6 +1181,7 @@ export function sessionV2Methods(
         authority.version === 3 &&
         directory &&
         (method === directoryMethods.list ||
+          method === directoryMethods.bots ||
           method === directoryMethods.settings ||
           method === directoryMethods.queue ||
           method === directoryMethods.meta)
@@ -1269,7 +1294,7 @@ export function sessionV2Methods(
       return await projectRead(
         key,
         authority,
-        async (roots, _scope, _workspace, current, allowed) => {
+        async (roots, _scope, workspace, current, allowed) => {
           current();
           const bound = provisional && {
             rootId: provisional.rootId,
@@ -1292,12 +1317,29 @@ export function sessionV2Methods(
             const record = await claimInput(key, ctx, roots, digest(input), bound, allowed);
             if (record.kind !== "reserved")
               return { result: { receipt: await receipt(key, record) } };
+            let bot: BotRunFields | undefined;
             try {
               slot.assertCurrent();
+              if (input.input.bot !== undefined) {
+                if (!directory || typeof input.input.text !== "string")
+                  throw new BotSelectionError("数字人服务不可用。");
+                bot = await directory.service.botTurn(desktopDirectoryAuthority(directory, authority), {
+                  projectId: key.projectId,
+                  sessionId: key.sessionId,
+                  text: input.input.text,
+                  choice: input.input.bot,
+                  creating: !!bound,
+                  workspaceRoot: bound?.cwd ?? workspace?.mainRoot ?? workspace?.cwd ?? "",
+                });
+                current();
+                slot.assertCurrent();
+              }
             } catch (error) {
-              if (!(error instanceof SessionCommandStopped)) throw error;
-              await storage.rejectInput(key, record.token, error.message);
-              const saved = await reservation(key, ctx, roots);
+              if (!(error instanceof SessionCommandStopped) && input.input.bot === undefined) throw error;
+              const message = error instanceof SessionCommandStopped || error instanceof BotSelectionError
+                ? error.message : "群聊或项目授权已变化，请刷新后再发送。";
+              await storage.rejectInput(key, record.token, message);
+              const saved = await reservation(key, ctx, roots, undefined, false, bound, allowed);
               return { result: { receipt: await receipt(key, saved) } };
             }
             token = record.token;
@@ -1307,6 +1349,7 @@ export function sessionV2Methods(
             return {
               token: record.token,
               renewAfterMs: MOBILE_ADMISSION_MS / 3,
+              ...(bot && { bot }),
               ...(draft && !bound && { registered: true as const }),
             };
           } finally {

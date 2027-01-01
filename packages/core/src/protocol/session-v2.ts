@@ -1,3 +1,5 @@
+import { botDirectoryMethod } from "../session/bot-conversation.js";
+export * from "../session/bot-conversation.js";
 import { z } from "zod";
 import { sessionItemLimits } from "../session/item-fold/limits.js";
 import { utf8Length } from "../session/item-fold/utf8.js";
@@ -109,6 +111,7 @@ export type MobileHostReadMethod =
   | "initialize"
   | "session-v2/projects/list"
   | SessionInputMethod
+  | "session-v2/sessions/bots"
   | "session-v2/sessions/resolveWriter"
   | "session-v2/sessions/queue"
   | "session-v2/sessions/inputCapabilities"
@@ -311,6 +314,7 @@ export function encodeSessionInputIntent({
 // Additional commands are probed after initialize. Older v3 peers strictly
 // validate both halves of the handshake, including the read method enum.
 const inputExtensions = [
+  "session-v2/sessions/bots",
   "session-v2/sessions/resolveWriter",
   "session-v2/sessions/queue",
   "session-v2/sessions/runtimeCapabilities",
@@ -497,6 +501,7 @@ export const sessionV3 = {
       }),
     }),
   },
+  "session-v2/sessions/bots": botDirectoryMethod(id, sessionId),
   "session-v2/sessions/inputCapabilities": {
     params: z.strictObject({ hostId: id }),
     result: z.strictObject({
@@ -717,6 +722,7 @@ export class SessionNegotiation {
 
   methodAvailable(method: string): method is SessionHostMethod {
     if (!this.selected) return false;
+    if (method === "session-v2/sessions/bots") return !!this.readGrant(method);
     if (method === "session-v2/sessions/queue" || method === "session-v2/sessions/resolveWriter")
       return !!this.readGrant(method);
     return this.reads.has(method) || inputCommands.some((name) => name === method);
@@ -724,6 +730,7 @@ export class SessionNegotiation {
 
   /** Continuous reads keep their grants. Each new hello retires session watches. */
   readGrant(method: string) {
+    if (method === "session-v2/sessions/bots") return this.reads.get("session-v2/sessions/list");
     return this.reads.get(method === "session-v2/sessions/queue" ||
       method === "session-v2/sessions/resolveWriter" ? "session-v2/sessions/updateSettings" : method);
   }
@@ -796,3 +803,7 @@ export function sessionV3JsonSchema() {
     { reused: "ref" },
   );
 }
+export * from "../session/digital-human-team.js";
+export * from "../session/digital-human-team-briefing.js";
+export * from "../session/team-mentions.js";
+export * from "../session/team-receipts.js";

@@ -1,0 +1,104 @@
+import { z } from "zod";
+import {
+  DIGITAL_HUMAN_ID_RE,
+  DIGITAL_HUMAN_TEAM_MEMBER_MAX,
+  DIGITAL_HUMAN_TEAM_MEMBER_MIN,
+  DIGITAL_HUMAN_TEAM_NAME_LIMIT,
+  TEAM_WORKFLOW_STEP_LIMIT,
+} from "./digital-human-team.js";
+
+const profile = z.string().regex(DIGITAL_HUMAN_ID_RE);
+const label = z.string().trim().min(1).max(120);
+const name = z.string().trim().min(1).max(DIGITAL_HUMAN_TEAM_NAME_LIMIT);
+const members = z
+  .array(profile)
+  .min(DIGITAL_HUMAN_TEAM_MEMBER_MIN)
+  .max(DIGITAL_HUMAN_TEAM_MEMBER_MAX);
+const revision = z.string().regex(/^[a-f0-9]{64}$/);
+const actor = z.strictObject({ profileName: profile, label });
+
+/** The order is the lead, followed by the peers in plan.members order.
+ * No Session ids, private prompts, credentials, model settings or paths. */
+export const botGroup = z.strictObject({
+  name,
+  roster: z.array(actor).min(DIGITAL_HUMAN_TEAM_MEMBER_MIN).max(DIGITAL_HUMAN_TEAM_MEMBER_MAX),
+  steps: z
+    .array(
+      z
+        .array(profile)
+        .min(1)
+        .max(DIGITAL_HUMAN_TEAM_MEMBER_MAX - 1),
+    )
+    .min(1)
+    .max(TEAM_WORKFLOW_STEP_LIMIT)
+    .optional(),
+});
+export type BotGroup = z.infer<typeof botGroup>;
+
+export const botContact = z.strictObject({
+  name: profile,
+  label,
+  description: z.string().max(240).optional(),
+});
+export type BotContact = z.infer<typeof botContact>;
+const template = z.strictObject({
+  id: profile,
+  name,
+  members,
+  lead: profile,
+  revision,
+  stepCount: z.number().int().min(0).max(TEAM_WORKFLOW_STEP_LIMIT),
+});
+export type BotTemplate = z.infer<typeof template>;
+export type BotCatalog = { contacts: BotContact[]; teams: BotTemplate[] };
+
+/** A choice on an ordinary first input. The Host binds the actual Sessions. */
+export const botStart = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("direct"), profile }),
+  z.strictObject({ kind: z.literal("group"), name, members, lead: profile }),
+  z.strictObject({ kind: z.literal("team"), id: profile, revision }),
+]);
+export type BotStart = z.infer<typeof botStart>;
+export const botInput = z.union([
+  botStart,
+  z.strictObject({
+    kind: z.literal("reply"),
+    teamId: z.string().regex(/^team\.[a-zA-Z0-9_-]{1,123}$/),
+  }),
+]);
+export type BotInput = z.infer<typeof botInput>;
+
+export const botPageSize = 32;
+const offset = z.number().int().min(0).max(100_000);
+export function botDirectoryMethod(id: z.ZodString, sessionId: z.ZodString) {
+  const scope = { hostId: id, projectId: id };
+  return {
+    params: z.discriminatedUnion("kind", [
+      z.strictObject({
+        ...scope,
+        kind: z.literal("catalog"),
+        offset: offset.optional(),
+        revision: revision.optional(),
+      }),
+      z.strictObject({ ...scope, kind: z.literal("group"), sessionId }),
+    ]),
+    result: z.discriminatedUnion("kind", [
+      z.strictObject({
+        ...scope,
+        kind: z.literal("catalog"),
+        revision,
+        contacts: z.array(botContact).max(botPageSize),
+        teams: z.array(template).max(botPageSize),
+        next: offset.optional(),
+      }),
+      z.strictObject({
+        ...scope,
+        kind: z.literal("group"),
+        sessionId,
+        teamId: z.string().min(1).max(128),
+        group: botGroup.nullable(),
+        unavailable: z.array(profile).max(DIGITAL_HUMAN_TEAM_MEMBER_MAX - 1),
+      }),
+    ]),
+  };
+}

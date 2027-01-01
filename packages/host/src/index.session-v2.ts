@@ -216,3 +216,5 @@ export {
   type SessionHistoryReadReply,
   type SessionV2Registration,
 };
+export * from "./services/digital-human-team-service.js";
+export * from "./services/session-bots.js";

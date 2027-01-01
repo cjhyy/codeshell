@@ -1,7 +1,9 @@
+import { botCatalogPage, prepareBotTurn, type BotTurn } from "./session-bots.js";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { unavailableDirectoryModels } from "@cjhyy/code-shell-core/internal";
 import {
   sessionV3,
+  unassignedSessionProject,
   sessionAccessRevoked,
   sessionDirectoryChanged,
   sessionInputConflict,
@@ -82,6 +84,7 @@ export function directoryModels(
 }
 
 export const directoryMethods = {
+  bots: "session-v2/sessions/bots",
   list: "session-v2/sessions/list",
   queue: "session-v2/sessions/queue",
   settings: "session-v2/sessions/updateSettings",
@@ -91,6 +94,7 @@ export const directoryMethods = {
 } as const;
 
 export type DirectoryRead =
+  | typeof directoryMethods.bots
   | typeof directoryMethods.list
   | typeof directoryMethods.queue
   | typeof directoryMethods.settings
@@ -351,10 +355,72 @@ export class SessionDirectoryService {
     return result;
   }
 
+  private async group(authority: DirectoryAuthority, projectId: string, sessionId: string) {
+    authority.assertCurrent();
+    const { ids, scope } = await authority.projects(projectId);
+    if (!ids.includes(projectId) || projectId === unassignedSessionProject) throw denied();
+    const answer = await this.deps.request({ kind: "botGroup", projectId, sessionId });
+    if (answer?.kind !== "botGroup" || !answer.lead || !answer.teamId ||
+        answer.lead.projectId !== projectId || answer.lead.sessionId !== sessionId ||
+        !(await authority.present(answer.lead))) throw denied();
+    const { conversation, teamId } = answer;
+    for (const peer of answer.registered ?? []) {
+      if (peer.projectId === projectId && await authority.present(peer)) continue;
+      const slot = conversation?.peers.find((member) => member.id === peer.sessionId);
+      if (slot) slot.available = false;
+    }
+    if ((await authority.projects(projectId)).scope !== scope) throw denied();
+    authority.assertCurrent();
+    return { teamId, conversation };
+  }
+
+  /** The caller has already reserved this exact input and checked its draft
+   * proof or existing binding. No caller-supplied model or Session address. */
+  async botTurn(authority: DirectoryAuthority, turn: BotTurn, legacyWorkbench = false) {
+    const { projectId, sessionId, creating } = turn;
+    authority.assertCurrent();
+    const conversation = creating ? undefined : (await this.group(authority, projectId, sessionId)).conversation;
+    authority.assertCurrent();
+    // A pre-upgrade workbench may still have the original local snapshot.
+    // Its existing plan remains a hard ceiling on the legacy peer list.
+    if (legacyWorkbench && !creating && !conversation) return {};
+    return prepareBotTurn(turn, conversation);
+  }
+
+  private async bots(
+    input: SessionV3Params<typeof directoryMethods.bots>,
+    authority: DirectoryAuthority,
+  ): Promise<import("@cjhyy/code-shell-core/session-v2").SessionV3Result<typeof directoryMethods.bots>> {
+    const { projectId, hostId } = input;
+    if (projectId === unassignedSessionProject || hostId !== await this.deps.hostId()) throw denied();
+    if (input.kind === "group") {
+      const { teamId, conversation } = await this.group(authority, projectId, input.sessionId);
+      return {
+        ...input, teamId, group: conversation?.group ?? null,
+        unavailable: conversation?.peers.flatMap((p, i) =>
+          p.available ? [] : [conversation.group.roster[i + 1]!.profileName]) ?? [],
+      };
+    }
+    const grant = await authority.projects(projectId);
+    authority.assertCurrent();
+    if (!grant.ids.includes(projectId)) throw denied();
+    let result: ReturnType<typeof botCatalogPage>;
+    try {
+      result = botCatalogPage(input);
+    } catch {
+      throw new DirectoryError(-32012, "数字人目录暂不可用");
+    }
+    if (!result) throw new DirectoryError(sessionDirectoryChanged, "数字人目录已更新，请刷新");
+    if ((await authority.projects(projectId)).scope !== grant.scope) throw denied();
+    authority.assertCurrent();
+    return result;
+  }
+
   async read(method: DirectoryRead, params: unknown, authority: DirectoryAuthority) {
     const parsed = sessionV3[method].params.safeParse(params);
     if (!parsed.success) throw invalid();
     const input = parsed.data;
+    if ("kind" in input) return this.bots(input, authority);
     const answer = this.answer(method, input, authority);
     if ("action" in input && input.action.kind !== "read") this.track(input.sessionId, answer);
     return answer;
@@ -372,7 +438,7 @@ export class SessionDirectoryService {
 
   private async answer(
     method: DirectoryRead,
-    input: SessionV3Params<DirectoryRead>,
+    input: SessionV3Params<Exclude<DirectoryRead, typeof directoryMethods.bots>>,
     authority: DirectoryAuthority,
   ) {
     if (input.hostId !== (await this.deps.hostId())) throw denied();

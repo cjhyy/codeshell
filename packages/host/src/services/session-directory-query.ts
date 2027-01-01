@@ -1,7 +1,10 @@
 import { decideQueue, sessionQueue, type QueueDecision } from "./session-turn-queue.js";
 import { activeGoalStatus } from "./session-goal-status.js";
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { validSessionMessagePlan } from "@cjhyy/code-shell-core/internal";
+import type { BotParticipants } from "./session-bots.js";
 import type { SessionState } from "@cjhyy/code-shell-core";
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import {
@@ -92,6 +95,7 @@ export type DirectoryChanged = { projectId: string; sessionId: string };
 /** A run still recorded as active although its output failed. Only the Host knows if it is over. */
 export type UnsettledRun = { sessionId: string; runId: string };
 export type DirectoryCommand =
+  | { kind: "botGroup"; projectId: string; sessionId: string }
   | { kind: "pendingQueues"; principal: string }
   | { kind: "rows"; projects: string[]; ids?: string[] }
   /** Proves and refreshes one Session before an open or write. */
@@ -121,6 +125,8 @@ export type DirectoryCommand =
       permit?: Int32Array;
     };
 export type DirectoryAnswer =
+  | { kind: "botGroup"; lead?: DirectoryCandidate; teamId?: string; conversation?: BotParticipants;
+      registered?: DirectoryCandidate[] }
   | { kind: "checkIdle"; runId: string }
   | { kind: "pendingQueues"; sessionIds: string[] }
   | {
@@ -564,6 +570,79 @@ export class SessionDirectoryQuery {
     return { kind: "inventory", rows, ...refreshed };
   }
 
+  /** A fresh automatic turn has no client reservation. Only the immutable
+   * roster of an active, registered lead may vouch for its first materialization. */
+  issuedBotMember(projectId: string, rootId: string, peerId: string) {
+    if (this.registration(peerId) || this.deleting?.(peerId) ||
+        this.db.get("SELECT 1 FROM mobile_session_drafts WHERE sessionId=?", [peerId])) return;
+    const rows = this.db.all<Registration>(
+      `SELECT r.* FROM session_bot_peers b JOIN registered_sessions r USING(sessionId, incarnation)
+       WHERE b.peerId=? AND b.firstIncarnation IS NULL AND r.projectId=? LIMIT 2`,
+      [peerId, projectId],
+    );
+    if (rows.length !== 1 || this.deleting?.(rows[0]!.sessionId)) return;
+    const lead = rows[0]!;
+    const state = this.current(lead);
+    const meta = storedSessionMeta(this.db, lead.sessionId);
+    const plan = state?.sessionMessagePlan;
+    if (!state || state.ephemeral || state.project?.mainRootId !== rootId ||
+        meta.archivedAt !== undefined || !meta.team || meta.team.role !== "lead" ||
+        !plan?.group || !validSessionMessagePlan(plan, lead.sessionId) ||
+        plan.teamId !== meta.team.id) return;
+    const index = plan.members.indexOf(peerId);
+    if (index < 0) return;
+    return { teamId: plan.teamId, leader: lead.sessionId, profile: plan.group.roster[index + 1]!.profileName };
+  }
+
+  /** A bounded, explicit roster lookup. The caller still has to authorize the
+   * lead and every materialized peer. Never put peer addresses in a list. */
+  private botGroup({ projectId, sessionId }: Extract<DirectoryCommand, { kind: "botGroup" }>): DirectoryAnswer {
+    const empty = { kind: "botGroup" as const };
+    const read = (id: string, role: "lead" | "member") => {
+      const registration = this.registration(id);
+      if (!registration || registration.projectId !== projectId || this.deleting?.(id)) return;
+      const page = this.rows([projectId], [id]);
+      const row = page.kind === "rows" && page.rows[0];
+      if (!row || row.meta.team?.role !== role || row.meta.archivedAt !== undefined) return;
+      const state = this.current(registration);
+      if (!state || state.ephemeral) return;
+      return { candidate: row.candidate, state, teamId: row.meta.team.id };
+    };
+    const found = read(sessionId, "lead");
+    if (!found) return empty;
+    const { candidate: lead, state, teamId } = found;
+    const plan = state.sessionMessagePlan;
+    if (!plan || !validSessionMessagePlan(plan, sessionId) || plan.teamId !== teamId) return empty;
+    const group = plan.group;
+    if (!group) return { ...empty, lead, teamId };
+    const identity = (state: SessionState) => state.profileChoice
+      ? state.profileChoice.kind === "profile" ? state.profileChoice.name : undefined
+      : state.workspaceProfile;
+    if (group.roster[0]!.profileName !== identity(state)) return empty;
+    const registered: DirectoryCandidate[] = [];
+    const peers = plan.members.map((id, index) => {
+      const missing = { id, available: false };
+      const proof = this.db.get<{ firstIncarnation: string | null }>(
+        "SELECT firstIncarnation FROM session_bot_peers WHERE sessionId=? AND incarnation=? AND peerId=?",
+        [sessionId, lead.incarnation, id],
+      );
+      if (!proof || this.deleting?.(id)) return missing;
+      if (proof.firstIncarnation === null) {
+        const unused = !this.registration(id) &&
+          !this.db.get("SELECT 1 FROM mobile_session_drafts WHERE sessionId=?", [id]) &&
+          !lstatSync(join(this.root, id), { throwIfNoEntry: false });
+        return { id, available: unused };
+      }
+      const peer = read(id, "member");
+      if (!peer || peer.candidate.incarnation !== proof.firstIncarnation ||
+          peer.teamId !== teamId || peer.state.sessionMessageTeamId !== teamId ||
+          identity(peer.state) !== group.roster[index + 1]!.profileName) return missing;
+      registered.push(peer.candidate);
+      return { id, available: true };
+    });
+    return { ...empty, lead, teamId, registered, conversation: { sessionId, teamId, group, peers } };
+  }
+
   /** Committed rows through the WAL reader, which never writes or waits on a writer. */
   readRows(command: DirectoryCommand) {
     if (command.kind !== "rows") return null;
@@ -588,6 +667,8 @@ export class SessionDirectoryQuery {
       return { kind: "busy" };
     const reply = this.db.transaction((): DirectoryAnswer => {
       switch (command.kind) {
+        case "botGroup":
+          return this.botGroup(command);
         case "write":
           return this.write(command);
         case "open":
