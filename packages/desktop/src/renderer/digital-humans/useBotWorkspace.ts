@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SessionSummary } from "../../shared/workbench-session";
 import { useT } from "../i18n";
 import { onRemoteSettingsChange } from "../settingsBus";
-import { useConfirm } from "../ui/DialogProvider";
+import { useOptionalConfirm } from "../ui/DialogProvider";
 import { useToast } from "../ui/ToastProvider";
 import { botDirectory, type Contact } from "./botDirectory";
 import { ensureDigitalHumanRequirements } from "./profileRequirements";
@@ -28,7 +28,7 @@ export function useBotWorkspace(options: {
 }) {
   const { t } = useT();
   const toast = useToast();
-  const confirm = useConfirm();
+  const confirm = useOptionalConfirm();
   const [enabled, setEnabled] = useState(() => {
     try {
       return localStorage.getItem(MODE_KEY) === "bot";
