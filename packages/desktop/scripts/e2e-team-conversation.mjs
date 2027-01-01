@@ -1001,7 +1001,18 @@ async function checkRestart(fixture) {
   for (const [role, id] of targets)
     await win.locator(`[data-team-member="${id}"]`).filter({ hasText: roles[role] }).waitFor();
   assert.equal(await win.locator("[data-team-member]").count(), targets.size + 1);
-  assert.equal(await group.locator("[data-team-choose]").count(), 0);
+  // The Host restores a sealed ad hoc roster, including permission to
+  // pick its members. A fixed workflow still owns its own recipients.
+  const choose = group.locator("[data-team-choose]");
+  assert.equal(await choose.count(), quick ? 1 : 0);
+  if (quick) {
+    await choose.click();
+    const picker = win.locator("[data-team-chooser]");
+    for (const name of [roles.web, roles.qa])
+      await picker.getByRole("button", { name: new RegExp(name) }).waitFor();
+    await win.keyboard.press("Escape");
+    await picker.waitFor({ state: "hidden" });
+  }
   await shot("cold-roster");
   const web = targets.get("web");
   await win.locator(`[data-team-member="${web}"] button`).first().click();
