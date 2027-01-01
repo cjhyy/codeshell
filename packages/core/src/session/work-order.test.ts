@@ -152,7 +152,7 @@ describe("arbitrateDispatch", () => {
     });
 });
 
-test("what the model reads stays exactly as clients recognize it", () => {
+test("what the model reads about a refusal", () => {
   expect(Object.fromEntries(dispatchRefusals.map((r) => [r, dispatchRefusalText(r, 1)]))).toEqual({
     team_unverified:
       "This Host has no verifiable record of the team. Nothing was sent. Ask the user to start a new group chat.",

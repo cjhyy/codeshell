@@ -200,10 +200,7 @@ export function arbitrateDispatch(current: TeamRound, request: DispatchRequest):
   return { ...base, status: "accepted" };
 }
 
-/**
- * What the lead's model is told. Clients still recognize these exact sentences
- * until they read the record itself, so they must not change before then.
- */
+/** What the lead's model is told. A client shows the reason, and never reads this text. */
 export function dispatchRefusalText(reason: DispatchRefusal, step = 0): string {
   switch (reason) {
     case "team_unverified":
