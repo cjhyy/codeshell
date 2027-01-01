@@ -13,11 +13,19 @@
 - **搜索**支持名字、配置名、角色介绍、群名、成员和会话标题。按下方向键选择，回车打开，Esc 清空。搜索只查看当前项目的目录。
 - **消息预览**优先展示当前窗口的草稿。已有缓存时，可显示授权会话最近一轮已完成回复的开头。无缓存时显示会话标题、角色介绍或群成员。仅模式偏好写入本机设置，预览不会为每个联系人打开会话或另存消息。
 
+### Bot 消息栏
+
+单聊的消息栏保留附件、文字、语音听写和发送。回车发送，Shift + 回车换行。文字区会向上展开。可以粘贴、拖放文件或点回形针，文件名旁的 × 移除附件。语音沿用已有听写服务，转写后由用户确认发送。
+
+自由群聊多一个 @ 按钮。点选一人或多人后，名字出现在消息里，按钮角标显示人数。再次打开可更改点名。若同名或成员已不可用，先看输入框上方的提示。固定工作流按照预设步骤派单。
+
+模型、权限、Goal、上下文用量、项目和分支控件保留在 Session 视图。切换视图不会重置已有会话的执行设置。若 Session 已开启下一条消息作为目标，Bot 会提示并提供返回入口。运行时可按原来的规则补发、排队或停止。待审批、待回答、传输故障和模型不可用仍会在需要时显示。
+
 ## 使用方式
 
 1. **临时讨论**。桌面端选定项目，在「数字人 → 我的数字人」或「数字人团队」点「发起群聊」。选 2–8 位数字人，第一位默认担任团长，可改选。临时分组不会写入团队模板。
 2. **反复使用**。在「数字人团队」创建或编辑团队。点已保存的团队名可预览角色、团长与工作流。点「开始使用团队」准备本次会话。两种入口都要等用户发出消息才会启动模型。
-3. **自由协作**。保持步骤为空。可以输入 `@` 选择成员，也可以点输入框的 @ 多选，点「更新草稿」再编辑，按 Esc 放弃本次选择。发送给团长后，识别出的点名会限制本轮可派单的成员。实际是否派单由团长调用工具决定。看输入框上方的名单确认，清空点名后恢复自由分工。已在执行的任务不受影响。
+3. **自由协作**。保持步骤为空。可以输入 `@` 选择成员，也可以点输入框的 @ 多选，点「更新草稿」再编辑，按 Esc 放弃本次选择。发送给团长后，识别出的点名会限制本轮可派单的成员。实际是否派单由团长调用工具决定。在 Bot 视图核对正文中的点名和人数角标，在 Session 视图核对输入框上方的名单。清空点名后恢复自由分工。已在执行的任务不受影响。
 4. **分步协作**。在团队编辑器中设置每步的执行人和交付要求，最多 12 步。同一步可以多人并行，同一人可以再次参与后续步骤。可选「执行 → 复核」「并行分析」「并行分析 → 复核」等起点。固定步骤使用预设成员，群聊中的 @ 不改派任务。
 5. **追踪与干预**。点群聊顶部的进度看工作流。点成员、派单或回报的姓名可只读预览其会话。点已关联的回报与派单旁的箭头可以互相定位。待审批或待回答时，点击提示进入成员单聊处理，再点「返回群聊」。两个输入框的草稿各自保留。
 
@@ -50,6 +58,8 @@ for mode in sequential parallel revision early quick queued question approval ca
 done
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-contacts" parallel bot
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-group" quick bot
+node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-approval" approval bot
+node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-queue" cancel bot
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/targeted" targeted repeat
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/two-windows" parallel restart
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/one-off" quick restart

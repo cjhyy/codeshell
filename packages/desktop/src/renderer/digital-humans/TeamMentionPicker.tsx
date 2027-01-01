@@ -5,6 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n";
 import { TeamAvatar } from "./TeamAvatar";
+import { BotChatContext } from "./botChatContext";
 import { MemberActivity } from "./TeamMemberDetails";
 import type { TeamChat } from "./teamChat";
 import { editTeamMentions, teamMentions } from "./teamMentions";
@@ -27,14 +28,25 @@ export function TeamMentionPicker({
     if (edit && edit.draft !== draft) setEdit(undefined);
   }, [draft, edit]);
   const roster = chat.lead.row.teamView ?? chat.team;
+  const bot = React.useContext(BotChatContext);
+  const selection = bot ? teamMentions(roster, draft) : undefined;
+  const count =
+    selection &&
+    !selection.ambiguous &&
+    selection.members.every((m) => chat.members.some((person) => person.sessionId === m.sessionId))
+      ? selection.members.length
+      : 0;
   const label = t("digitalHumans.chat.chooseRecipients");
+  const triggerLabel = count
+    ? label + " · " + t("digitalHumans.chat.selectedCount", { count })
+    : label;
   return (
     <Popover
       open={!!edit && draft === edit.draft}
       onOpenChange={(open) => {
         if (!open) return setEdit(undefined);
         applied.current = false;
-        const current = teamMentions(roster, draft);
+        const current = selection ?? teamMentions(roster, draft);
         const picked = new Set(current?.members.map((m) => m.sessionId));
         setEdit({
           draft,
@@ -50,11 +62,24 @@ export function TeamMentionPicker({
           type="button"
           variant="ghost"
           size="icon"
-          className="size-8 shrink-0 text-muted-foreground data-[state=open]:bg-accent data-[state=open]:text-primary @max-[395px]/composer-controls:hidden"
-          aria-label={label}
-          title={label}
+          className={cn(
+            "size-8 shrink-0 text-muted-foreground data-[state=open]:bg-accent data-[state=open]:text-primary",
+            bot ? "relative" : "@max-[395px]/composer-controls:hidden",
+            count > 0 && "text-primary",
+          )}
+          aria-label={triggerLabel}
+          title={triggerLabel}
         >
           <AtSign aria-hidden />
+          {count > 0 && (
+            <span
+              aria-hidden
+              data-bot-mentions={count}
+              className="absolute -top-0.5 right-0 grid size-[15px] place-items-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground ring-2 ring-card"
+            >
+              {count}
+            </span>
+          )}
         </Button>
       </PopoverTrigger>
       {edit && (

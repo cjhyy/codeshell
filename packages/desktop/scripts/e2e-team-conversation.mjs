@@ -304,11 +304,63 @@ function scriptResponse(body) {
 
 const shot = (name) =>
   win.screenshot({ path: join(evidence, name + ".png"), animations: "disabled" });
+async function checkChatBar(kind, canMention = false) {
+  const bar = win.locator(`[data-bot-composer="${kind}"]`);
+  await bar.waitFor();
+  assert.equal(await bar.locator("textarea").count(), 1);
+  assert.equal(await bar.locator("[data-team-choose]").count(), canMention ? 1 : 0);
+  if (canMention) await bar.locator("[data-team-choose]").waitFor({ timeout: 5000 });
+  await bar.getByRole("button", { name: /添加本地文件|Add local file/ }).waitFor();
+  await bar.getByRole("button", { name: /语音输入|Voice input/ }).waitFor();
+  assert.equal(
+    await bar
+      .locator(
+        '[data-composer-control], [aria-label*="当前模型"], [aria-label*="对话权限"], [aria-label*="Goal"]',
+      )
+      .count(),
+    0,
+  );
+  assert.equal(await bar.getByText("Goal", { exact: true }).count(), 0);
+  const bounds = await bar.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const field = el.querySelector("textarea").getBoundingClientRect();
+    return {
+      width: field.width,
+      height: box.height,
+      overflow: el.scrollWidth - el.clientWidth,
+      outside: Array.from(el.querySelectorAll("button")).some(
+        (b) => b.getBoundingClientRect().right > box.right + 1,
+      ),
+    };
+  });
+  assert(bounds.width > 85 && bounds.overflow <= 1 && !bounds.outside, JSON.stringify(bounds));
+  return bounds;
+}
+
 async function checkTargeted({ group, composer, fixture }) {
   const chip = group.locator("[data-team-recipient]");
   const choose = group.locator("[data-team-choose]");
   const picker = win.locator("[data-team-chooser]");
-  if (quick) await composer.fill("@前端工程师 @测试工程师 " + goal);
+  if (quick && botMode) {
+    const initial = await checkChatBar("group", true);
+    assert(initial.height <= 64);
+    assert(await group.locator(".cs-bot-send").isDisabled());
+    await win.setViewportSize({ width: 390, height: 790 });
+    await checkChatBar("group", true);
+    await choose.click();
+    await picker.getByRole("button", { name: /前端工程师/ }).click();
+    await picker.getByRole("button", { name: /测试工程师/ }).click();
+    await shot("small-picker");
+    await picker.getByRole("button", { name: /更新草稿|Update draft/ }).click();
+    await group.locator("[data-bot-composer] textarea:focus").waitFor();
+    await win.keyboard.insertText(goal);
+    await choose.locator('[data-bot-mentions="2"]').waitFor();
+    assert.equal(await chip.count(), 0);
+    await checkChatBar("group", true);
+    await shot("small-mentions");
+    assert.equal(await composer.inputValue(), "@前端工程师 @测试工程师 " + goal);
+    await win.setViewportSize({ width: 1392, height: 920 });
+  } else if (quick) await composer.fill("@前端工程师 @测试工程师 " + goal);
   else {
     await choose.click();
     await picker.getByRole("button", { name: /测试工程师/ }).click();
@@ -325,14 +377,21 @@ async function checkTargeted({ group, composer, fixture }) {
     await picker.waitFor({ state: "hidden" });
     assert.equal(await composer.inputValue(), "@前端工程师 @测试工程师 " + goal);
   }
-  await chip.nth(1).waitFor();
+  if (botMode) await choose.locator('[data-bot-mentions="2"]').waitFor();
+  else await chip.nth(1).waitFor();
   assert.equal(timeline.length, 0, "a mention started work before the first send");
   await shot("both");
-  await chip.filter({ hasText: roles.qa }).click();
+  if (botMode) {
+    await choose.click();
+    await picker.getByRole("button", { name: /测试工程师/ }).click();
+    await picker.getByRole("button", { name: /更新草稿|Update draft/ }).click();
+    await choose.locator('[data-bot-mentions="1"]').waitFor();
+  } else await chip.filter({ hasText: roles.qa }).click();
   assert.equal(await composer.inputValue(), "@前端工程师 " + goal);
-  assert.equal(await chip.count(), 1);
+  if (!botMode) assert.equal(await chip.count(), 1);
   await shot("targeted");
-  await composer.press("Enter");
+  if (botMode) await group.locator(".cs-bot-send").click();
+  else await composer.press("Enter");
   await fixture.assertWorker(app);
   await group.locator('[data-team-exchange="sent"]').first().waitFor({ timeout: 45_000 });
   await group.locator('[data-team-exchange="denied"]').first().waitFor();
@@ -346,6 +405,7 @@ async function checkTargeted({ group, composer, fixture }) {
   );
   assert.equal(await group.locator('[data-team-exchange="reply"]').count(), 1);
   assert.equal(await chip.count(), 0);
+  assert.equal(await choose.locator("[data-bot-mentions]").count(), 0);
   await group.locator('[data-team-progress="1/1"]').waitFor();
   await shot("scoped");
   await choose.click();
@@ -396,7 +456,10 @@ async function checkTargeted({ group, composer, fixture }) {
 async function answerMember({ group, composer, draft }) {
   const waiting = group.locator('[data-team-count="waiting"]');
   await waiting.click({ timeout: 30_000 });
-  await win.locator('[data-team-signal="waiting"]').waitFor();
+  const signal = botMode
+    ? '[data-bot-row^="group:"] [data-bot-signal="waiting"]'
+    : '[data-team-signal="waiting"]';
+  await win.locator(signal).waitFor();
   const preview = win.locator("[data-team-inspection]");
   if (approval) {
     await win.locator('[data-member-activity="approval"]').waitFor();
@@ -416,6 +479,7 @@ async function answerMember({ group, composer, draft }) {
   await shot("waiting");
   await win.locator("[data-team-open-private]").click();
   const direct = win.locator('[data-team-conversation="private"]');
+  if (botMode) await checkChatBar("direct");
   if (approval) {
     const allowOnce = direct.getByRole("button", { name: /^仅本次批准$|^Approve once$/ });
     await allowOnce.waitFor();
@@ -493,6 +557,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
       assert(await original.evaluate((el) => el.isConnected));
       assert.equal(await composer.inputValue(), draft);
     }
+    if (botMode) await checkChatBar("group");
     await shot("working-peers");
     await win
       .locator(`[data-team-member="${targets.get("web")}"] button`)
@@ -526,6 +591,20 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     await win.locator("[data-team-open-private]").click();
     const direct = win.locator('[data-team-conversation="private"]');
     const button = direct.getByRole("button", stop);
+    if (botMode) {
+      await checkChatBar("direct");
+      const bar = direct.locator("[data-bot-composer]");
+      const followup = "也请看一下重新发送按钮。";
+      await bar.locator("textarea").fill(followup);
+      await button.waitFor();
+      await bar.locator(".cs-bot-send").click();
+      const queue = direct.locator("[data-queued-input-card]");
+      await queue.getByText(followup).first().waitFor();
+      await shot("queued-bot");
+      await queue.getByRole("button", { name: /删除第 1 条后续变更|Remove .*1/ }).click();
+      await queue.waitFor({ state: "hidden" });
+      assert.equal(await bar.locator("textarea").inputValue(), "");
+    }
     await button.click();
     await button.waitFor({ state: "hidden" });
     gate.resolve();
@@ -655,7 +734,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     );
   }
   assert(timeline.some((e) => e.role === "lead" && e.web && e.qa));
-  if (botMode) await checkBotMode(group, composer, draft);
+  if (botMode && parallel) await checkBotMode(group, composer, draft);
   await win.reload();
   await group.getByText(decision).first().waitFor({ timeout: 25_000 });
   await showProject();
@@ -701,8 +780,33 @@ async function checkBotMode(group, composer, draft) {
   await search.press("Escape");
   await contact.click();
   await win.locator('[data-bot-direct="web"]').waitFor();
+  const oneLine = await checkChatBar("direct");
+  assert(oneLine.height <= 64);
+  const bar = win.locator('[data-bot-composer="direct"]');
+  assert(await bar.locator(".cs-bot-send").isDisabled());
+  await box.fill("注册页有两个问题");
+  await box.press("Shift+Enter");
+  await box.press("Shift+Enter");
+  await win.keyboard.insertText("验证码错误如何提示？");
+  assert.equal(await box.inputValue(), "注册页有两个问题\n\n验证码错误如何提示？");
+  const file = join(project, "注册反馈.txt");
+  await writeFile(file, "表单反馈");
+  const chooser = win.waitForEvent("filechooser");
+  await bar.getByRole("button", { name: /添加本地文件|Add local file/ }).click();
+  await (await chooser).setFiles(file);
+  const chip = win.locator("[data-local-path-attachments]");
+  await chip.getByText("注册反馈.txt", { exact: true }).waitFor();
+  const multiline = await checkChatBar("direct");
+  assert(multiline.height > oneLine.height + 45);
+  await shot("attachment");
+  await toggle("session");
+  await chip.waitFor();
+  assert.equal(await box.inputValue(), "注册页有两个问题\n\n验证码错误如何提示？");
+  await toggle("bot");
+  await chip.locator("button").click();
+  await chip.waitFor({ state: "hidden" });
   await box.fill(privatePrompt);
-  await box.press("Enter");
+  await bar.locator(".cs-bot-send").click();
   await win
     .locator("[data-actor-response]")
     .getByText(privateAnswer, { exact: false })
@@ -731,8 +835,15 @@ async function checkBotMode(group, composer, draft) {
   await toggle("session");
   assert.equal(await box.inputValue(), nextDraft);
   assert(await original.evaluate((el) => el.isConnected));
+  const sessionBar = win.locator('[data-theme-surface="composer"]');
+  assert.equal(await win.locator("[data-bot-composer]").count(), 0);
+  await sessionBar.getByText("Goal", { exact: true }).waitFor();
+  await sessionBar.locator('[aria-label*="当前模型"]').waitFor();
+  await sessionBar.locator('[aria-label*="对话权限"]').waitFor();
+  await sessionBar.locator('[data-composer-control="context-usage"]').waitFor();
   await shot("session");
   await toggle("bot");
+  await checkChatBar("direct");
   await win.locator('[data-bot-direct="web"] > button').click();
   await win.locator('[data-bot-dialog="profile"]').waitFor();
   await shot("profile");
@@ -775,6 +886,7 @@ async function checkBotMode(group, composer, draft) {
       .first()
       .evaluate((el) => el.scrollWidth <= el.clientWidth),
   );
+  await checkChatBar("direct");
   await shot("bot-small");
   await win.setViewportSize({ width: 1392, height: 920 });
   await groupButton.click();
@@ -990,6 +1102,10 @@ try {
     await group.locator("[data-team-welcome]").waitFor();
     assert.equal(await children.count(), 0);
     assert.equal(timeline.length, 0);
+  }
+  if (botMode && !quick && !parallel) {
+    await win.locator('[data-navigation-mode="bot"]').click();
+    await checkChatBar("group", targeted);
   }
   const page = { group, composer, fixture, showProject };
   if (targeted) await checkTargeted(page);

@@ -2683,10 +2683,10 @@ function App() {
   const tone = bot.directory.active?.tone;
   const botIdentity = useMemo(
     () =>
-      bot.enabled && localBotProject
+      bot.enabled && !cloudSelected
         ? { id: botId, label: botName, sessionId: activeSessionId, portrait, tone }
         : null,
-    [bot.enabled, localBotProject, botId, botName, activeSessionId, portrait, tone],
+    [bot.enabled, cloudSelected, botId, botName, activeSessionId, portrait, tone],
   );
 
   const openCompanionPanel = (panelId: string, projectPath: string): boolean => {
@@ -3123,7 +3123,7 @@ function App() {
                   statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
                   onSelect={(id) => selectVisibleSession(activeProjectId, id)}
                 >
-                  {botIdentity && !activeTeam && <BotDirectBar bot={bot} />}
+                  {botIdentity && localBotProject && !activeTeam && <BotDirectBar bot={bot} />}
                   <ChatView
                     linkEvidence={feed.overview?.linkEvidence}
                     sessionFeed={feed.render?.(
@@ -3340,6 +3340,7 @@ function App() {
                     onDeleteGoal={handleDeleteGoal}
                     modelOptions={composerModelOptions}
                     onModelPickerOpenChange={setModelPickerOpen}
+                    onShowSessionMode={() => bot.change(false)}
                     activeModelKey={activeModelKey}
                     sessionModelError={sessionModelError}
                     selectedExternalModel={selectedExternalModel}
@@ -3375,7 +3376,7 @@ function App() {
                       draftGitStatus?.projectId === activeProjectId ? draftGitStatus : null
                     }
                     welcomeNode={
-                      showWelcome && activeTeam ? <TeamWelcome /> : showWelcome && botIdentity ? (
+                      showWelcome && activeTeam ? <TeamWelcome /> : showWelcome && botIdentity && localBotProject ? (
                         <BotWelcome bot={bot} onLibrary={() => navigateTo("digital_humans")} />
                       ) : showWelcome ? (
                         <WorkspaceWelcome projectName={activeProject?.name} pet={dogIcon} />

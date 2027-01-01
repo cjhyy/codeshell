@@ -383,10 +383,116 @@
 [data-bot-chat] .cs-chat-composer-wrap {
   max-width: 60rem;
 }
-[data-bot-chat] .cs-chat-composer {
-  border-radius: 15px;
+/* The shared textarea keeps its normal auto-sizing and ResizeObserver.
+   Attachments, recipients and notices take full rows above the message. */
+[data-bot-composer] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  padding: 9px 10px;
+  border-radius: 16px;
   border-color: hsl(var(--cs-border) / 0.9);
   box-shadow: 0 2px 8px hsl(var(--cs-foreground) / 0.035);
+}
+[data-bot-composer]:focus-within {
+  border-color: color-mix(in srgb, #218965 50%, hsl(var(--cs-border)));
+  box-shadow: 0 0 0 3px rgb(33 137 101 / 0.07);
+}
+[data-bot-composer] > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+[data-bot-composer] > .cs-bot-tools {
+  grid-column: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+}
+[data-bot-composer] > .cs-bot-field {
+  grid-column: 2;
+}
+[data-bot-composer] .cs-bot-field textarea {
+  padding: 6px 10px;
+  font-size: 15px;
+  line-height: 24px;
+}
+[data-bot-composer] > .cs-bot-actions {
+  grid-column: 3;
+  align-self: end;
+}
+[data-bot-composer] :is(.cs-bot-tools, .cs-bot-actions) button:not(.cs-bot-send) {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+[data-bot-composer] :is(.cs-bot-tools, .cs-bot-actions) svg {
+  width: 19px;
+  height: 19px;
+  stroke-width: 1.8;
+}
+[data-bot-composer] .cs-bot-send {
+  height: 36px;
+  min-width: 70px;
+  padding: 0 13px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 550;
+  background: #19845e;
+  color: white;
+}
+[data-bot-composer] .cs-bot-send:hover {
+  background: #126e4d;
+}
+[data-bot-composer] .cs-bot-send:active {
+  background: #115c42;
+}
+[data-bot-composer] .cs-bot-send:disabled {
+  opacity: 1;
+  color: hsl(var(--cs-muted-foreground));
+  background: hsl(var(--cs-foreground) / 0.065);
+}
+[data-bot-composer] [data-local-path-attachments] > div {
+  align-items: center;
+  min-height: 30px;
+  max-width: min(100%, 20rem);
+  border-radius: 9px;
+  padding-right: 32px;
+}
+[data-bot-composer] [data-team-recipients] {
+  margin: 0 4px 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid hsl(var(--cs-border) / 0.65);
+}
+.cs-bot-notice {
+  font-size: 12px;
+  color: hsl(var(--cs-muted-foreground));
+  margin: 0 4px 8px;
+}
+.cs-bot-notice button {
+  margin-inline-start: 8px;
+  font-weight: 500;
+  color: hsl(var(--cs-primary));
+}
+@media (max-width: 540px) {
+  [data-bot-composer] {
+    padding: 7px;
+    border-radius: 14px;
+  }
+  [data-bot-composer] :is(.cs-bot-tools, .cs-bot-actions) button:not(.cs-bot-send) {
+    width: 32px;
+  }
+  [data-bot-composer] .cs-bot-send {
+    padding: 0 10px;
+    min-width: 54px;
+  }
+  [data-bot-composer] .cs-bot-field textarea {
+    padding-inline: 5px;
+    font-size: 14px;
+  }
+  [data-bot-composer] .cs-bot-buttons {
+    gap: 2px;
+  }
 }
 [data-bot-chat] .cs-new-chat {
   padding: 0;

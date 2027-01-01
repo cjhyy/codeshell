@@ -3,6 +3,7 @@ import { AtSign, X } from "lucide-react";
 import { useT } from "../i18n";
 import { cn } from "@/lib/utils";
 import { TeamAvatar } from "./TeamAvatar";
+import { BotChatContext } from "./botChatContext";
 import type { TeamChat } from "./teamChat";
 import { removeTeamMention, teamMentions, teamMentionToken } from "./teamMentions";
 
@@ -18,12 +19,16 @@ export function TeamRecipients({
   onChange(text: string): void;
 }) {
   const { t } = useT();
+  const bot = React.useContext(BotChatContext);
   const roster = chat.lead.row.teamView ?? chat.team;
   const selection = teamMentions(roster, draft);
   if (!selection) return null;
   const { members, ambiguous, mentions } = selection;
   const missing = members.some((m) => !chat.members.some((row) => row.sessionId === m.sessionId));
   const warning = ambiguous || missing;
+  // Bot shows the names inline and a count on the picker. Never hide a
+  // routing warning or a notice about already running assignments.
+  if (bot && !warning && !busy) return null;
   return (
     <div data-team-recipients="" className="mb-2 flex flex-wrap items-center gap-1.5 text-xs">
       <span
