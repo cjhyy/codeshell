@@ -167,3 +167,16 @@ test("a message its run has just handed back can still be deleted", async () => 
     expect(failures).toEqual([]);
   });
 });
+
+test("desktop requests a targeted Host guide, never a separate Stop or client merge", async () => {
+  await withWaitingMessage(taken, async ({ actions, view }) => {
+    await view().enqueue({ id: "guide", clientMessageId: "input", text: "focus" }, "turn");
+    view().guide("turn");
+    await flushMicrotasks();
+    expect(actions).toMatchObject([
+      { kind: "enqueue", expected: 1, generation: "g", guideRunId: "turn",
+        item: { id: "guide", inputId: "input", text: "focus" } },
+      { kind: "guide", expected: 2, generation: "g", expectedRunId: "turn" },
+    ]);
+  });
+});

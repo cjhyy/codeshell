@@ -9,6 +9,8 @@ type Binding = { queue: SessionQueue; state: QueueSnapshot };
 type WorkQueue = {
   state?: QueueSnapshot;
   display?: MobileTurnQueueState;
+  guideRunId?: string;
+  guideQueued?: () => void;
   selected(sessionId: string): void;
   /**
    * Read the queue and return the one call that adds this message to it, or
@@ -21,6 +23,7 @@ type WorkQueue = {
     text: string,
     input: object,
     resend?: boolean,
+    guideRunId?: string,
   ): Promise<(() => Promise<void>) | undefined>;
   edit(action: (queue: SessionQueue) => Promise<void>): void;
   copyText(id: string): Promise<string>;
@@ -127,17 +130,24 @@ export function useSessionQueue(
     return () => clearInterval(timer);
   }, [bound, sessionId, blocked, running, client, submitting]);
 
-  async function prepare(id: string, key: string, text: string, input: object, resend = false) {
+  const turn = client?.selectedSessionId === sessionId ? client?.current?.state.turns.at(-1) : undefined;
+  const guideRunId = bound && !bound.state.paused && turn?.status === "inProgress" ? turn.turnId : undefined;
+  const guideQueued = guideRunId && bound?.state.items.length &&
+    bound.state.items.every(i => i.mine && i.status === "queued")
+      ? () => edit(q => q.guide(guideRunId)) : undefined;
+  async function prepare(id: string, key: string, text: string, input: object, resend = false, targetRun?: string) {
     const queue = current.current;
     if (!queue || queue.sessionId !== id || latest.current.sessionId !== id)
       throw new MobileInputNotSent("mobile.notice.selectionChanged");
     if (!queue.state) await queue.refresh();
     if (queue !== current.current || queue.sessionId !== latest.current.sessionId)
       throw new MobileInputNotSent("mobile.notice.selectionChanged");
+    if (targetRun && (guideRunId !== targetRun || queue.state !== bound?.state))
+      throw new MobileInputNotSent("mobile.notice.checkSession");
     if (queue.unsupported) return;
     if (!queue.state) throw new MobileInputNotSent("mobile.notice.queueUnread");
     const item = { id: key, inputId: key, text, payload: JSON.parse(JSON.stringify(input)) };
-    return () => queue.enqueue(item, undefined, resend);
+    return () => targetRun ? queue.guide(targetRun, item, resend) : queue.enqueue(item, undefined, resend);
   }
   function edit(action: (queue: SessionQueue) => Promise<void>) {
     if (!bound || bound.queue !== current.current || bound.state !== bound.queue.state) return failed();
@@ -160,5 +170,5 @@ export function useSessionQueue(
     const queue = current.current;
     if (queue?.sessionId === id && latest.current.sessionId === id) void queue.refreshIfMissing();
   }
-  return { state: bound?.state, display, prepare, edit, clear, copyText, selected };
+  return { state: bound?.state, display, guideRunId, guideQueued, prepare, edit, clear, copyText, selected };
 }

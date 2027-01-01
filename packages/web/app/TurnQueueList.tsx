@@ -96,6 +96,13 @@ export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
           {pausedNote(paused, translate)}
         </span>
         <span className="turn-queue-actions">
+          {queue.guideQueued && !paused && (
+            <button type="button" className="turn-queue-action primary" disabled={!queue.online}
+              title={translate(entries.length > 1 ? "guideAllHelp" : "guideHelp")}
+              onClick={queue.guideQueued}>
+              {translate(entries.length > 1 ? "guideAll" : "guideTurn")}
+            </button>
+          )}
           {resumable ? (
             <button
               type="button"

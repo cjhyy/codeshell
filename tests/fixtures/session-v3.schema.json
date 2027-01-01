@@ -1472,11 +1472,34 @@
                           "type": "string",
                           "const": "goal"
                         },
+                        "guideRunId": {
+                          "$ref": "#/$defs/__schema1"
+                        },
                         "expected": {
                           "$ref": "#/$defs/__schema0"
                         }
                       },
                       "required": ["kind", "generation", "item"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "guide"
+                        },
+                        "generation": {
+                          "$ref": "#/$defs/__schema1"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema0"
+                        },
+                        "expectedRunId": {
+                          "$ref": "#/$defs/__schema1"
+                        }
+                      },
+                      "required": ["kind", "generation", "expected", "expectedRunId"],
                       "additionalProperties": false
                     },
                     {

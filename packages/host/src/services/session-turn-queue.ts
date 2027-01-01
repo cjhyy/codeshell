@@ -13,11 +13,56 @@ type Entry = Omit<Snapshot["items"][number], "mine"> & {
   offered?: boolean;
   goal?: boolean;
   relayInput?: string;
+  /** Only these items belong to the requested interrupt, never later arrivals. */
+  guideRunId?: string;
 };
 type Row = { version: number; paused: number; entries: string };
 const hasPending = (entries: Entry[]) => entries.some(e => e.status !== "rejected");
 const generationOf = (hostId: string, sessionId: string, incarnation: string) =>
   createHash("sha256").update(JSON.stringify([hostId, sessionId, incarnation])).digest("hex");
+
+// Only combine entries proven unsent. A pending append may yet be consumed
+// by the interrupted turn. Its unread report or published injection decides.
+function mergedGuide(group: Entry[]): Entry | undefined {
+  const first = group[0];
+  if (!first) return;
+  if (group.length === 1) return first;
+  const text = group.map(e => e.text).filter(Boolean).join("\n\n");
+  const displayText = group.map(e => e.payload?.displayText ?? e.text).filter(Boolean).join("\n\n");
+  if (text.length > 512 * 1024 || displayText.length > 512 * 1024) return;
+  const payload = { ...first.payload };
+  const attachments = group.flatMap(e => Array.isArray(e.payload?.attachments) ? e.payload.attachments : []);
+  const uploads = group.flatMap(e => Array.isArray(e.payload?.uploadIds) ? e.payload.uploadIds : []);
+  // Phone upload handles are bound to their original input id. Never rebind
+  // them or silently drop files. Execution choices must agree as well.
+  for (const e of group.slice(1)) {
+    const other = e.payload;
+    if (e.principal.startsWith("mobile:") && Array.isArray(other?.attachments) && other.attachments.length) return;
+    for (const key of ["modelKey", "nativeConnectionId", "turnModel", "permissionMode"])
+      if (JSON.stringify(other?.[key]) !== JSON.stringify(payload[key])) return;
+  }
+  if ("text" in payload) payload.text = text;
+  if ("task" in payload) payload.task = text;
+  if ("displayText" in payload || displayText !== text) payload.displayText = displayText;
+  if (attachments.length) payload.attachments = attachments;
+  if (uploads.length) payload.uploadIds = uploads;
+  if (group.some(e => e.payload?.suppressGoal)) payload.suppressGoal = true;
+  const merged = { ...first, text, payload };
+  delete merged.offered;
+  return merged;
+}
+
+function combineGuides(entries: Entry[]) {
+  const run = entries.find(e => e.guideRunId)?.guideRunId;
+  if (!run) return false;
+  const group = entries.filter(e => e.guideRunId === run);
+  if (group.length < 2 || group.some(e => e.status !== "queued" || e.held || e.token)) return false;
+  const merged = mergedGuide(group);
+  if (!merged) return false;
+  entries.splice(entries.indexOf(group[0]!), 1, merged);
+  for (const e of group.slice(1)) entries.splice(entries.indexOf(e), 1);
+  return true;
+}
 
 // The directory writer owns the transaction. Only the original authenticated
 // principal can get execution parameters. Never broadcast a claim token.
@@ -136,8 +181,9 @@ export function sessionQueue(
     return true;
   };
   const save = (changed = true) => {
+    const merged = combineGuides(entries);
     const reordered = order();
-    if (!changed && !reordered) return;
+    if (!changed && !merged && !reordered) return;
     // An explicit pause can precede an enqueue. Only draining a queue
     // clears the pause that belonged to its previous contents.
     if (action.kind !== "pause" && !hasPending(entries)) paused = false;
@@ -207,7 +253,27 @@ export function sessionQueue(
   const current = entries[index];
   let issued: string | undefined;
   const newKeys: Entry[] = [];
+  const guideRunId = action.kind === "guide" ? action.expectedRunId :
+    action.kind === "enqueue" ? action.guideRunId : undefined;
+  if (guideRunId && (!("expected" in action) || action.expected !== version || paused ||
+      entries.some(e => !e.held && e.status !== "rejected" && (e.guideRunId || e.goal))))
+    return { kind: "conflict" };
   switch (action.kind) {
+    case "guide": {
+      // One principal, one grant and one receipt. No implicit retries,
+      // permission changes, Goal answers or replays of uncertain deliveries.
+      if (!entries.length || entries.some(e => e.held || e.goal ||
+          e.principal !== principal || e.grant !== ownership?.grant ||
+          e.payload?.goalInput || e.payload?.goalReplyKey || e.payload?.command ||
+          e.relayInput || receipt(e.inputId) ||
+          (e.status !== "queued" && !(e.offered && e.token && e.status === "unconfirmed"))))
+        return { kind: "conflict" };
+      const merged = mergedGuide(entries);
+      if (!merged || Buffer.byteLength(JSON.stringify([merged])) > 768 * 1024)
+        return { kind: "invalid" };
+      for (const entry of entries) entry.guideRunId = action.expectedRunId;
+      break;
+    }
     case "enqueue": {
       const { item } = action;
       if (entries.length >= 20 || (!item.text.trim() && !item.payload)) return { kind: "invalid" };
@@ -220,6 +286,8 @@ export function sessionQueue(
       )
         return { kind: "conflict" };
       const goal = action.priority === "goal";
+      if (guideRunId && (goal || item.payload?.goalInput || item.payload?.goalReplyKey || item.payload?.command))
+        return { kind: "invalid" };
       if (goal && entries.some((e) => !e.held && e.goal && e.status !== "rejected"))
         return { kind: "conflict" };
       const entry: Entry = {
@@ -231,7 +299,8 @@ export function sessionQueue(
         grant: ownership?.grant,
       };
       newKeys.push(entry);
-      if (goal) entries.unshift(entry);
+      if (guideRunId) entry.guideRunId = guideRunId;
+      if (goal || guideRunId) entries.unshift(entry);
       else entries.push(entry);
       // Keep the complete projection within a single bounded transport frame.
       if (Buffer.byteLength(JSON.stringify(entries)) > 768 * 1024) return { kind: "invalid" };
@@ -281,6 +350,7 @@ export function sessionQueue(
           e.id = e.inputId = randomUUID();
           e.status = "queued";
           delete e.relayInput;
+          delete e.guideRunId;
           delete e.offered;
           newKeys.push(e);
         }
@@ -318,12 +388,16 @@ export function sessionQueue(
         receipt(current.inputId)
       )
         return { kind: "conflict" };
+      if (current.guideRunId && (action.mode !== "send" || action.relay ||
+          entries.some(e => e !== current && e.guideRunId === current.guideRunId)))
+        return { kind: "busy" };
       if (action.mode === "send" && (index !== 0 || !canSend(!!current.goal)))
         return { kind: "busy" };
       // Commit the fence BEFORE an adapter or a submit transport can run.
       if (!ownership) return { kind: "denied" };
       issued = randomUUID();
       if (action.mode === "offer") current.offered = true;
+      else delete current.offered;
       if (action.relay) {
         if (
           action.mode !== "send" ||
@@ -334,6 +408,7 @@ export function sessionQueue(
               !e ||
               e.held ||
               e.grant !== ownership?.grant ||
+              e.guideRunId ||
               e.id !== id ||
               e.goal ||
               e.status !== "queued" ||
@@ -441,6 +516,7 @@ export function decideQueue(
     delete e.token;
     delete e.holder;
   }
+  combineGuides(entries);
   db.run("UPDATE session_turn_queue SET paused=?,entries=?,version=version+1 WHERE sessionId=? AND incarnation=?",
     [Number(hold || !!row?.paused), JSON.stringify(entries), ...key]);
   return true;
@@ -464,10 +540,12 @@ export function reconcileQueueInjections(
     );
     return !found;
   });
-  if (remaining.length !== entries.length)
+  if (remaining.length !== entries.length) {
+    combineGuides(remaining);
     db.run(`UPDATE session_turn_queue SET entries=?,version=version+1,
       paused=CASE WHEN ?=0 THEN 0 ELSE paused END WHERE sessionId=? AND incarnation=?`,
       [JSON.stringify(remaining), Number(hasPending(remaining)), sessionId, incarnation]);
+  }
 }
 
 // A historical queue key cannot become a new direct input. Run inside the

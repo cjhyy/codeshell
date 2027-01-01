@@ -2,7 +2,7 @@ import { gatewayAccess, mobileDeviceGrant } from "./gateway-authority.js";
 import { closeDesktopHost } from "./host-shutdown.js";
 import { mobileSessionViews } from "./mobile-session-views.js";
 import { bindMobileLive } from "./mobile-session-live.js";
-import { releaseDirectoryWorkspace, directoryStorage, sessionIdle } from "./session-directory.js";
+import { releaseDirectoryWorkspace, directoryStorage, sessionIdle, interruptDirectoryTurn } from "./session-directory.js";
 import { sessionCommits } from "./session-index-changes.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
 import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
@@ -582,6 +582,7 @@ const sessionReads = sessionV2Methods(
   (channel, params, ctx) => server!.dispatchSessionInput(channel, params, ctx),
   {
     service: directoryService,
+    interrupt: (id, run) => interruptDirectoryTurn(id, run, runtimeControl, worker),
     writers,
     ...liveDecisions,
     releaseLiveWorkspace,
