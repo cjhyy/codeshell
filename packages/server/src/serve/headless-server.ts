@@ -1,3 +1,5 @@
+import { hubQueueDispatcher } from "./hub-queue-dispatch.js";
+import type { HubSession } from "../hub/auth-store.js";
 import { createSessionIndex, type SessionIndex } from "../session-index.js";
 import { listHubSessionEntries } from "../hub/indexed-session-list.js";
 import { startHubPanelAutomations } from "../panels/hub-automations.js";
@@ -1161,11 +1163,9 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
             }),
           );
         },
-        live: (id) => ({
-          running: isRunning(id) || isCompacting(id),
-          ...(liveDecisions?.counts(id) ?? { pendingApprovals: 0, pendingQuestions: 0 }),
-        }),
+        live: queueLive,
       });
+      const routeMessage = workerRoute(tabId, session, ws, req);
       let pendingReads = 0;
       const handleMessage = async (data: unknown): Promise<void> => {
         if (ws.readyState !== ws.OPEN) return;
@@ -1227,19 +1227,53 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
         return routeHubSessionInput(
           hubInputs, sessionProtocol, inputDispatcher,
           { id, method, params: parsed.params, username: identity.username },
-          (params, input) => routeMessage({ jsonrpc: "2.0", id, method: "agent/run", params }, input),
+          (params, input) => routeMessage(runMessage(id, params), input),
           (line) => { if (connected()) sendToTab(ws, line, "session-input"); },
           (delta) => { pendingReads += delta; },
           (params) => routeMessage({ jsonrpc: "2.0", id, method: "agent/cancel", params }, undefined, true),
         );
       };
-      const routeMessage = async (parsed: BrowserRequest, input?: InputDispatch, sessionControl = false): Promise<void> => {
-        const routeReply: typeof sendToTab = (tab, line, context) => {
+      let queued = 0;
+      let chain = Promise.resolve();
+      ws.on("message", (data) => {
+        if (++queued + pendingReads > 64) {
+          ws.close(1008, "too many queued requests");
+          queued--;
+          return;
+        }
+        chain = chain
+          .then(() => handleMessage(data))
+          .catch(() => {
+            sendToTab(ws, hostQueryError(null, -32000, "request failed"), "request-error");
+          })
+          .finally(() => {
+            queued--;
+          });
+      });
+      const dropTab = () => {
+        sessionProtocol.directory?.disconnect();
+        tabs.delete(ws);
+        tabAuth.delete(ws);
+        leases.releaseHolder(holderId);
+        clearPendingWorkerResponsesForTab(tabId);
+        log("tab.closed", { tabs: tabs.size });
+      };
+      ws.on("close", dropTab);
+      ws.on("error", dropTab);
+    });
+  };
+  const runMessage = (id: string | number, params: Record<string, unknown>) =>
+    ({ jsonrpc: "2.0", id, method: "agent/run", params });
+  function workerRoute(tabId: number, session?: HubSession | null, ws?: WebSocket, req?: IncomingMessage) {
+      const holderId = String(tabId);
+      return async (parsed: BrowserRequest, input?: InputDispatch, sessionControl = false): Promise<void> => {
+        if (!ws && (!input || parsed.method !== "agent/run")) throw Error("Missing Hub sender");
+        const routeReply = (tab: WebSocket | undefined, line: string, context: string) => {
           if (input) {
             input.rejection = (JSON.parse(line).error as { message: string }).message;
             return false;
           }
-          return sendToTab(tab, line, context);
+          return !!tab && sendToTab(tab, line, context);
         };
         if (!input && isHostQuickChatId(parsed.params?.sessionId)) {
           routeReply(ws, hostQueryError(parsed.id ?? null, -32010, "会话访问已失效"), "private");
@@ -1259,21 +1293,11 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
           ) {
             routeReply(ws, hostQueryError(id, -32602, "sessionIds must list 1-64 session ids"), "run-status");
           } else {
-            routeReply(
-              ws,
-              JSON.stringify({
-                jsonrpc: "2.0",
-                id,
-                result: {
-                  revision: runStatusRevision,
-                  sessions: [...new Set(ids as string[])].map((sessionId) => ({
-                    sessionId,
-                    running: isRunning(sessionId),
-                  })),
-                },
-              }),
-              "run-status",
-            );
+            const sessions = [...new Set(ids as string[])].map(sessionId => ({
+              sessionId, running: isRunning(sessionId),
+            }));
+            routeReply(ws, JSON.stringify({ jsonrpc: "2.0", id,
+              result: { revision: runStatusRevision, sessions } }), "run-status");
           }
           return;
         }
@@ -1358,7 +1382,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
           });
         if (hostReply) {
           const reply = typeof hostReply === "string" ? hostReply : await hostReply;
-          if (!closing && ws.readyState === ws.OPEN) routeReply(ws, reply, "host-session-query");
+          if (!closing && ws && ws.readyState === ws.OPEN) routeReply(ws, reply, "host-session-query");
           return;
         }
         const compact =
@@ -1494,8 +1518,9 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
               );
               return;
             }
-            if (closing || ws.readyState !== ws.OPEN) return;
-            const current = await hubAuth.authenticate(req).catch(() => undefined);
+            if (closing || (ws && ws.readyState !== ws.OPEN)) return;
+            const current = req ? await hubAuth.authenticate(req).catch(() => undefined)
+              : hubAuth.store.listSessions().find(login => login.id === session?.id);
             if (current === undefined)
               return void routeReply(ws, loginUnverifiedReply(parsed), "login-unverified");
             if (!current || current.id !== session?.id || current.username !== session.username)
@@ -1503,7 +1528,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
           }
           let pendingStop: Promise<void> | undefined;
           while ((pendingStop = input?.pendingStop())) await pendingStop;
-          if (closing || ws.readyState !== ws.OPEN || (input && !hubInputs?.current())) return;
+          if (closing || (ws && ws.readyState !== ws.OPEN) || (input && !hubInputs?.current())) return;
           // Upload staging yielded. A different tab may have admitted this ID
           // through the durable route while the legacy frame was suspended.
           if (!input && parsed.method === "agent/run" && typeof parsed.params?.sessionId === "string" &&
@@ -1595,7 +1620,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
             }
             if (hubAuth && parsed.method === "agent/run") {
               const runSession = workerMessage.params?.sessionId;
-              const ownerId = tabAuth.get(ws)?.sessionId;
+              const ownerId = ws ? tabAuth.get(ws)?.sessionId : session?.id;
               const activeOwner =
                 typeof runSession === "string" ? runOwners.get(runSession) : undefined;
               if (
@@ -1645,7 +1670,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
             const workerRequestId = `serve-${tabId}-${nextWorkerRequestId++}`;
             if (compact && typeof target === "string")
               compactingSessions.set(workerRequestId, target);
-            if (!input) {
+            if (!input && ws) {
               pendingWorkerResponses.set(workerRequestId, {
                 tab: ws,
                 originalId: workerMessage.id,
@@ -1687,7 +1712,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
                 });
               }
               runningSessions.set(workerRequestId, runSessionId);
-              const ownerId = tabAuth.get(ws)?.sessionId;
+              const ownerId = ws ? tabAuth.get(ws)?.sessionId : session?.id;
               if (ownerId) runOwners.set(runSessionId, ownerId);
             }
           }
@@ -1723,40 +1748,16 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
           }
         }
       };
-      let queued = 0;
-      let chain = Promise.resolve();
-      ws.on("message", (data) => {
-        if (++queued + pendingReads > 64) {
-          ws.close(1008, "too many queued requests");
-          queued--;
-          return;
-        }
-        chain = chain
-          .then(() => handleMessage(data))
-          .catch(() => {
-            sendToTab(ws, hostQueryError(null, -32000, "request failed"), "request-error");
-          })
-          .finally(() => {
-            queued--;
-          });
-      });
-      ws.on("close", () => {
-        sessionProtocol.directory?.disconnect();
-        tabs.delete(ws);
-        tabAuth.delete(ws);
-        leases.releaseHolder(holderId);
-        clearPendingWorkerResponsesForTab(tabId);
-        log("tab.closed", { tabs: tabs.size });
-      });
-      ws.on("error", () => {
-        sessionProtocol.directory?.disconnect();
-        tabs.delete(ws);
-        tabAuth.delete(ws);
-        leases.releaseHolder(holderId);
-        clearPendingWorkerResponsesForTab(tabId);
-      });
-    });
-  };
+  }
+  const queueLive = (id: string) => ({
+    running: isRunning(id) || isCompacting(id),
+    ...(liveDecisions?.counts(id) ?? { pendingApprovals: 0, pendingQuestions: 0 }),
+  });
+  const queuedInputs = hubAuth && hubInputs && hubQueueDispatcher(
+    hubAuth, hubInputs, inputDispatcher, queueLive, (session, params, input) =>
+      workerRoute(0, session)(runMessage(randomUUID(), params), input),
+  );
+  queuedInputs?.start();
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     void upgrade(req, socket, head).catch(() => socket.destroy());
   });
@@ -1765,6 +1766,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
   const close = (): Promise<void> => {
     if (closePromise) return closePromise;
     closing = true;
+    queuedInputs?.close();
     closePromise = Promise.resolve().then(async () => {
       // Stop admission before any asynchronous resource/worker cleanup. A
       // reconnect during a slow worker exit must not prolong server shutdown.

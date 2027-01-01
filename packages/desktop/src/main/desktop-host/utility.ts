@@ -12,8 +12,8 @@ import { adoptDelegatedSessions } from "./delegated-session-adoption.js";
 import { SessionTitles } from "./session-title.js";
 import { mountedProject, SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
 import { desktopQuickChats } from "./quick-chat-runtime.js";
-import { boundSessionInputs } from "./bound-session-inputs.js";
-import { ownerRunFieldsThrough } from "../run-admission-client.js";
+import { desktopQueues } from "./desktop-queues.js";
+import { mobileQueueOperations } from "./queue-operations.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { captureSessionWorkspace, watchSessionTrust } from "./session-workspace-capture.js";
 import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
@@ -582,6 +582,7 @@ const sessionReads = sessionV2Methods(
   (channel, params, ctx) => server!.dispatchSessionInput(channel, params, ctx),
   {
     service: directoryService,
+    dispatchQueue: true,
     interrupt: (id, run) => interruptDirectoryTurn(id, run, runtimeControl, worker),
     writers,
     ...liveDecisions,
@@ -601,43 +602,25 @@ const sessionReads = sessionV2Methods(
   },
 );
 
-const boundInputs = boundSessionInputs({
-  sessions: sessionReads,
-  notify: (event) => im?.notifyBoundInput(event) ?? Promise.reject(Error("IM gateway is not ready")),
-  hostId: sessionReadHostId,
+const queues = desktopQueues({
+  service: directoryService, sessions: sessionReads, hostId: sessionReadHostId, admit: admitLocalRun,
+  window: id => server?.queueWindow(id), worker: () => worker,
+  notify: event => im?.notifyBoundInput(event) ?? Promise.reject(Error("IM gateway is not ready")),
+  idle: id => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
   authority: {
-    version: 3,
-    key: "im-bound",
-    principal: "im-bound",
-    assertCurrent() {
-      if (stopping) throw Error("Session Host closed");
-    },
-    projects: (id) => readSessionProjects(id, true),
-    visible: () => true,
-    historyVisible: (id) => hostSessionVisible((options) => catalog.list(options), id),
-    capture: (scope) => captureSessionWorkspace(scope, true),
-  },
-  ready: () => !!worker?.hasLiveWorker() && !stopping,
-  startWorker: () => {
-    if (!stopping) worker?.requestStart();
-  },
-  idle: (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
-  async dispatch(params, context, owner) {
-    const readFields = ownerRunFieldsThrough(admitLocalRun);
-    for (;;) {
-      const fields = await readFields(String(params.sessionId), owner ? true : undefined);
-      const pending = context.progress.pendingStop?.();
-      if (pending) {
-        await pending;
-        continue;
-      }
-      if (!worker) throw Error("Worker is unavailable");
-      return worker.sendBoundInput({ ...params, ...fields }, context);
-    }
+    version: 3, key: "desktop", principal: "desktop",
+    assertCurrent() { if (stopping) throw Error("Session Host closed"); },
+    projects: id => readSessionProjects(id, true),
+    visible: id => server?.allowsSessionV2Read(id) === true,
+    historyVisible: id => hostSessionVisible(options => catalog.list(options), id),
+    capture: scope => captureSessionWorkspace(scope, true),
   },
 });
+const boundInputs = queues.bound;
 const phoneViews = mobileSessionViews(sessionReads, mobileSessionAuthority);
 const business = new HostBusinessCalls({
+  ...mobileQueueOperations(directoryService, sessionReads, mobileSessionAuthority, sessionReadHostId,
+    id => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker })),
   "session/queueBoundInput": (input) => boundInputs.enqueue(input),
   "session/admitRun": async (request) => {
     const { admission } = await runAdmissions.admit(request);
@@ -668,8 +651,10 @@ const business = new HostBusinessCalls({
       projectId,
     ),
   ...phoneViews.operations,
-  "mobile/sessionV2Reserve": ({ deviceId, params, draft }, grant) =>
-    sessionReads.mobileReserve(params, mobileSessionAuthority(deviceId, grant.assertCurrent), draft),
+  "mobile/sessionV2Reserve": ({ deviceId, params, draft, dispatchToken }, grant) =>
+    sessionReads.mobileReserve(params, {
+      ...mobileSessionAuthority(deviceId, grant.assertCurrent), dispatchToken,
+    }, draft),
   "mobile/sessionV2Renew": (token, grant) => {
     grant.assertCurrent();
     return sessionReads.renewMobileInput(token);
@@ -1064,6 +1049,7 @@ parent.on("message", ({ data, ports }) => {
       ),
       petProjection: projection,
     });
+    queues.dispatcher.start();
     void boundInputs.resume();
     void quickChat.service.ready().catch(() => console.warn("[desktop-host] Quick Chat recovery deferred"));
     return;
@@ -1077,6 +1063,7 @@ parent.on("message", ({ data, ports }) => {
 
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
+    queues.dispatcher.close();
     boundInputs.close();
     taskRefresh.close();
     void closeDesktopHost({

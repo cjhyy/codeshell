@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile, readFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
@@ -44,6 +46,32 @@ function holdFirstSend({ contextBridge, ipcRenderer }) {
       },
     });
   };
+}
+
+// Queued sends do not cross the renderer port. Observe the target ids and pin update
+// at the real Host-to-worker boundary, leaving the fixture guard in place.
+function observeWorker(children, syncBuiltinESMExports, record) {
+  const spawn = children.spawn;
+  children.spawn = function (command, args) {
+    const child = spawn.apply(this, arguments);
+    if (!args?.some(arg => arg.includes("agent-server-stdio")) || !child.stdin) return child;
+    const write = child.stdin.write;
+    child.stdin.write = function (chunk) {
+      const line = String(chunk);
+      if (line.includes("agent/run")) {
+        const request = JSON.parse(line);
+        if (request.method === "agent/run")
+          record({
+            session: request.params.sessionId,
+            targets: request.params.sessionMessageTargets?.map(t => t.sessionId),
+            updated: request.params.sessionMessageTargets?.some(t => t.title === "Updated peer"),
+          });
+      }
+      return write.apply(this, arguments);
+    };
+    return child;
+  };
+  syncBuiltinESMExports();
 }
 
 // Install before the first document. Forward both directions verbatim. Retain
@@ -119,14 +147,6 @@ function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProces
             model: p.model ?? p.input?.model,
           };
           calls.push(call);
-          // Lose exactly one request between the real preload post and Host
-          // admission. No reservation or receipt can exist for this attempt.
-          if (method === "session-v2/sessions/submitInput" && globalThis.dropQueued === p.inputId) {
-            globalThis.dropQueued = undefined;
-            call.dropped = true;
-            client.postMessage({ jsonrpc: "2.0", id, error: { code: -32603, message: "fixture interrupted" } });
-            return;
-          }
           pending.set(id, call);
         }
         host.postMessage(data, ports);
@@ -227,7 +247,18 @@ async function exercise(order) {
         return { text: answers[i] ?? "Unexpected request" };
       },
     });
+    const probe = join(isolated.home, "observe-worker.mjs");
+    const launchesFile = join(isolated.home, "launches.jsonl");
+    if (projectRetry)
+      await writeFile(probe, [
+        'import children from "node:child_process";',
+        'import { syncBuiltinESMExports } from "node:module";',
+        'import { appendFileSync } from "node:fs";',
+        '(' + observeWorker.toString() + ')(children, syncBuiltinESMExports, entry => ' +
+          'appendFileSync(' + JSON.stringify(launchesFile) + ', JSON.stringify(entry) + "\\n"));',
+      ].join("\n"));
     const fixture = await prepareConfinedElectronFixture({
+      ...(projectRetry && { hostProbeModule: pathToFileURL(probe).href }),
       appDir,
       isolated,
       origin: model.origin,
@@ -358,6 +389,40 @@ async function exercise(order) {
         { hostId, sessionId: report.sessionId, action },
       );
     };
+    const queuedReceipt = async (turnId) => {
+      const hostId = (await ports()).at(-1).calls.find(c => c.method === "initialize" && c.host)?.host;
+      const key = {
+        hostId, sessionId: report.sessionId, projectId: report.projectId ?? "session-v2:unassigned",
+        inputId: report.nextInput, operationId: report.nextInput,
+      };
+      const receipt = await app.evaluate(
+        (_, { method, params }) => globalThis.fixtureRequest(method, params),
+        { method: lookup, params: key },
+      );
+      assert.equal(receipt.inputId, key.inputId);
+      assert.equal(receipt.operationId, key.operationId);
+      assert.equal(receipt.status, turnId ? "accepted" : "missing");
+      if (turnId) assert.equal(receipt.turnId, turnId);
+      // No renderer can submit this input, including on user-initiated retry.
+      assert.equal((await ports()).flatMap(p => p.calls)
+        .filter(c => c.method === submit && c.inputId === key.inputId).length, 0);
+      report.queuedReceipt = receipt.status;
+      return key;
+    };
+    // Fail the actual Host reservation, after the durable claim, before any
+    // Worker/CLI invocation. Only the isolated fixture database is touched.
+    const blockReservation = (block) => {
+      const db = new DatabaseSync(join(isolated.codeShellHome, "session-v2", "directory.sqlite"),
+        { timeout: 5000 });
+      try {
+        assert.match(report.nextInput, /^[a-zA-Z0-9_-]+$/);
+        db.exec(block ? `CREATE TRIGGER fixture_drop BEFORE INSERT ON session_inputs
+          WHEN NEW.inputId = '${report.nextInput}'
+          BEGIN SELECT RAISE(ABORT, 'fixture interrupted'); END` : "DROP TRIGGER fixture_drop");
+      } finally {
+        db.close();
+      }
+    };
     const queueFence = ({ generation, version }) => ({ generation, expected: version });
     async function send(i) {
       if (i) {
@@ -473,8 +538,8 @@ async function exercise(order) {
       assert.equal(state.turnSeq, i + 1);
       await shot("turn-" + i);
     }
-    // Lose a claimed input before reservation, then change just the history
-    // window. The real workbench and the fake CLI must agree on the new page.
+    // Fail after claim, then change the visible history page. The Host must
+    // reconstruct the same handoff on retry regardless of the view.
     if (handoffRetry) {
       const reload = order === "queue-handoff-reload";
       report.sessionId = "history-proof";
@@ -495,41 +560,35 @@ async function exercise(order) {
       await selectHistory();
       if (reload) await older();
       const { generation } = await queue({ kind: "read" });
-      await app.evaluate((_, id) => { globalThis.dropQueued = id; }, report.nextInput);
+      blockReservation(true);
       await queue({
         kind: "enqueue", generation,
         item: { id: report.nextInput, inputId: report.nextInput, text: inputs[1] },
       });
       const retry = win.locator('[data-queued-unconfirmed="true"] button');
       await retry.waitFor();
-      const attempts = async () => (await ports()).flatMap(p => p.calls)
-        .filter(c => c.method === submit && c.inputId === report.nextInput);
-      const [lost] = await attempts();
-      assert.equal(lost?.dropped, true);
-      assert.equal(lost.channel, "work");
-      assert.equal(lost.model, "claude-code/sonnet");
-      assert.equal(lost.handoffStart, reload ? "1" : "3");
+      blockReservation(false);
+      assert.equal((await queue({ kind: "read" })).items[0]?.retryable, true);
+      await queuedReceipt();
       if (reload) {
         await win.reload();
         await selectHistory();
         assert.ok((await ports()).length > 1);
       } else await older();
       await retry.waitFor();
-      assert.equal((await attempts()).length, 1);
+      await queuedReceipt();
       assert.equal((await cli.invocations()).length, 0);
       await retry.click();
       await feed.getByText(answers[1], { exact: true }).first().waitFor({ timeout: 23000 });
       const turnId = await turns.last().getAttribute("data-turn-id");
-      assert.equal((await acceptedTurn(turnId)).inputId, report.nextInput);
-      const posts = await attempts();
-      assert.equal(posts.length, 2);
-      assert.equal(posts[1].handoffStart, reload ? "3" : "1");
-      assert.equal(posts[1].model, lost.model);
-      assert.equal(posts[1].operationId, lost.operationId);
+      await queuedReceipt(turnId);
       const executions = await cli.invocations();
       assert.equal(executions.length, 1);
       assert.equal(executions[0].expectedInputOccurrences, 1);
-      assert.equal(executions[0].prompt.match(/USER: Question (\d+)/)?.[1], posts[1].handoffStart);
+      // Host context comes from the latest ten committed turns, independent
+      // of how many pages this particular window has loaded.
+      assert.equal(executions[0].prompt.match(/USER: Question (\d+)/)?.[1], "3");
+      assert.match(executions[0].prompt, /USER: Question 3[\s\S]*ASSISTANT: Result 3[\s\S]*USER: Question 4/);
       report.externalExecutions = executions.length;
       await fixture.assertWorker(app, { requireWorker: false });
       assert.deepEqual((await queue({ kind: "read" })).items, []);
@@ -666,20 +725,16 @@ async function exercise(order) {
     if (retryQueue) {
       const saved = await queue({ kind: "read" });
       assert.equal(saved.paused, true);
-      await app.evaluate((_, id) => { globalThis.dropQueued = id; }, report.nextInput);
+      blockReservation(true);
       await queue({ kind: "resume", ...queueFence(saved) });
       const retry = win.locator('[data-queued-unconfirmed="true"] button');
       await retry.waitFor();
-      const attempts = async () => (await ports()).flatMap(p => p.calls)
-        .filter(c => c.method === submit && c.inputId === report.nextInput);
+      blockReservation(false);
       const pending = await queue({ kind: "read" });
       assert.equal(pending.items[0]?.retryable, true);
-      assert.equal((await attempts()).length, 1);
-      const [lost] = await attempts();
-      assert.equal(lost.dropped, true);
+      const lost = await queuedReceipt();
       if (projectRetry) {
         assert.equal(lost.projectId, report.projectId);
-        assert.deepEqual(lost.targetIds, [report.sessionId, peer]);
         await app.evaluate(
           (_, params) => globalThis.fixtureRequest("session-v2/sessions/updateMeta", params),
           { hostId: lost.hostId, sessionId: peer, operationId: randomUUID(), pinned: true, customTitle: "Updated peer" },
@@ -693,15 +748,23 @@ async function exercise(order) {
           assert.ok((await ports()).length > 1);
         }
       }
-      assert.equal((await attempts()).length, 1);
+      await queuedReceipt();
       assert.deepEqual(delivered.map(d => d.turn), [0]);
       await retry.click();
       await feed.getByText(answers[1], { exact: true }).first().waitFor({ timeout: 23000 });
       const next = await turns.last().getAttribute("data-turn-id");
-      assert.equal((await acceptedTurn(next)).inputId, report.nextInput);
-      const retried = await attempts();
-      assert.equal(retried.length, 2);
-      if (projectRetry) assert.deepEqual(retried[1].targetIds, [peer, report.sessionId]);
+      await queuedReceipt(next);
+      if (projectRetry) {
+        const launches = (await readFile(launchesFile, "utf8")).trim().split("\n").map(l => JSON.parse(l));
+        const sent = launches.filter(l => l.session === report.sessionId);
+        assert.equal(sent.length, 2);
+        // The new draft was appended to the initial peer list. On retry the
+        // Host must see the peer's new title and pin, even after a reload.
+        assert.deepEqual(sent[0].targets.slice().sort(), [peer, report.sessionId].sort());
+        assert.equal(sent[0].updated, false);
+        assert.deepEqual(sent[1].targets, [peer, report.sessionId]);
+        assert.equal(sent[1].updated, true);
+      }
       assert.deepEqual(delivered.map(d => d.turn), [0, 1]);
       assert.deepEqual((await queue({ kind: "read" })).items, []);
       await shot("retried");
@@ -732,8 +795,8 @@ async function exercise(order) {
       await fixture.assertWorker(app, { minimumWorkers: before.spawned.length + 1 });
       await feed.getByText(answers[1], { exact: true }).first().waitFor({ timeout: 23000 });
       const next = await turns.last().getAttribute("data-turn-id");
-      assert.equal((await acceptedTurn(next)).inputId, report.nextInput);
-      assert.equal((await launches()).length, 2);
+      await queuedReceipt(next);
+      assert.equal((await launches()).length, 1);
       assert.deepEqual(delivered.map(d => d.turn), [0, 1]);
       assert.deepEqual((await queue({ kind: "read" })).items, []);
       await shot("resumed");

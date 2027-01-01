@@ -1,3 +1,4 @@
+import { SessionQueueDispatcher } from "./session-queue-dispatch.js";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import {
@@ -2538,4 +2539,113 @@ test("a lost interrupt reply leaves one recoverable input and cannot trigger a s
   await expect(f.edit(action)).rejects.toBeDefined();
   expect((await f.read()).items).toMatchObject([{ id: "next", status: "queued" }]);
   expect(interrupts).toBe(1);
+});
+
+function offlineQueue(principal: string) {
+  const f = queuedSession("offline-queue");
+  const device = new AbortController();
+  const owner = { ...f.auth, principal, dispatchId: "original", connection: device.signal };
+  const sender = { ...f.auth, principal, dispatchId: "original", hostClaim: true as const };
+  const calls: string[] = [];
+  const dispatcher = (send?: (id: string, token: string) => Promise<"accepted" | "unknown">) =>
+    new SessionQueueDispatcher({
+      heads: () => f.service.dispatchHeads(),
+      async authorize() {
+        return {
+          queue: action => f.request(action, sender),
+          async submit(item, _, token) {
+            calls.push(item.inputId);
+            if (send) return send(item.inputId, token);
+            const key = { ...f.address, projectId: "a", operationId: item.inputId, inputId: item.inputId };
+            const held = f.store.inputReservation(key, ["r"], principal, "digest", true,
+              undefined, undefined, undefined, undefined, undefined, token);
+            if (held?.kind !== "reserved") throw Error("no reservation");
+            f.store.rememberInput(key, held.token, "offline-" + item.inputId);
+            return "accepted";
+          },
+        };
+      },
+    });
+  return { f, owner, sender, device, dispatcher, calls };
+}
+
+test.each(["mobile:phone", "mobile:browser", "desktop", "hub:alice"])(
+  "the Host takes over %s after disconnect and storage reopen, once across 32 competing claims",
+  async principal => {
+    const { f, owner, device, dispatcher, calls } = offlineQueue(principal);
+    await f.add("offline", owner);
+    await f.add("second", owner);
+    const view = await f.service.read(methods.queue, {
+      ...f.address, action: { kind: "read" }, dispatchInfo: 1,
+    }, f.auth);
+    expect(view).toMatchObject({ dispatchInfo: 1, hostDispatch: true });
+    expect(JSON.stringify(view)).not.toContain("original");
+    await expect(f.edit({ kind: "claim", mode: "send", id: "offline" }, owner)).rejects.toBeDefined();
+    const key = { ...f.address, inputId: "offline", operationId: "offline", projectId: "a" };
+    expect(f.store.inputReservation(key, ["r"], principal, "digest")).toMatchObject({ kind: "conflict" });
+    device.abort();
+    f.reopen();
+    const [head] = await f.service.dispatchHeads();
+    expect(head).toMatchObject({ dispatchId: "original", principal });
+    expect(JSON.stringify(head)).not.toContain("payload");
+    const attempts = await Promise.allSettled(
+      Array.from({ length: 32 }, () => dispatcher().dispatch(head!)),
+    );
+    expect(attempts.some(r => r.status === "fulfilled")).toBe(true);
+    expect(calls).toEqual(["offline"]);
+    await dispatcher().dispatch(head!);
+    expect(calls).toEqual(["offline"]);
+    const [next] = await f.service.dispatchHeads();
+    await dispatcher().dispatch(next!);
+    expect(calls).toEqual(["offline", "second"]);
+    expect((await f.read()).items).toEqual([]);
+    expect(await f.service.dispatchHeads()).toEqual([]);
+  },
+);
+
+test("an offline queue honors pause, questions, revocation and the original grant", async () => {
+  const { f, owner, sender, device, dispatcher, calls } = offlineQueue("mobile:phone");
+  await f.add("saved", owner);
+  device.abort();
+  await f.edit({ kind: "pause" });
+  expect(await f.service.dispatchHeads()).toEqual([]);
+  await f.edit({ kind: "resume" });
+  const [head] = await f.service.dispatchHeads();
+  f.state.pendingQuestions = 1;
+  await expect(dispatcher().dispatch(head!)).rejects.toBeDefined();
+  f.state.pendingQuestions = 0;
+  f.state.allowWrite = false;
+  await expect(dispatcher().dispatch(head!)).rejects.toBeDefined();
+  f.state.allowWrite = true;
+  sender.dispatchId = "replacement";
+  await expect(dispatcher().dispatch(head!)).rejects.toBeDefined();
+  expect(calls).toEqual([]);
+  expect((await f.read()).items).toMatchObject([{ id: "saved", status: "queued" }]);
+  sender.dispatchId = "original";
+  await dispatcher().dispatch(head!);
+  expect(calls).toEqual(["saved"]);
+});
+
+test("a lost offline handoff waits for a late receipt without automatic replay", async () => {
+  const { f, owner, device, dispatcher, calls } = offlineQueue("mobile:web");
+  await f.add("lost", owner);
+  device.abort();
+  const [head] = await f.service.dispatchHeads();
+  const key = { ...f.address, projectId: "a", inputId: "lost", operationId: "lost" };
+  let token = "";
+  await expect(dispatcher(async (_, claim) => {
+    const held = f.store.inputReservation(key, ["r"], owner.principal, "digest", true,
+      undefined, undefined, undefined, undefined, undefined, claim);
+    if (held?.kind !== "reserved") throw Error("no reservation");
+    token = held.token;
+    throw Error("lost reply");
+  }).dispatch(head!)).rejects.toThrow("lost reply");
+  f.reopen();
+  expect(await f.service.dispatchHeads()).toEqual([]);
+  expect((await f.read()).items[0]?.status).toBe("unconfirmed");
+  f.store.rememberInput(key, token, "late");
+  const [late] = await f.service.dispatchHeads();
+  await dispatcher().dispatch(late!);
+  expect((await f.read()).items).toEqual([]);
+  expect(calls).toEqual(["lost"]);
 });
