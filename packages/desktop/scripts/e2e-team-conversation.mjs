@@ -318,6 +318,17 @@ const shot = (name) =>
 async function checkChatBar(kind, canMention = false) {
   const bar = win.locator(`[data-bot-composer="${kind}"]`);
   await bar.waitFor();
+  const header = win.locator("[data-titlebar-identity]");
+  assert.equal(
+    await header.locator("[data-session-profile], [data-session-profile-none]").count(),
+    0,
+  );
+  assert.deepEqual(
+    await header
+      .locator(":scope > span[title]")
+      .evaluateAll((nodes) => nodes.map((node) => node.title)),
+    ["注册体验"],
+  );
   assert.equal(await bar.locator("textarea").count(), 1);
   assert.equal(await bar.locator("[data-team-choose]").count(), canMention ? 1 : 0);
   if (canMention) await bar.locator("[data-team-choose]").waitFor({ timeout: 5000 });
@@ -894,6 +905,7 @@ async function checkBotMode(group, composer, draft) {
   await sessionBar.locator('[aria-label*="当前模型"]').waitFor();
   await sessionBar.locator('[aria-label*="对话权限"]').waitFor();
   await sessionBar.locator('[data-composer-control="context-usage"]').waitFor();
+  await win.locator("[data-titlebar-identity] [data-session-profile]").waitFor();
   await shot("session");
   await toggle("bot");
   await checkChatBar("direct");
@@ -1222,6 +1234,9 @@ try {
       await win.locator('[data-navigation-mode="bot"][aria-pressed="true"]').waitFor();
       await win.locator('[data-bot-row^="group:"]').waitFor();
       await group.locator('[data-team-exchange="reply"]').first().waitFor();
+      await group.locator("[data-team-choose]").waitFor();
+      await checkChatBar("group", true);
+      await win.locator("[data-team-sessions]").getByText(team.name, { exact: true }).waitFor();
       await shot("restored-bot");
       assert.equal(timeline.length, before);
     }

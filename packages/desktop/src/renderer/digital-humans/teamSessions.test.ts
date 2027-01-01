@@ -172,6 +172,11 @@ test("另一端的未启动成员可以点名，不捏造会话地址，不把�
       { profileName: "review", label: "审核" },
     ],
   };
+  const cold = resolveTeamView(rows[0], rows, [])!;
+  expect(cold.name).toBe("上线评估 · 主编");
+  expect(withGroupRoster(cold, { group, unavailable: [] }).name).toBe("上线评估");
+  const renamed = { ...cold, name: "我的评审 · 主编" };
+  expect(withGroupRoster(renamed, { group, unavailable: [] }).name).toBe(renamed.name);
   const seen = withGroupRoster(team, { group, unavailable: ["review"] });
   expect(seen.roster.map((m) => m.sessionId)).toEqual(["published", "known"]);
   const chat = teamPresentation(seen, "published", rows, () => undefined)!;

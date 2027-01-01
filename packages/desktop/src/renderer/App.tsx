@@ -2531,7 +2531,11 @@ function App() {
       startDigitalHuman(selection, prompt, profiles);
     },
   });
-  const { botName, botIdentity } = useBotIdentity(bot, activeTeam, activeSessionId, cloudSelected);
+  const botIdentity = useBotIdentity(bot, activeTeam, activeSessionId, cloudSelected);
+  // The contact or group bar already identifies the conversation. Keep
+  // workspace authority and actions in the window bar in either mode.
+  const botHeader = !!botIdentity && !!localBotProject && !!(activeTeam || bot.directory.active);
+  const showSessionBinding = sessionChromeVisible && !cloudSelected && !botHeader;
 
   const openCompanionPanel = (panelId: string, projectPath: string): boolean => {
     if (cloudSelected || !projectRuntime.ready || activeProject?.path !== projectPath) return false;
@@ -2573,17 +2577,16 @@ function App() {
                   ? (cloudRuntime?.sessions.find(
                       (session) => session.id === cloudRuntime.activeSessionId,
                     )?.title ?? null)
-                  : botIdentity && (sessionTitleForTop === botName ||
-                      (activeTeam && sessionTitleForTop === activeTeam.name + " · " + botName))
+                  : botHeader
                     ? null
                     : sessionTitleForTop
                 : null
             }
             workspaceProfile={
-              sessionChromeVisible && !cloudSelected ? activeSessionSummary?.workspaceProfile : null
+              showSessionBinding ? activeSessionSummary?.workspaceProfile : null
             }
             workspaceProfiles={
-              sessionChromeVisible && !cloudSelected ? sessionWorkspaceProfiles : []
+              showSessionBinding ? sessionWorkspaceProfiles : []
             }
             workspaceActiveProfileLabel={
               "sessionId" in sessionUiAuthority.configurationTarget
@@ -2597,9 +2600,7 @@ function App() {
                 : undefined
             }
             workspaceProfileChoice={
-              sessionChromeVisible && !cloudSelected
-                ? sessionProfileChoice(activeSessionSummary)
-                : undefined
+              showSessionBinding ? sessionProfileChoice(activeSessionSummary) : undefined
             }
             onWorkspaceProfileChoiceChange={
               activeProjectId && sessionUiAuthority.configurationAvailable

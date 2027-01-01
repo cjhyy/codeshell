@@ -172,8 +172,12 @@ export function withGroupRoster(
     );
     return [{ ...row, label: duplicate ? label + "·" + profileName : label }];
   });
+  // A restored row may have been read before the profile labels loaded.
+  // Only collapse the exact generated title, never a custom rename.
+  const generatedTitle = group.name + " · " + group.roster[0]!.label;
   return {
     ...team,
+    name: team.name === generatedTitle ? group.name : team.name,
     restored: false,
     directoryGroup: detail,
     usingProfileIds: false,

@@ -45,13 +45,11 @@ export function useBotIdentity(
   const botId = botActor?.profileName ?? bot.directory.active?.id ?? "codeshell";
   const portrait = bot.directory.active?.portrait;
   const tone = bot.directory.active?.tone;
-  const botIdentity = useMemo(
+  return useMemo(
     () =>
       bot.enabled && !cloudSelected
         ? { id: botId, label: botName, sessionId: activeSessionId, portrait, tone }
         : null,
     [bot.enabled, cloudSelected, botId, botName, activeSessionId, portrait, tone],
   );
-
-  return { botName, botIdentity };
 }

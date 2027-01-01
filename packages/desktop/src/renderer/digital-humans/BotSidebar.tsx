@@ -284,7 +284,7 @@ export function BotSidebar({
             )}
           </div>
           <div className="cs-bot-tabs">
-            {(["all", "groups", "people"] as const).map((key) => (
+            {(["all", "people", "groups"] as const).map((key) => (
               <button
                 type="button"
                 key={key}
