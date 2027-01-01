@@ -67,8 +67,12 @@ for (const persistent of [false, true])
     }
   });
 
-for (const phase of ["admission", "append"] as const)
-  test(`a slow state commit in another Node process does not poison journal ${phase}`, async () => {
+for (const [phase, holdMs] of [
+  ["admission", 650],
+  ["append", 200],
+  ["title", 1_650],
+] as const)
+  test(`a slow state commit in another Node process allows ${phase} to finish`, async () => {
     const f = fixture();
     const events: unknown[] = [];
     const wrapped = buildWrappedOnStream({
@@ -93,7 +97,7 @@ for (const phase of ["admission", "append"] as const)
       const fs = require('node:fs');
       fs.writeSync(1, 'ready');
       while (!fs.existsSync(process.argv[3])) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,${phase === "admission" ? 650 : 200});
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,${holdMs});
       unlock(); process.exit(0);
     `,
         module,
@@ -122,9 +126,11 @@ for (const phase of ["admission", "append"] as const)
       });
       try {
         writeFileSync(join(f.root, "release"), "release soon");
-        expect(() =>
-          wrapped(phase === "admission" ? started : { type: "turn_complete", reason: "completed" }),
-        ).not.toThrow();
+        if (phase === "title") {
+          f.manager.updateSessionState(f.id, { title: "kept" }, f.run);
+          expect(f.manager.readSessionState(f.id)?.title).toBe("kept");
+        }
+        wrapped(phase === "append" ? { type: "turn_complete", reason: "completed" } : started);
         wrapped.finish();
         expect(busyProbes).toBe(0);
       } finally {
@@ -132,7 +138,7 @@ for (const phase of ["admission", "append"] as const)
       }
       expect(f.manager.readSessionState(f.id)?.outputRecoveryIncomplete).not.toBe(true);
       expect(readOutputJournal(f.root, f.id).status).toBe("ok");
-      expect(events).toHaveLength(phase === "admission" ? 1 : 2);
+      expect(events).toHaveLength(phase === "append" ? 2 : 1);
       expect(await closed).toBe(0);
     } finally {
       clearTimeout(timeout);

@@ -28,9 +28,10 @@ import { replaceFileAtomically } from "../utils/file-mutex.js";
 
 const stateCommitted = channel("codeshell.session.state-committed");
 const SESSION_STATE_LOCK_STALE_MS = 10_000;
-// Allow for slow fsync while another process holds the same lease on a
-// busy volume. Bound synchronous publication well below the stale interval.
-const PUBLICATION_LOCK_WAIT_MS = 1_500;
+// A slow flush can overlap an entire field save. Journal batches also have
+// an outer retry, so keep their per-acquisition budget shorter. Neither
+// budget permits waiting until the lease of a live writer becomes stale.
+const PUBLICATION_LOCK_WAIT_MS = { fields: 3_000, journal: 1_500 } as const;
 /** Lock retry delays; CAS loops also make `length + 1` attempts. */
 export const SESSION_STATE_LOCK_RETRY_DELAYS_MS = [5, 10, 20, 40] as const;
 const syncSleepCell = new Int32Array(new SharedArrayBuffer(4));
@@ -122,7 +123,7 @@ export function acquireStateLock(
     }
     // Start the wait budget at the first collision, after any cold module
     // load. Back off during a long flush without missing short release gaps.
-    if (mode !== "default") deadline ??= performance.now() + PUBLICATION_LOCK_WAIT_MS;
+    if (mode !== "default") deadline ??= performance.now() + PUBLICATION_LOCK_WAIT_MS[mode];
     const jitterWindow = attempt < 16 ? 4 : 8;
     const delay =
       deadline === undefined
