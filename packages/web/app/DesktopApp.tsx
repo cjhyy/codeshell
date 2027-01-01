@@ -651,7 +651,7 @@ export function useDesktopController(
       setError("");
       return app.selectSession(id);
     },
-    newSession: (target, name) => {
+    newSession: (target, name, mode, bot) => {
       if (app.status !== "online") {
         setError("连接已断开，重新连接后才能新建任务。");
         return false;
@@ -671,7 +671,7 @@ export function useDesktopController(
       setCreationNeedsRetry(false);
       setNewDraftId(draftId);
       setError("");
-      return app.newSession(selected, name);
+      return app.newSession(selected, name, mode, bot);
     },
     openCcSession: (id, cwd, mode) => {
       if (app.status !== "online") {
@@ -859,7 +859,7 @@ export function useDesktopController(
     pendingNewSend.current = pending;
     const retryId =
       retry?.separate || retry?.revision === current.revision ? retry.clientMessageId : undefined;
-    const connectionId = nativeConnectionId(selectedModel);
+    const connectionId = app.bots?.input || app.bots?.current ? undefined : nativeConnectionId(selectedModel);
     if ((retryId ? retry?.nativeConnectionId : connectionId) && !app.nativeModelSelection) {
       setError("当前桌面连接不支持这项原生模型选择。草稿和原发送意图已保留，请重新连接后再试。");
       return false;
@@ -916,7 +916,7 @@ export function useDesktopController(
       .sendChat({
         text: submitted.draft.text,
         attachments,
-        ...(!app.activeRoomId ? selection : {}),
+        ...(!app.activeRoomId && !app.bots?.input && !app.bots?.current ? selection : {}),
         ...(retryId ? { clientMessageId: retryId } : {}),
         onUncertain: (clientMessageId, forgetInput) => {
           uncertainId = clientMessageId;
@@ -1223,6 +1223,8 @@ export function useDesktopController(
       changed();
     },
     selectSession,
+    bots: app.bots,
+    startBot: (projectId, start, title) => actions.newSession({projectId}, title, "desktop", start),
     newSession: () => actions.newSession(),
     send,
     stop: app.stopRun,

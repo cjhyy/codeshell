@@ -138,7 +138,9 @@ export async function sendMobileInput(
     waitForMessageAck,
     settleMessageAck,
   }: InputServices,
-  input: Parameters<RemoteApp["sendChat"]>[0],
+  input: Parameters<RemoteApp["sendChat"]>[0] & {
+    bot?: import("@cjhyy/code-shell-core/session-v2").BotInput;
+  },
 ): Promise<boolean> {
   const rejectLocal = (key: WebTranslationKey, params?: NoticeParams): false => {
     const reason = notifyLocal(setNotice, key, params);
@@ -224,6 +226,7 @@ export async function sendMobileInput(
     text,
     roomId,
     input.command,
+    input.bot,
     input.goalInput,
     input.turnModel,
     input.modelKey,
@@ -465,6 +468,7 @@ export async function sendMobileInput(
       const payload = {
         text,
         permissionMode,
+        ...(input.bot && { bot: input.bot }),
         ...(input.goalInput && { goalInput: { ...input.goalInput } }),
         ...(input.turnModel && { turnModel: { ...input.turnModel } }),
         ...(input.command && { command: { ...input.command } }),

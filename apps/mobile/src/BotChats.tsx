@@ -1,0 +1,844 @@
+import { createContext, useContext, useState, type ReactNode } from "react";
+import Feather from "@expo/vector-icons/Feather";
+import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import { type BotChats, type BotStartAction } from "@codeshell/web/hooks/useBotChats";
+import {
+  botStamp,
+  botTone,
+  botNameLimit,
+  botSize,
+  matchingChats,
+  chatMentions,
+  groupChoice,
+  contactLabels,
+  templateChoice,
+  type BotPerson,
+  type BotChat,
+  type BotFilter,
+} from "@codeshell/web/lib/botChats";
+import { usePhoneLanguage } from "./phone-language";
+import { colors, light, ui } from "./theme";
+import { SessionSearch } from "./SessionSearch";
+import { WorkbenchSheet } from "./WorkbenchSheet";
+import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
+
+function useCopy() {
+  const { language } = usePhoneLanguage();
+  return (zh: string, en: string) => (language === "en" ? en : zh);
+}
+
+export function BotModeSwitch({ bots }: { bots: BotChats }) {
+  return (
+    <View style={styles.switch} accessibilityRole="tablist">
+      {[false, true].map((bot) => (
+        <Pressable
+          accessibilityRole="tab"
+          accessibilityLabel={bot ? "Bot" : "Session"}
+          key={String(bot)}
+          accessibilityState={{ selected: bot === bots.enabled }}
+          onPress={() => bots.setEnabled(bot)}
+          style={[styles.mode, bot === bots.enabled && styles.selected]}
+        >
+          <Feather
+            name={bot ? "message-circle" : "layers"}
+            size={16}
+            color={bot === bots.enabled ? (bot ? colors.ok : colors.text) : colors.muted}
+          />
+          <Text
+            style={[
+              styles.modeLabel,
+              bot === bots.enabled && { color: bot ? colors.ok : colors.text },
+            ]}
+          >
+            {bot ? "Bot" : "Session"}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function Portrait({ people, size = 45 }: { people: BotPerson[]; size?: number }) {
+  const multi = people.length > 1;
+  const side = multi ? (size - 8) / 2 : size;
+  return (
+    <View style={[styles.avatar, { width: size, height: size }]}>
+      {people.slice(0, 4).map(({ name, label }, i) => {
+        const [backgroundColor, color] = botTone(name);
+        return (
+          <View
+            key={name + i}
+            style={{
+              backgroundColor,
+              width: side,
+              height: side,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: 4,
+              marginHorizontal: i === 0 && people.length === 3 ? side * 0.6 : 0,
+            }}
+          >
+            <Text
+              allowFontScaling={false}
+              style={{ fontSize: side * 0.49, fontWeight: "600", color }}
+            >
+              {Array.from(label.trim())[0]?.toUpperCase()}
+            </Text>
+          </View>
+        );
+      })}
+      {!people.length && <Feather name="users" size={20} color={colors.text} />}
+    </View>
+  );
+}
+
+function PersonRow({
+  people,
+  title,
+  caption,
+  end,
+  checked,
+  disabled,
+  onPress,
+  active,
+}: {
+  people: BotPerson[];
+  title: string;
+  caption?: string;
+  end?: ReactNode;
+  checked?: boolean;
+  active?: boolean;
+  disabled?: boolean;
+  onPress(): void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole={checked === undefined ? "button" : "checkbox"}
+      disabled={disabled}
+      accessibilityState={{ disabled, checked, selected: active }}
+      accessibilityLabel={title}
+      style={({ pressed }) => [
+        styles.row,
+        active && styles.highlight,
+        pressed && styles.pressed,
+        disabled && { opacity: 0.54 },
+      ]}
+      onPress={onPress}
+    >
+      <Portrait people={people} />
+      <View style={{ flex: 1, gap: 4 }}>
+        <Text style={styles.name} numberOfLines={1}>
+          {title}
+        </Text>
+        {!!caption && (
+          <Text style={ui.muted} numberOfLines={1}>
+            {caption}
+          </Text>
+        )}
+      </View>
+      {end}
+      {checked !== undefined && (
+        <Feather
+          name={checked ? "check-circle" : "circle"}
+          color={checked ? colors.ok : colors.muted}
+          size={21}
+        />
+      )}
+    </Pressable>
+  );
+}
+function Action({
+  label,
+  disabled,
+  onPress,
+}: {
+  label: string;
+  disabled?: boolean;
+  onPress(): void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      style={({ pressed }) => [styles.action, (pressed || disabled) && { opacity: 0.48 }]}
+      onPress={onPress}
+    >
+      <Text style={{ fontSize: 16, fontWeight: "600", color: "#fff" }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+type Navigation = { bots: BotChats; start: BotStartAction; open(id?: string): void };
+function GroupSheet({
+  bots,
+  start,
+  close,
+}: {
+  bots: BotChats;
+  start: BotStartAction;
+  close(): void;
+}) {
+  const t = useCopy();
+  const [picks, setPicks] = useState<string[]>([]);
+  const [lead, setLead] = useState("");
+  const [title, setTitle] = useState("");
+  const [query, setQuery] = useState("");
+  const [useTemplate, setTemplate] = useState(false);
+  const { contacts, teams } = bots.library;
+  const labels = contactLabels(contacts);
+  const group = groupChoice(title, picks, lead, contacts);
+  return (
+    <WorkbenchSheet
+      title={t("发起群聊", "New group")}
+      subtitle={bots.project?.name ?? ""}
+      side="full"
+      onClose={close}
+    >
+      <KeyboardAvoidingBox style={styles.flex}>
+        {!!teams.length && (
+          <View style={styles.tabs}>
+            {[false, true].map((flag) => (
+              <Pressable
+                key={String(flag)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: flag === useTemplate }}
+                onPress={() => setTemplate(flag)}
+                style={[styles.mode, useTemplate === flag && styles.highlight]}
+              >
+                <Text style={styles.name}>
+                  {flag ? t("我的团队", "My teams") : t("选择成员", "Members")}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+        {useTemplate ? (
+          <FlatList
+            data={teams}
+            keyExtractor={(item) => item.id}
+            renderItem={({ item }) => (
+              <PersonRow
+                title={item.name}
+                people={item.members.map((name) => ({ name, label: labels.get(name) ?? name }))}
+                caption={[
+                  labels.get(item.lead),
+                  item.members.length + t(" 人", " members"),
+                  item.stepCount ? item.stepCount + t(" 步", " steps") : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                onPress={() => {
+                  close();
+                  start(bots.projectId!, templateChoice(item), item.name);
+                }}
+              />
+            )}
+          />
+        ) : (
+          <>
+            <TextInput
+              style={styles.field}
+              placeholderTextColor={colors.muted}
+              placeholder={t("群聊名称（可选）", "Group name (optional)")}
+              value={title}
+              onChangeText={setTitle}
+              maxLength={botNameLimit}
+              accessibilityLabel={t("群聊名称", "Group name")}
+            />
+            {contacts.length > 8 && (
+              <View style={{ paddingHorizontal: 16 }}>
+                <SessionSearch
+                  label={t("搜索成员", "Find people")}
+                  placeholder={t("搜索成员", "Find people")}
+                  value={query}
+                  onChange={setQuery}
+                />
+              </View>
+            )}
+            <Text style={styles.hint}>
+              {t("群成员", "Members")} · {picks.length}/{botSize}
+            </Text>
+            <FlatList
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              data={contacts.filter((c) =>
+                (c.name + " " + c.label).toLowerCase().includes(query.trim().toLowerCase()),
+              )}
+              keyExtractor={(c) => c.name}
+              renderItem={({ item: c }) => (
+                <PersonRow
+                  title={labels.get(c.name)!}
+                  people={[c]}
+                  caption={c.description ?? "@" + c.name}
+                  checked={picks.includes(c.name)}
+                  disabled={picks.length >= botSize && !picks.includes(c.name)}
+                  onPress={() => {
+                    const next = picks.includes(c.name)
+                      ? picks.filter((id) => id !== c.name)
+                      : [...picks, c.name];
+                    setPicks(next);
+                    if (!next.includes(lead)) setLead(next[0] ?? "");
+                  }}
+                />
+              )}
+            />
+            {!!picks.length && (
+              <View style={styles.lead}>
+                <Text style={ui.muted}>{t("团长", "Lead")}</Text>
+                <ScrollView
+                  horizontal
+                  keyboardShouldPersistTaps="handled"
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 5 }}
+                >
+                  {picks.map((id) => (
+                    <Pressable
+                      key={id}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: id === lead }}
+                      onPress={() => setLead(id)}
+                      style={[styles.chip, lead === id && styles.highlight]}
+                    >
+                      <Text style={[ui.text, lead === id && { color: colors.ok }]}>
+                        {labels.get(id)}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
+            <Action
+              label={t("开始群聊", "Start group")}
+              disabled={group?.kind !== "group"}
+              onPress={() => {
+                if (group?.kind === "group") {
+                  close();
+                  start(bots.projectId!, group, group.name);
+                }
+              }}
+            />
+          </>
+        )}
+      </KeyboardAvoidingBox>
+    </WorkbenchSheet>
+  );
+}
+
+export function BotList({
+  bots,
+  open,
+  start,
+  unread,
+}: { unread: ReadonlySet<string> } & Navigation) {
+  const t = useCopy();
+  const [filter, setFilter] = useState<BotFilter>("all");
+  const [query, setQuery] = useState("");
+  const [modal, setModal] = useState<"group" | "project">();
+  const chats = matchingChats(bots.chats, filter, query);
+  return (
+    <View style={styles.flex}>
+      <View style={styles.search}>
+        <View style={styles.flex}>
+          <SessionSearch
+            label={t("搜索联系人与群聊", "Search chats")}
+            value={query}
+            onChange={setQuery}
+            placeholder={t("搜索联系人与群聊", "Search chats")}
+          />
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("发起群聊", "New group")}
+          style={styles.add}
+          disabled={bots.library.contacts.length < 2}
+          onPress={() => setModal("group")}
+        >
+          <Feather
+            name="plus"
+            size={23}
+            color={bots.library.contacts.length < 2 ? colors.muted : colors.text}
+          />
+        </Pressable>
+      </View>
+      <View style={styles.tabs}>
+        {(["all", "direct", "group"] as const).map((kind, i) => (
+          <Pressable
+            key={kind}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: kind === filter }}
+            style={[styles.mode, filter === kind && styles.highlight]}
+            onPress={() => setFilter(kind)}
+          >
+            <Text style={[styles.modeLabel, filter === kind && { color: colors.ok }]}>
+              {[t("全部", "All"), t("单聊", "Direct"), t("群聊", "Groups")][i]}
+            </Text>
+          </Pressable>
+        ))}
+        <Pressable
+          accessibilityRole="button"
+          disabled={bots.projects.length < 2}
+          onPress={() => setModal("project")}
+          style={styles.project}
+        >
+          <Text numberOfLines={1} style={[ui.muted, { flexShrink: 1 }]}>
+            {bots.project?.name ?? t("暂无项目", "No project")}
+          </Text>
+          {bots.projects.length > 1 && (
+            <Feather name="chevron-down" size={14} color={colors.muted} />
+          )}
+        </Pressable>
+      </View>
+      {bots.failed && (
+        <Pressable accessibilityRole="button" onPress={bots.refresh}>
+          <Text style={styles.hint}>
+            {t("暂时无法同步数字人，点击重试", "Could not load bots. Retry")}
+          </Text>
+        </Pressable>
+      )}
+      <FlatList
+        data={chats}
+        keyExtractor={(chat) => chat.key}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        refreshing={bots.loading}
+        onRefresh={bots.refresh}
+        ListEmptyComponent={
+          <Text style={styles.hint}>
+            {bots.loading
+              ? t("正在同步…", "Loading…")
+              : !bots.ready
+                ? t("请连接可用的项目", "Connect to a project")
+                : query
+                  ? t("没有匹配的聊天", "No matches")
+                  : filter === "group"
+                    ? t("点击 ＋ 发起群聊", "Tap + for a group")
+                    : t(
+                        "在电脑的数字人库添加联系人后，下拉刷新。",
+                        "Add bots on the host and pull to refresh.",
+                      )}
+          </Text>
+        }
+        renderItem={({ item: chat }) => {
+          const row = chat.row;
+          const awaiting = (row?.pendingApprovals ?? 0) + (row?.pendingQuestions ?? 0);
+          return (
+            <PersonRow
+              people={chat.people}
+              title={chat.title}
+              disabled={!chat.enabled && !row}
+              caption={
+                chat.draft
+                  ? t("新对话", "New chat")
+                  : row?.runState === "running"
+                    ? t("正在回复…", "Replying…")
+                    : chat.preview ||
+                      chat.description ||
+                      chat.people.map((p) => p.label).join(" · ")
+              }
+              end={
+                row && (
+                  <View style={{ gap: 6, alignItems: "flex-end" }}>
+                    <Text style={[ui.muted, { fontSize: 11 }]}>
+                      {botStamp(row.lastActivityAt, t("zh-CN", "en-GB"))}
+                    </Text>
+                    {awaiting > 0 || unread.has(row.sessionId) ? (
+                      <View style={styles.dot} />
+                    ) : chat.kind === "group" ? (
+                      <Feather name="users" size={13} color={colors.muted} />
+                    ) : null}
+                  </View>
+                )
+              }
+              onPress={() => {
+                if (row || chat.draft) open(row?.sessionId);
+                else
+                  start(
+                    bots.projectId!,
+                    { kind: "direct", profile: chat.people[0]!.name },
+                    chat.title,
+                  );
+              }}
+            />
+          );
+        }}
+      />
+      {modal === "group" && bots.ready && bots.library.contacts.length >= 2 && (
+        <GroupSheet key={bots.scope} bots={bots} start={start} close={() => setModal(undefined)} />
+      )}
+      {modal === "project" && (
+        <WorkbenchSheet
+          title={t("聊天项目", "Chat project")}
+          subtitle="Bot"
+          side="full"
+          onClose={() => setModal(undefined)}
+        >
+          <FlatList
+            data={bots.projects}
+            keyExtractor={(p) => p.projectId}
+            renderItem={({ item: p }) => (
+              <Pressable
+                accessibilityRole="button"
+                style={styles.row}
+                onPress={() => {
+                  bots.selectProject(p.projectId);
+                  setModal(undefined);
+                }}
+              >
+                <Feather name="folder" color={colors.muted} size={19} />
+                <Text style={[ui.text, styles.flex]}>{p.name}</Text>
+                {p.projectId === bots.projectId && (
+                  <Feather name="check" size={19} color={colors.ok} />
+                )}
+              </Pressable>
+            )}
+          />
+        </WorkbenchSheet>
+      )}
+    </View>
+  );
+}
+
+export function BotInfo({ bots, start, open }: Navigation) {
+  const t = useCopy();
+  const [shown, show] = useState(false);
+  const chat = bots.current;
+  if (!chat) return null;
+  const group = chat.kind === "group";
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={group ? t("群聊信息", "Group info") : t("聊天信息", "Chat info")}
+        style={styles.icon}
+        onPress={() => show(true)}
+      >
+        <Feather name={group ? "users" : "user"} size={21} color={colors.text} />
+      </Pressable>
+      {shown && (
+        <WorkbenchSheet
+          side="full"
+          title={chat.title}
+          subtitle={bots.project?.name ?? ""}
+          onClose={() => show(false)}
+        >
+          <ScrollView>
+            <View style={styles.welcome}>
+              <Portrait people={chat.people} size={64} />
+              <Text style={ui.title}>{chat.title}</Text>
+              {!!chat.description && <Text style={ui.muted}>{chat.description}</Text>}
+            </View>
+            {group
+              ? chat.people.map((actor, i) => {
+                  const direct = bots.chats.find(
+                    (c) => c.kind === "direct" && c.people[0]?.name === actor.name,
+                  );
+                  return (
+                    <PersonRow
+                      key={actor.name}
+                      people={[actor]}
+                      title={actor.label}
+                      caption={"@" + actor.name}
+                      end={
+                        <Text style={ui.muted}>
+                          {!i
+                            ? t("团长", "Lead")
+                            : bots.unavailable.includes(actor.name)
+                              ? t("不可用", "Unavailable")
+                              : t("单聊", "Message")}
+                        </Text>
+                      }
+                      disabled={!direct?.enabled && !direct?.row}
+                      onPress={() => {
+                        show(false);
+                        if (direct?.row) open(direct.row.sessionId);
+                        else
+                          start(
+                            bots.projectId!,
+                            { kind: "direct", profile: actor.name },
+                            actor.label,
+                          );
+                      }}
+                    />
+                  );
+                })
+              : chat.history.map((row) => (
+                  <PersonRow
+                    key={row.sessionId}
+                    title={row.title}
+                    caption={botStamp(row.lastActivityAt)}
+                    people={chat.people}
+                    active={row.sessionId === chat.row?.sessionId}
+                    onPress={() => {
+                      show(false);
+                      open(row.sessionId);
+                    }}
+                  />
+                ))}
+          </ScrollView>
+          {!group && chat.enabled && (
+            <Action
+              label={t("新开对话", "New chat")}
+              onPress={() => {
+                show(false);
+                start(
+                  bots.projectId!,
+                  { kind: "direct", profile: chat.people[0]!.name },
+                  chat.title,
+                );
+              }}
+            />
+          )}
+        </WorkbenchSheet>
+      )}
+    </>
+  );
+}
+
+export function BotMentions({
+  bots,
+  text,
+  change,
+  disabled,
+}: {
+  bots: BotChats;
+  text: string;
+  change(s: string): void;
+  disabled: boolean;
+}) {
+  const t = useCopy();
+  const [picked, setPicked] = useState<string[]>();
+  const chat = bots.current;
+  const choice = chat && !bots.blocked && chatMentions(chat, text, bots.unavailable);
+  if (!choice) return null;
+  const title = t("选择回复成员", "Choose who replies");
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        style={styles.icon}
+        disabled={disabled}
+        onPress={() => setPicked(choice.selected)}
+      >
+        <Feather
+          name="at-sign"
+          size={21}
+          color={choice.selected.length ? colors.ok : colors.muted}
+        />
+      </Pressable>
+      {picked && (
+        <WorkbenchSheet
+          side="full"
+          title={title}
+          subtitle={chat!.title}
+          onClose={() => setPicked(undefined)}
+        >
+          <Text style={styles.hint}>
+            {t("未点名时由团长分配", "The lead assigns unaddressed messages")}
+          </Text>
+          <ScrollView>
+            {choice.peers.map((person) => (
+              <PersonRow
+                key={person.name}
+                people={[person]}
+                title={person.label}
+                caption={"@" + person.name}
+                checked={picked.includes(person.name)}
+                disabled={bots.unavailable.includes(person.name)}
+                onPress={() =>
+                  setPicked(
+                    picked.includes(person.name)
+                      ? picked.filter((n) => n !== person.name)
+                      : [...picked, person.name],
+                  )
+                }
+              />
+            ))}
+          </ScrollView>
+          <Action
+            label={t("完成", "Done")}
+            disabled={disabled}
+            onPress={() => {
+              setPicked(undefined);
+              change(choice.commit(picked));
+            }}
+          />
+        </WorkbenchSheet>
+      )}
+    </>
+  );
+}
+
+export const BotContext = createContext<BotChat | undefined>(undefined);
+export function BotWelcome({ chat }: { chat: BotChat }) {
+  const t = useCopy();
+  return (
+    <View style={[styles.welcome, styles.flex]}>
+      <Portrait people={chat.people} size={64} />
+      <Text style={ui.title}>{chat.title}</Text>
+      <Text style={[ui.muted, { textAlign: "center" }]}>
+        {chat.kind === "group"
+          ? chat.stepCount
+            ? t("按团队流程协作", "Uses the team workflow")
+            : t(
+                "由 " + chat.people[0]?.label + " 分配任务，也可以 @ 成员",
+                "Coordinated by " + chat.people[0]?.label + ". Use @ to choose members.",
+              )
+          : (chat.description ?? t("发送第一条消息", "Send the first message"))}
+      </Text>
+    </View>
+  );
+}
+
+export function BotItem({ item, children }: { item: SessionItem; children: ReactNode }) {
+  const t = useCopy();
+  const chat = useContext(BotContext);
+  const [show, details] = useState(false);
+  if (!chat) return <>{children}</>;
+  const receipt = chat.receipts && teamExchange(item, chat.receipts);
+  const person = receipt
+    ? { name: receipt.sender.profileName, label: receipt.sender.label }
+    : chat.people[0];
+  if (!person || (!receipt && item.type !== "agentMessage")) return <>{children}</>;
+  return (
+    <View style={styles.message}>
+      <Portrait people={[person]} size={34} />
+      <View style={{ flexShrink: 1, gap: 4 }}>
+        <Text style={ui.muted}>
+          {person.label}
+          {receipt?.target ? " → " + receipt.target.label : ""}
+          {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
+        </Text>
+        <View style={styles.bubble}>
+          {receipt ? (
+            <View style={{ padding: 10, gap: 6 }}>
+              {["failed", "denied", "cancelled"].includes(receipt.status) && (
+                <Text style={{ color: colors.err }}>{t("未完成", "Not completed")}</Text>
+              )}
+              <Text selectable style={ui.chatText}>
+                {receipt.body}
+              </Text>
+              {!!receipt.immediate && (
+                <Text selectable style={ui.chatText}>
+                  {receipt.target?.label} {receipt.immediate}
+                </Text>
+              )}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: show }}
+                onPress={() => details(!show)}
+                hitSlop={6}
+              >
+                <Text style={ui.muted}>
+                  {show ? t("收起记录", "Hide details") : t("查看记录", "Details")}
+                </Text>
+              </Pressable>
+              {show && children}
+            </View>
+          ) : (
+            children
+          )}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1, minWidth: 0, minHeight: 0 },
+  switch: {
+    ...ui.row,
+    padding: 3,
+    borderRadius: 12,
+    backgroundColor: colors.panelAlt,
+    width: 178,
+    maxWidth: "66%",
+  },
+  mode: { ...ui.row, justifyContent: "center", gap: 4, borderRadius: 9, minHeight: 38, flex: 1 },
+  selected: { backgroundColor: colors.panel },
+  modeLabel: { fontSize: 14, fontWeight: "600", color: colors.muted },
+  tabs: { ...ui.row, paddingHorizontal: 14, gap: 4, paddingVertical: 5 },
+  highlight: { backgroundColor: light ? "#e3f3ed" : "#233c34" },
+  row: {
+    ...ui.row,
+    marginHorizontal: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 12,
+    gap: 12,
+    borderRadius: 12,
+  },
+  pressed: { backgroundColor: colors.panelAlt },
+  name: { fontSize: 16, fontWeight: "600", color: colors.text },
+  hint: { ...ui.muted, paddingVertical: 12, paddingHorizontal: 18 },
+  avatar: {
+    ...ui.row,
+    flexWrap: "wrap",
+    justifyContent: "center",
+    alignContent: "center",
+    gap: 2,
+    borderRadius: 11,
+    overflow: "hidden",
+    backgroundColor: colors.panelAlt,
+  },
+  dot: { width: 9, height: 9, borderRadius: 5, backgroundColor: "#de4644" },
+  search: { ...ui.row, paddingHorizontal: 15, gap: 8, paddingVertical: 8 },
+  add: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: colors.panelAlt,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  icon: { width: 42, height: 44, alignItems: "center", justifyContent: "center" },
+  action: {
+    backgroundColor: "#117d55",
+    minHeight: 46,
+    marginHorizontal: 16,
+    marginVertical: 9,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  field: {
+    backgroundColor: colors.panelAlt,
+    color: colors.text,
+    fontSize: 16,
+    minHeight: 46,
+    borderRadius: 12,
+    marginHorizontal: 16,
+    marginVertical: 8,
+    paddingHorizontal: 12,
+  },
+  project: { ...ui.row, maxWidth: "34%", paddingHorizontal: 5, gap: 2, minHeight: 42 },
+  lead: {
+    ...ui.row,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    gap: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  chip: {
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    backgroundColor: colors.panelAlt,
+  },
+  welcome: { justifyContent: "center", alignItems: "center", padding: 22, gap: 12 },
+  message: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+  },
+  bubble: {
+    backgroundColor: colors.panel,
+    borderRadius: 14,
+    borderTopLeftRadius: 3,
+    overflow: "hidden",
+  },
+});

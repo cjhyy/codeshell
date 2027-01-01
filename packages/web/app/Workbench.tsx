@@ -69,6 +69,8 @@ import { WebSessionBrowser, ConversationOutline } from "./WebSessionBrowser.js";
 import "./web-workspace.css";
 import "./cloud-workspace.css";
 import "./workspace-tools.css";
+import { BotList, BotModeSwitch, BotTitle, BotMentionButton, BotGreeting } from "./BotWorkspace.js";
+import "./bot-workspace.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 
@@ -125,6 +127,9 @@ export function Workbench({
     refreshConfiguration,
     session,
   } = controller;
+  const bots = controller.bots;
+  const botMode = !!bots?.enabled;
+  const botChat = botMode && bots.current;
   const feed = controller.sessionFeed;
   const feedRows = React.useMemo(() => feed && hubSessionRows(feed), [feed]);
   const composerHistory = useComposerHistory(
@@ -526,6 +531,18 @@ export function Workbench({
       cwd !== undefined ? cwd : navigationSessions.find((item) => item.sessionId === id)?.cwd,
     );
   };
+  const botNavigation =
+    bots && controller.startBot
+      ? {
+          bots,
+          start: ((project, start, title) =>
+            openConversation(
+              () => controller.startBot?.(project, start, title),
+              controller.projects?.find((p) => p.id === project)?.path,
+            )) as NonNullable<WorkbenchController["startBot"]>,
+          open: (id: string) => (id ? openSession(id) : openConversation(() => {})),
+        }
+      : undefined;
   const renderNavigationSession = (item: SessionSummary) => {
     const link = links.get(item.sessionId);
     if (link)
@@ -672,7 +689,8 @@ export function Workbench({
     }
   };
   const send = () => {
-    if (controller.compaction && isCompactInvocation(draft)) {
+    if (sendBlocked || (botMode && !botChat)) return;
+    if (!botMode && controller.compaction && isCompactInvocation(draft)) {
       controller.compaction.submit();
       composerHistory.reset();
       return;
@@ -693,6 +711,7 @@ export function Workbench({
     ).length ?? 0;
   const queueing = Boolean(controller.turnQueue?.canQueue) && (running || queuedCount > 0);
   const sendBlocked =
+    !!bots?.blocked ||
     connection !== "open" ||
     controller.loading ||
     uploading ||
@@ -715,7 +734,7 @@ export function Workbench({
     approvalAnchor,
     view === "chat" && approvals.length > 0,
   );
-  const showWelcome = empty && !controller.loading && !controller.readOnly;
+  const showWelcome = !botMode && empty && !controller.loading && !controller.readOnly;
   // The empty cloud composer has a taller minimum. Re-measure when a saved chat loads.
   const cloudGreetingVisible = websiteConversation && showWelcome;
   const cloudConversation = plainChat && !showWelcome;
@@ -723,8 +742,8 @@ export function Workbench({
     const textarea = textareaRef.current;
     if (!textarea || view !== "chat") return;
     textarea.style.height = "auto";
-    textarea.style.height = `${Math.min(180, Math.max(narrow ? 48 : 64, textarea.scrollHeight))}px`;
-  }, [draft, view, narrow, cloudGreetingVisible]);
+    textarea.style.height = `${Math.min(180, Math.max(botMode ? 38 : narrow ? 48 : 64, textarea.scrollHeight))}px`;
+  }, [draft, view, narrow, cloudGreetingVisible, botMode, activeId]);
   // WebKit can leave a multiline paste scrolled to the first line after
   // autosizing. Follow edits at the end only, never a resize or a selection.
   React.useLayoutEffect(() => {
@@ -955,6 +974,7 @@ export function Workbench({
   return (
     <div
       ref={workbenchRoot}
+      data-bot-mode={botMode || undefined}
       data-host={controller.host}
       data-website-computer={websiteComputer || undefined}
       data-website-project={sharedHistory || undefined}
@@ -1033,120 +1053,127 @@ export function Workbench({
             <WorkbenchIcon name="sidebar" />
           </button>
         </div>
+        {botNavigation && <BotModeSwitch bots={botNavigation.bots} />}
         <div
           className="rail-content"
           role="region"
           aria-label={translate("toolsAndRecent")}
           tabIndex={0}
         >
-          {!desktopHome && environmentMenu}
-          {web && view !== "home" && newSessionButton}
-          {primaryNavigation}
-          {!websiteConversation && !websiteProject && (!web || !desktopHome) && (
-            <div className="rail-section-label">{translate("workspace")}</div>
-          )}
-          {websiteConversation ||
-          websiteProject ||
-          (web && desktopHome && !workspaceCwd) ? null : hub ? (
-            <button
-              className="workspace-button"
-              title={workspaceCwd ?? undefined}
-              onClick={() => openFiles()}
-            >
-              <WorkbenchIcon name="folder" />
-              <span>{projectName ?? workspaceName}</span>
-              <WorkbenchIcon name="chevron" />
-            </button>
+          {botMode && botNavigation ? (
+            <BotList {...botNavigation} />
           ) : (
-            <div className="workspace-button" title={workspaceCwd ?? undefined}>
-              <WorkbenchIcon name="folder" />
-              <span>{projectName ?? workspaceName}</span>
-            </div>
-          )}
-          {/* Project and new-conversation controls belong to the workspace group,
-              so the recent list directly follows its own heading. */}
-          {(web || websiteComputer) && desktopHome && sidebarTools ? (
-            <details className="web-tools">
-              <summary>
-                <WorkbenchIcon name="terminal" />
-                {translate("webTools")}
-                <WorkbenchIcon name="chevron" />
-              </summary>
-              {sidebarTools}
-            </details>
-          ) : (
-            sidebarTools
-          )}
-          <SessionSidebarHeader
-            sidebar={sessionSidebar}
-            quickSearch={web || websiteConversation || websiteProject}
-            total={navigationSessions.length}
-            grouped={controller.navigationSessions !== undefined}
-            renderSession={renderNavigationSession}
-          />
-          {controller.navigationSessions === undefined || localDrafts.length > 0 ? (
             <>
-              <div className="rail-section-label history-label">
-                <span>
-                  {controller.navigationSessions === undefined
-                    ? translate("recentConversations")
-                    : translate("draft")}
-                </span>
-                <span>
-                  {controller.navigationSessions === undefined
-                    ? sessionSidebar.sessions.length
-                    : localDrafts.length}
-                </span>
-              </div>
-              <ul className="sessions" aria-label={translate("recentConversations")}>
-                {localDrafts.map(({ sessionId, draft: pendingDraft, cwd }) => (
-                  <li key={`draft-${sessionId}`}>
-                    <button
-                      className={
-                        sessionId === activeId && view === "chat" ? "session active" : "session"
-                      }
-                      onClick={() => void openSession(sessionId, undefined, cwd)}
-                    >
-                      <span className="session-title">
-                        {pendingDraft.text.trim() ||
-                          translate("attachment", {
-                            name: pendingDraft.files[0]?.name ?? translate("newConversation"),
-                          })}
-                      </span>
-                      <span className="session-meta">{translate("draft")}</span>
-                    </button>
-                  </li>
-                ))}
-                {controller.navigationSessions === undefined
-                  ? sessionSidebar.sessions.map(renderNavigationSession)
-                  : null}
-                {recentSessions.length === 0 && localDrafts.length === 0 ? (
-                  <li className="empty">{translate("conversationHistoryEmpty")}</li>
-                ) : null}
-              </ul>
+              {!desktopHome && environmentMenu}
+              {web && view !== "home" && newSessionButton}
+              {primaryNavigation}
+              {!websiteConversation && !websiteProject && (!web || !desktopHome) && (
+                <div className="rail-section-label">{translate("workspace")}</div>
+              )}
+              {websiteConversation ||
+              websiteProject ||
+              (web && desktopHome && !workspaceCwd) ? null : hub ? (
+                <button
+                  className="workspace-button"
+                  title={workspaceCwd ?? undefined}
+                  onClick={() => openFiles()}
+                >
+                  <WorkbenchIcon name="folder" />
+                  <span>{projectName ?? workspaceName}</span>
+                  <WorkbenchIcon name="chevron" />
+                </button>
+              ) : (
+                <div className="workspace-button" title={workspaceCwd ?? undefined}>
+                  <WorkbenchIcon name="folder" />
+                  <span>{projectName ?? workspaceName}</span>
+                </div>
+              )}
+              {/* Project and new-conversation controls belong to the workspace group,
+              so the recent list directly follows its own heading. */}
+              {(web || websiteComputer) && desktopHome && sidebarTools ? (
+                <details className="web-tools">
+                  <summary>
+                    <WorkbenchIcon name="terminal" />
+                    {translate("webTools")}
+                    <WorkbenchIcon name="chevron" />
+                  </summary>
+                  {sidebarTools}
+                </details>
+              ) : (
+                sidebarTools
+              )}
+              <SessionSidebarHeader
+                sidebar={sessionSidebar}
+                quickSearch={web || websiteConversation || websiteProject}
+                total={navigationSessions.length}
+                grouped={controller.navigationSessions !== undefined}
+                renderSession={renderNavigationSession}
+              />
+              {controller.navigationSessions === undefined || localDrafts.length > 0 ? (
+                <>
+                  <div className="rail-section-label history-label">
+                    <span>
+                      {controller.navigationSessions === undefined
+                        ? translate("recentConversations")
+                        : translate("draft")}
+                    </span>
+                    <span>
+                      {controller.navigationSessions === undefined
+                        ? sessionSidebar.sessions.length
+                        : localDrafts.length}
+                    </span>
+                  </div>
+                  <ul className="sessions" aria-label={translate("recentConversations")}>
+                    {localDrafts.map(({ sessionId, draft: pendingDraft, cwd }) => (
+                      <li key={`draft-${sessionId}`}>
+                        <button
+                          className={
+                            sessionId === activeId && view === "chat" ? "session active" : "session"
+                          }
+                          onClick={() => void openSession(sessionId, undefined, cwd)}
+                        >
+                          <span className="session-title">
+                            {pendingDraft.text.trim() ||
+                              translate("attachment", {
+                                name: pendingDraft.files[0]?.name ?? translate("newConversation"),
+                              })}
+                          </span>
+                          <span className="session-meta">{translate("draft")}</span>
+                        </button>
+                      </li>
+                    ))}
+                    {controller.navigationSessions === undefined
+                      ? sessionSidebar.sessions.map(renderNavigationSession)
+                      : null}
+                    {recentSessions.length === 0 && localDrafts.length === 0 ? (
+                      <li className="empty">{translate("conversationHistoryEmpty")}</li>
+                    ) : null}
+                  </ul>
+                </>
+              ) : null}
+              {controller.navigationSessions !== undefined ? (
+                <ProjectSessionNavigation
+                  recent={websiteComputer}
+                  sessions={sessionSidebar.navigationSessions}
+                  filtered={!!sessionSidebar.query || sessionSidebar.pinned.length > 0}
+                  projects={controller.projects ?? []}
+                  activeId={activeId}
+                  loading={controller.navigationSessionsLoading}
+                  hasMore={controller.navigationSessionsHasMore}
+                  loadMore={controller.loadMoreNavigationSessions}
+                  renderSession={renderNavigationSession}
+                  onNewSession={
+                    controller.newSessionIn
+                      ? (target, cwd) => {
+                          const start = controller.newSessionIn;
+                          if (start) openConversation(() => start(target), cwd);
+                        }
+                      : undefined
+                  }
+                />
+              ) : null}
             </>
-          ) : null}
-          {controller.navigationSessions !== undefined ? (
-            <ProjectSessionNavigation
-              recent={websiteComputer}
-              sessions={sessionSidebar.navigationSessions}
-              filtered={!!sessionSidebar.query || sessionSidebar.pinned.length > 0}
-              projects={controller.projects ?? []}
-              activeId={activeId}
-              loading={controller.navigationSessionsLoading}
-              hasMore={controller.navigationSessionsHasMore}
-              loadMore={controller.loadMoreNavigationSessions}
-              renderSession={renderNavigationSession}
-              onNewSession={
-                controller.newSessionIn
-                  ? (target, cwd) => {
-                      const start = controller.newSessionIn;
-                      if (start) openConversation(() => start(target), cwd);
-                    }
-                  : undefined
-              }
-            />
-          ) : null}
+          )}
         </div>
         <div className="rail-footer">
           {showConnectionStatus && (!plainChat || connection !== "open") && (
@@ -1228,105 +1255,111 @@ export function Workbench({
             >
               <WorkbenchIcon name="sidebar" />
             </button>
-            {desktopHome && !websiteComputer && view !== "home" && !navigation.backLabel && (
-              <button
-                className="icon-button"
-                aria-label={translate("workspaceHome")}
-                title={translate("workspaceHome")}
-                onClick={showHome}
-              >
-                <WorkbenchIcon name="home" />
-              </button>
-            )}
-            {navigation.backLabel &&
-            !(toolPage && activeTool === "skills" && route.returnTo !== "settings") ? (
-              <button className="workbench-back" type="button" onClick={navigation.back}>
-                <span aria-hidden="true">←</span>
-                <span>{navigation.backLabel}</span>
-              </button>
-            ) : null}
-            {narrow && findButton}
-            {compactTitle ?? (
-              <WorkbenchTitle
-                view={view}
-                currentTitle={
-                  websiteComputer && view === "chat" && showWelcome
-                    ? translate("newConversation")
-                    : currentTitle
-                }
-                workspaceName={workspaceTitle}
-                web={web}
-                plainChat={plainChat || (websiteComputer && view === "chat")}
-              />
-            )}
-            {view !== "home" && controller.statusBadges?.length ? (
-              <span className="topbar-badges">
-                {controller.statusBadges.map((badge) => (
-                  <span key={badge.label} className={`topbar-badge ${badge.tone ?? "neutral"}`}>
-                    {badge.label}
+            {botMode && botNavigation && view === "chat" ? (
+              <BotTitle key={activeId} {...botNavigation} />
+            ) : (
+              <>
+                {desktopHome && !websiteComputer && view !== "home" && !navigation.backLabel && (
+                  <button
+                    className="icon-button"
+                    aria-label={translate("workspaceHome")}
+                    title={translate("workspaceHome")}
+                    onClick={showHome}
+                  >
+                    <WorkbenchIcon name="home" />
+                  </button>
+                )}
+                {navigation.backLabel &&
+                !(toolPage && activeTool === "skills" && route.returnTo !== "settings") ? (
+                  <button className="workbench-back" type="button" onClick={navigation.back}>
+                    <span aria-hidden="true">←</span>
+                    <span>{navigation.backLabel}</span>
+                  </button>
+                ) : null}
+                {narrow && findButton}
+                {compactTitle ?? (
+                  <WorkbenchTitle
+                    view={view}
+                    currentTitle={
+                      websiteComputer && view === "chat" && showWelcome
+                        ? translate("newConversation")
+                        : currentTitle
+                    }
+                    workspaceName={workspaceTitle}
+                    web={web}
+                    plainChat={plainChat || (websiteComputer && view === "chat")}
+                  />
+                )}
+                {view !== "home" && controller.statusBadges?.length ? (
+                  <span className="topbar-badges">
+                    {controller.statusBadges.map((badge) => (
+                      <span key={badge.label} className={`topbar-badge ${badge.tone ?? "neutral"}`}>
+                        {badge.label}
+                      </span>
+                    ))}
                   </span>
-                ))}
-              </span>
-            ) : null}
-            {!websiteConversation && (!sharedHistory || connection !== "open") && (
-              <span
-                className="connection-pill"
-                title={translate("workspaceConnection", {
-                  host: hostLabel,
-                  status: connectionLabel,
-                })}
-              >
-                <span className={`dot ${connection}`} />
-                <span>
-                  {connection === "open" && !desktopHome && !onComputers
-                    ? hostLabel
-                    : connectionLabel}
-                </span>
-              </span>
+                ) : null}
+                {!websiteConversation && (!sharedHistory || connection !== "open") && (
+                  <span
+                    className="connection-pill"
+                    title={translate("workspaceConnection", {
+                      host: hostLabel,
+                      status: connectionLabel,
+                    })}
+                  >
+                    <span className={`dot ${connection}`} />
+                    <span>
+                      {connection === "open" && !desktopHome && !onComputers
+                        ? hostLabel
+                        : connectionLabel}
+                    </span>
+                  </span>
+                )}
+                {!narrow && findButton}
+                {canOutline && (
+                  <button
+                    type="button"
+                    className="icon-button web-outline-toggle"
+                    title={translate("messageOutline")}
+                    aria-label={translate("messageOutline")}
+                    aria-pressed={outlineOpen}
+                    onClick={() => setOutlineOpen((value) => !value)}
+                  >
+                    <WorkbenchIcon name="detail" />
+                  </button>
+                )}
+                {desktopHome && environmentMenu}
+                {websiteConversation && narrow && !empty && view === "chat" && (
+                  <button
+                    type="button"
+                    className="icon-button cloud-mobile-new"
+                    disabled={running}
+                    aria-label={translate("newConversation")}
+                    onClick={startNewSession}
+                  >
+                    <WorkbenchIcon name="plus" />
+                  </button>
+                )}
+                {onReturnToCloud && (
+                  <button
+                    className="workspace-switch computer-return"
+                    type="button"
+                    title={translate("returnToCloud")}
+                    aria-label={translate("returnToCloud")}
+                    onClick={() => leaveWorkspace(onReturnToCloud)}
+                  >
+                    <WorkbenchIcon name="cloud" />
+                    <span>{translate("returnToCloud")}</span>
+                  </button>
+                )}
+                <WorkspaceActions
+                  toolPage={toolPage}
+                  desktopHome={desktopHome}
+                  onReturn={!plainChat && onChat ? () => leaveWorkspace(onChat) : undefined}
+                  onComputers={onComputers}
+                />
+              </>
             )}
-            {!narrow && findButton}
-            {canOutline && (
-              <button
-                type="button"
-                className="icon-button web-outline-toggle"
-                title={translate("messageOutline")}
-                aria-label={translate("messageOutline")}
-                aria-pressed={outlineOpen}
-                onClick={() => setOutlineOpen((value) => !value)}
-              >
-                <WorkbenchIcon name="detail" />
-              </button>
-            )}
-            {desktopHome && environmentMenu}
-            {websiteConversation && narrow && !empty && view === "chat" && (
-              <button
-                type="button"
-                className="icon-button cloud-mobile-new"
-                disabled={running}
-                aria-label={translate("newConversation")}
-                onClick={startNewSession}
-              >
-                <WorkbenchIcon name="plus" />
-              </button>
-            )}
-            {onReturnToCloud && (
-              <button
-                className="workspace-switch computer-return"
-                type="button"
-                title={translate("returnToCloud")}
-                aria-label={translate("returnToCloud")}
-                onClick={() => leaveWorkspace(onReturnToCloud)}
-              >
-                <WorkbenchIcon name="cloud" />
-                <span>{translate("returnToCloud")}</span>
-              </button>
-            )}
-            <WorkspaceActions
-              toolPage={toolPage}
-              desktopHome={desktopHome}
-              onReturn={!plainChat && onChat ? () => leaveWorkspace(onChat) : undefined}
-              onComputers={onComputers}
-            />
           </header>
           {toolControls}
           {panelVisible && openedPanel ? (
@@ -1410,13 +1443,16 @@ export function Workbench({
           </React.Activity>
         )}
         {view === "chat" ? controller.subagentView : null}
+        {botMode && !botChat && chatVisible && !controller.subagentView && (
+          <BotGreeting show={() => setSidebarOpen(true)} />
+        )}
         <section
           className={`chat${showWelcome ? " chat-empty" : ""}${empty && controller.loading ? " chat-loading-empty" : ""}`}
           onDragEnter={fileTransfer.onDragEnter}
           onDragOver={fileTransfer.onDragOver}
           onDragLeave={fileTransfer.onDragLeave}
           onDrop={fileTransfer.onDrop}
-          hidden={!chatVisible || !!controller.subagentView}
+          hidden={!chatVisible || !!controller.subagentView || (botMode && !botChat)}
           aria-label={translate("conversation")}
         >
           {cloudConversation && <h1 className="sr-only">{currentTitle}</h1>}
@@ -1465,6 +1501,9 @@ export function Workbench({
               }}
             >
               <div className="transcript" ref={latest.contentRef}>
+                {botChat && empty && !controller.loading && (
+                  <BotGreeting chat={botChat} show={() => setSidebarOpen(true)} />
+                )}
                 <WorkbenchTranscript
                   controller={controller}
                   transcript={transcript}
@@ -1548,6 +1587,13 @@ export function Workbench({
             ) : null}
             {controller.turnQueue ? <TurnQueueList queue={controller.turnQueue} /> : null}
             {controller.composerNotice}
+            {botChat && bots?.legacyGroup && (
+              <button className="bc-note" onClick={bots.refresh}>
+                {language === "en"
+                  ? "Group unavailable. Refresh or use Session."
+                  : "暂时无法确认群成员，点此刷新或切回 Session。"}
+              </button>
+            )}
             <footer className={`composer${fileTransfer.dragging ? " composer-dragging" : ""}`}>
               {files.length || (uploading && controller.host === "hub") ? (
                 <div className="attachments" aria-live="polite">
@@ -1575,16 +1621,16 @@ export function Workbench({
                 inputRef={textareaRef}
                 scope={JSON.stringify([controller.workspaceKey, activeId])}
                 skills={
-                  hub && workspaceCwd && configuration?.workspace.path === workspaceCwd
+                  !botMode && hub && workspaceCwd && configuration?.workspace.path === workspaceCwd
                     ? configuration.skills
                     : undefined
                 }
                 workspace={
-                  hub && workspaceCwd && configuration?.workspace.path === workspaceCwd
+                  !botMode && hub && workspaceCwd && configuration?.workspace.path === workspaceCwd
                     ? { workspace: workspaceCwd, projectId: getApiProject() }
                     : undefined
                 }
-                compact={controller.compaction?.available && !files.length}
+                compact={!botMode && controller.compaction?.available && !files.length}
                 onComplete={(next) => {
                   composerHistory.reset();
                   controller.setDraft(next);
@@ -1592,13 +1638,17 @@ export function Workbench({
                 aria-label={translate("taskInput")}
                 value={draft}
                 disabled={controller.readOnly}
-                rows={narrow ? 1 : 2}
+                rows={narrow || botMode ? 1 : 2}
                 placeholder={
-                  queueing
-                    ? translate("queueWhileRunning")
-                    : websiteConversation
-                      ? translate("chatPlaceholder")
-                      : translate("taskPlaceholder")
+                  botMode && !queueing
+                    ? language === "en"
+                      ? "Message"
+                      : "输入消息"
+                    : queueing
+                      ? translate("queueWhileRunning")
+                      : websiteConversation
+                        ? translate("chatPlaceholder")
+                        : translate("taskPlaceholder")
                 }
                 onChange={(event) => {
                   composerHistory.reset();
@@ -1614,9 +1664,25 @@ export function Workbench({
                 }}
               />
               <div
-                className={`composer-toolbar${controller.modelSelector ? " with-model-selector" : ""}${controller.composerControls ? " with-composer-controls" : ""}`}
+                className={
+                  botMode
+                    ? "composer-toolbar"
+                    : `composer-toolbar${controller.modelSelector ? " with-model-selector" : ""}${controller.composerControls ? " with-composer-controls" : ""}`
+                }
               >
-                {controller.composerControls ? (
+                {botChat && bots && (
+                  <BotMentionButton
+                    key={activeId}
+                    bots={bots}
+                    text={draft}
+                    change={(text) => {
+                      composerHistory.reset();
+                      controller.setDraft(text);
+                      requestAnimationFrame(() => textareaRef.current?.focus());
+                    }}
+                  />
+                )}
+                {!botMode && controller.composerControls ? (
                   <div className="composer-controls">{controller.composerControls}</div>
                 ) : null}
                 {attachments ? (
@@ -1644,7 +1710,9 @@ export function Workbench({
                       onClick={() => fileInput.current?.click()}
                     >
                       <WorkbenchIcon
-                        name={websiteConversation || sharedHistory ? "attachment" : "plus"}
+                        name={
+                          botMode || websiteConversation || sharedHistory ? "attachment" : "plus"
+                        }
                       />
                     </button>
                     {controller.cameraAttachments ? (
@@ -1677,7 +1745,7 @@ export function Workbench({
                     ) : null}
                     {/* A runtime picker is the model control; a second button that
                         leaves the conversation for settings would only compete with it. */}
-                    {!hub
+                    {!hub || botMode
                       ? null
                       : (controller.modelSelector ?? (
                           <button
@@ -1764,12 +1832,14 @@ export function Workbench({
                 </span>
               </div>
             </footer>
-            <div className="composer-caption">
-              {!plainChat && !sharedHistory && (
-                <span>{translate("workspaceExecution", { host: hostLabel })}</span>
-              )}
-              <span>{translate("keyboardSend")}</span>
-            </div>
+            {!botMode && (
+              <div className="composer-caption">
+                {!plainChat && !sharedHistory && (
+                  <span>{translate("workspaceExecution", { host: hostLabel })}</span>
+                )}
+                <span>{translate("keyboardSend")}</span>
+              </div>
+            )}
           </div>
           {cloudWelcome}
         </section>

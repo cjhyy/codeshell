@@ -1,3 +1,6 @@
+import { useBotMessages } from "./useBotMessages.js";
+import { useBotChats } from "./useBotChats.js";
+import type { BotStart } from "@cjhyy/code-shell-core/session-v2";
 import { useSessionQueue } from "./useSessionQueue.js";
 import { notifyFailure, notifyLocal, useRemoteNotice } from "./useRemoteNotice.js";
 import { sendMobileInput, MessageRejectedError, type PreparedMessage } from "./mobileInput.js";
@@ -288,6 +291,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     [],
   );
   const pendingCreateRef = useRef<{
+    bot?: BotStart;
     clientRequestId: string;
     /** Resent unchanged when a renewed relay socket replaced the one it went out on. */
     request: MobileSessionCreateEvent;
@@ -952,6 +956,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               const target = acceptedSessionTarget(event, creation.target);
               unsentCreatedSessionRef.current = {
                 sessionId: created,
+                bot: creation.bot,
                 generation: creation.connectionGeneration,
                 inheritDesktopPermission: creation.request.inheritDesktopPermission,
                 target,
@@ -1684,6 +1689,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       request,
       permissionMode,
       target: source.target,
+      bot: source.bot,
       replacesSessionId: source.sessionId,
       conversationRevision: conversationRevisionRef.current,
       connectionGeneration: generation,
@@ -1902,8 +1908,29 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   );
   const workQueueRef = useRef(workQueue);
   workQueueRef.current = workQueue;
+  const unusedBot = unsentCreatedSessionRef.current;
+  const bots = useBotChats({
+    client: sessionReads.queueClient,
+    online: socket.status === "online" && !workRead.status,
+    activeId: activeRoomId ? undefined : activeSessionId,
+    activeProject: activeProjectId,
+    projects: workRead.projects, rows: workRead.sessions,
+    draft: unusedBot?.bot && unusedBot.authority === sessionReads.authorityKey() &&
+      unusedBot.target && typeof unusedBot.target === "object" && unusedBot.target.projectId
+      ? { start:unusedBot.bot, sessionId:unusedBot.sessionId, projectId:unusedBot.target.projectId }
+      : undefined,
+  });
+  const shownSelection = useBotMessages(sessionReads.queueClient, workRead.selection, bots.current);
   const sendChat = useCallback<RemoteApp["sendChat"]>(
     (input) => {
+      const bound = boundSessionRef.current;
+      const bot = !activeRoomIdRef.current && bound && bound === activeSessionId ? bots.input : undefined;
+      if (!input.checkOnly && !activeRoomIdRef.current &&
+          ((bots.blocked && !input.command && !input.goalInput) ||
+          ((bots.input || unsentCreatedSessionRef.current?.bot) && !bot))) {
+        input.onRejected?.(t("mobile.notice.selectionChanged"));
+        return Promise.resolve(false);
+      }
       sendsRef.current += 1;
       return sendMobileInput(
         {
@@ -1951,7 +1978,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           waitForMessageAck,
           settleMessageAck,
         },
-        input,
+        bot && !input.goalInput && !input.command ? {
+          ...input, bot, expectedSessionId:bound, turnModel:undefined, modelKey:undefined,
+          nativeConnectionId:undefined, modelTraceSource:undefined,
+        } : input,
       ).finally(() => {
         sendsRef.current -= 1;
         leaveUnusedSession();
@@ -1967,6 +1997,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     },
     [
       goalControls.refresh,
+      bots.blocked, bots.input, activeSessionId, unsentCreatedSessionRef,
       beginMobileUpload,
       checkDelivery,
       clearUncertain,
@@ -2204,6 +2235,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       target?: MobileSessionCreateTarget,
       name?: string,
       defaultMode?: PermissionMode | "desktop",
+      bot?: BotStart,
     ) => {
       const clientRequestId = newRequestId();
       const stableTarget = target === null ? { projectId: null } : target;
@@ -2246,6 +2278,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         request,
         permissionMode,
         target: stableTarget ?? null,
+        bot,
         conversationRevision: conversationRevisionRef.current,
         connectionGeneration: connectionGenerationRef.current,
         timer: setTimeout(() => {
@@ -2608,9 +2641,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     logoutError: socket.logoutError,
     deviceName: socket.deviceName,
     hostIdentity: socket.hostIdentity,
+    bots,
     openQuickChat: sessionReads.openQuickChat,
     workSessionRead: {
       ...workRead,
+      selection: shownSelection,
       writer: occupied && {
         sessionId: occupied.sessionId,
         async resolve(action) {

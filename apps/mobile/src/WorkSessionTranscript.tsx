@@ -15,6 +15,7 @@ import { ActivityIndicator, StyleSheet, FlatList, Pressable, Text, View } from "
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { usePhoneLanguage } from "./phone-language";
 import { ReadStatus } from "./ReadStatus";
+import { BotItem } from "./BotChats";
 import { WorkItem, type WorkItemProps } from "./WorkItemView";
 import { workScreen } from "./work-session-state";
 import { MarkdownBody } from "./MarkdownBody";
@@ -430,12 +431,12 @@ const Turn = memo(function Turn({
           </Pressable>
         )}
         {rest.map((item) => (
+          <BotItem item={item} key={item.itemId}>
           <WorkItem
-            key={item.itemId}
             item={item}
             {...shared}
             compact={expanded && item.type !== "agentMessage" && !alwaysVisible(item)}
-          />
+          /></BotItem>
         ))}
         {turn.error && (
           <Text accessibilityRole="alert" style={[styles.row, { color: colors.err }]}>

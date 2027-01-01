@@ -1,0 +1,134 @@
+import { expect, test } from "bun:test";
+import type { BotCatalog, SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
+import { chatMentions, groupChoice, matchingChats, projectChats } from "./botChats.js";
+
+const catalog: BotCatalog = {
+  contacts: [
+    { name: "lead", label: "负责人" },
+    { name: "qa", label: "工程师" },
+    { name: "web", label: "工程师" },
+  ],
+  teams: [
+    {
+      id: "review",
+      name: "上线检查",
+      lead: "lead",
+      members: ["web", "lead", "qa"],
+      revision: "0".repeat(64),
+      stepCount: 2,
+    },
+  ],
+};
+const source = { hostId: "host", projectId: "one", catalog };
+function row(
+  sessionId: string,
+  name: string,
+  lastActivityAt: number,
+  extra?: Partial<SessionDirectoryEntry>,
+): SessionDirectoryEntry {
+  return {
+    ...{ hostId: "host", projectId: "one" },
+    sessionId,
+    createdAt: 1,
+    lastActivityAt,
+    profileChoice: { kind: "profile", name },
+    kind: "work",
+    title: "Chat " + sessionId,
+    titleSource: "firstMessage",
+    settings: {},
+    effective: {},
+    runState: "idle",
+    pendingApprovals: 0,
+    pendingQuestions: 0,
+    source: { runtime: "native", origin: "desktop" },
+    ...extra,
+  };
+}
+const lead = row("group", "lead", 4, { team: { id: "team.one", role: "lead" } });
+const member = row("member", "web", 5, { team: { id: "team.one", role: "member" } });
+const group = {
+  name: "小组",
+  roster: catalog.contacts.map((c) => ({ profileName: c.name, label: c.label })),
+};
+
+test("a private chat never opens a delegate, a child, a different host or another project", () => {
+  const rows = [
+    lead,
+    member,
+    row("old", "web", 1),
+    row("current", "web", 2),
+    row("child", "web", 3, { parentSessionId: "other" }),
+    row("private", "web", 8, { projectId: "two" }),
+    row("revoked", "qa", 9, { hostId: "host2" }),
+    row("gone", "qa", 8, { archivedAt: 8 }),
+  ];
+  const seen: string[] = [];
+  const chats = projectChats({
+    ...source,
+    rows,
+    activeId: "group",
+    group,
+    excerpt: (r) => {
+      seen.push(r.sessionId);
+      return "Hello";
+    },
+  });
+  expect(chats.map((c) => c.key)).toEqual([
+    "group:group",
+    "direct:web",
+    "direct:lead",
+    "direct:qa",
+  ]);
+  const web = chats[1]!;
+  expect(web.history.map((r) => r.sessionId)).toEqual(["current", "old"]);
+  expect(web.title).toBe("工程师 · web");
+  expect(seen.sort()).toEqual(["current", "group"]);
+  expect(chats[0]!.people.map((p) => p.name)).toEqual(["lead", "qa", "web"]);
+  expect(chats[0]!.receipts?.roster.map((r) => r.sessionId)).toEqual(["group", "member"]);
+  expect(matchingChats(chats, "direct", "@WEB").map((c) => c.key)).toEqual(["direct:web"]);
+  expect(chats[0]!.title).toBe("小组");
+  expect(
+    projectChats({ ...source, rows, activeId: "old" }).find((c) => c.active)?.row?.sessionId,
+  ).toBe("old");
+});
+
+test("a draft has no authority outside its own conversation and project", () => {
+  const draft = {
+    sessionId: "draft",
+    projectId: "one",
+    start: { kind: "direct" as const, profile: "web" },
+  };
+  const options = { ...source, rows: [member, row("saved", "web", 2)], draft };
+  const active = projectChats({ ...options, activeId: "draft" }).find((c) => c.active);
+  expect(active?.draft).toEqual(draft.start);
+  expect(active?.row).toBeUndefined();
+  expect(
+    projectChats({ ...options, activeId: "saved" }).find((c) => c.active)?.draft,
+  ).toBeUndefined();
+  expect(
+    projectChats({ ...options, projectId: "two", activeId: "draft" }).some((c) => c.active),
+  ).toBe(false);
+});
+
+test("the preview uses the Host mention grammar, supports multiple people and preserves unavailable mentions", () => {
+  const start = groupChoice("", ["qa", "web", "lead"], "lead", catalog.contacts)!;
+  const draft = { sessionId: "draft", projectId: "one", start };
+  const chat = projectChats({ ...source, rows: [], activeId: "draft", draft })[0]!;
+  expect(chat.people[0]?.name).toBe("lead");
+  expect(chatMentions(chat, "@工程师 看一下", [])?.ambiguous).toBe(true);
+  const text = chatMentions(chat, "检查 @", [])!.commit(["qa", "web"]);
+  expect(text).toBe("检查 @工程师·qa @工程师·web ");
+  const selection = chatMentions(chat, text, ["web"])!;
+  expect(selection.selected).toEqual(["qa", "web"]);
+  expect(selection.commit([])).toBe("检查 @工程师·web ");
+  expect(groupChoice("", ["web", "web"], "web", catalog.contacts)).toBeUndefined();
+  expect(groupChoice("", ["web", "missing"], "web", catalog.contacts)).toBeUndefined();
+  expect(groupChoice("", ["web", "qa"], "lead", catalog.contacts)).toBeUndefined();
+  const workflow = projectChats({
+    ...source,
+    rows: [],
+    activeId: "draft",
+    draft: { ...draft, start: { kind: "team", id: "review", revision: "0".repeat(64) } },
+  })[0]!;
+  expect(chatMentions(workflow, "", [])).toBeUndefined();
+});

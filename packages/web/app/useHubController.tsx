@@ -45,6 +45,8 @@ import { SessionDrafts } from "./drafts.js";
 import { HubApprovalCard } from "./HubApprovalCard.js";
 import { captureApiScope, type ApiScope } from "./api-context.js";
 import { HubQuickChat } from "./HubQuickChat.js";
+import { useBotChats } from "../src/hooks/useBotChats.js";
+import type { BotDraft } from "../src/lib/botChats.js";
 import { hubInput, useHubQueue } from "./hub-session/queue.js";
 import { HubSessionLink } from "./hub-session/link.js";
 import { hubAccessRefused, hubNotSent } from "./hub-session/transport.js";
@@ -100,6 +102,7 @@ export function useHubController({
     return { id: linked ?? newSessionId(), local: !linked };
   });
   const [activeId, setActiveId] = React.useState<string>(initial.id);
+  const botDrafts = React.useRef(new Map<string, BotDraft & { epoch: symbol }>());
   /** Whether a Session's Host context is on screen before it takes new input. */
   const [context] = React.useState(
     () => new HubSessionContext(initial.local ? initial.id : undefined),
@@ -110,6 +113,7 @@ export function useHubController({
   const confirmSession = React.useCallback(
     (id: string) => {
       context.confirm(id);
+      botDrafts.current.delete(id);
       setConfirmedSessionIds((current) => (current.has(id) ? current : new Set([...current, id])));
     },
     [context],
@@ -1056,8 +1060,17 @@ export function useHubController({
     return read;
   };
 
-  const createNewSession = (): void => {
+  const activeDraft = botDrafts.current.get(activeId);
+  const bots = useBotChats({
+    client: link?.client, online: link?.phase === "ready" && connection === "open",
+    activeId, activeProject: link?.projectOf(activeId),
+    projects: link?.projects.map(projectId => ({projectId, name:configuration?.workspace.path.split(/[\\/]/).filter(Boolean).pop() ?? projectId})) ?? [],
+    rows: link?.rows() ?? [],
+    draft: activeDraft?.epoch === link?.client.authorityEpoch ? activeDraft : undefined,
+  });
+  const createNewSession = (bot?: Pick<BotDraft,"projectId"|"start">): void => {
     const id = newSessionId();
+    if (bot && link) botDrafts.current.set(id, {...bot, sessionId:id, epoch:link.client.authorityEpoch});
     context.start(id);
     activeIdRef.current = id;
     activeStreamCursor.current = null;
@@ -1110,8 +1123,14 @@ export function useHubController({
       if (loadingTarget?.sessionId !== sessionId) void loadTranscript(sessionId);
       return false;
     }
+    if (link && (bots.blocked || sessionId !== activeId || (activeDraft &&
+      (!bots.input || activeDraft.epoch !== link.client.authorityEpoch ||
+       activeDraft.projectId !== link.projectOf(sessionId))))) {
+      setError("请确认当前群聊和项目后重试。", sessionId);
+      return false;
+    }
     if (options?.queue) return !uncertainSubmissions.current.has(sessionId) &&
-      workQueue.enqueue(browserId(), text, options.modelTraceSource);
+      workQueue.enqueue(browserId(), text, options.modelTraceSource, bots.input);
     if (workQueue.pending || blocked(sessionId)) return false;
     // Input sent from this selection is on screen: the next turn continues it.
     context.show(sessionId);
@@ -1131,7 +1150,7 @@ export function useHubController({
     syncDraft(sessionId);
     setError("");
     setChat((prev) => ({ ...showSubmission(prev, submission), run: "running" }));
-    const intent = hubInput(text, attachments, options?.modelTraceSource);
+    const intent = hubInput(text, attachments, options?.modelTraceSource, bots.input);
     const isCurrent = () =>
       mounted.current && clientRef.current === client && currentInputScope(submission.scope);
     const sendInput = async () => {
@@ -1482,7 +1501,9 @@ export function useHubController({
         throw new Error("对话未能就绪，请重试关联。");
       return id;
     },
-    newSession: createNewSession,
+    bots: link ? bots : undefined,
+    startBot: link ? (projectId,start) => createNewSession({projectId,start}) : undefined,
+    newSession: () => createNewSession(),
     send,
     stop,
     addFiles,

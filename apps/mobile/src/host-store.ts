@@ -53,11 +53,16 @@ export const gatewayInputWrites = new GatewayInputWrites();
 /**
  * The per-device keys this Host left in storage. Their names are not known
  * before the connection says which Host and device this is, so read them back
- * by prefix: without them a restarted app cannot ask what became of a message.
+ * by prefix. A restart restores delivery tracking and the navigation mode
+ * chosen for this authority, even if several Hosts share one origin.
  */
 export function hostStoredKeys(origin: string, stored: readonly string[]): string[] {
   const namespace = hostStorageKey(origin, "");
   return stored
-    .filter((key) => key.startsWith(namespace + INPUT_ATTEMPTS))
+    .filter(
+      (key) =>
+        key.startsWith(namespace + INPUT_ATTEMPTS) ||
+        key.startsWith(namespace + "codeshell.navigation.bots."),
+    )
     .map((key) => key.slice(namespace.length));
 }

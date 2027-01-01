@@ -28,6 +28,7 @@ export function PhoneComposer({
   placeholder,
   bottomInset,
   controls,
+  compact,
   commands,
   target,
 }: {
@@ -47,6 +48,7 @@ export function PhoneComposer({
   placeholder: string;
   bottomInset: number;
   controls?: React.ReactNode;
+  compact?: boolean;
   commands?: CommandCatalog;
   target?: ComposerTarget;
 }) {
@@ -99,7 +101,7 @@ export function PhoneComposer({
       placeholder={
         intent && intent.action !== "continue"
           ? t("goalPrompt")
-          : canStop
+          : canStop && !compact
             ? t("followUp")
             : placeholder
       }
@@ -108,6 +110,7 @@ export function PhoneComposer({
         onChange();
       }}
       controls={controls}
+      compact={compact}
       bottomInset={bottomInset}
       actions={attachments ? actions : undefined}
       actionsDisabled={disabled}

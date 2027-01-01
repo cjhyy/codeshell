@@ -1,0 +1,680 @@
+import React from "react";
+import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import {
+  botNameLimit,
+  botSize,
+  botStamp,
+  botTone,
+  chatMentions,
+  contactLabels,
+  groupChoice,
+  matchingChats,
+  templateChoice,
+  type BotChat,
+  type BotFilter,
+  type BotPerson,
+} from "../src/lib/botChats.js";
+import type { BotChats, BotStartAction } from "../src/hooks/useBotChats.js";
+import { WorkbenchIcon } from "./workbench-icons.js";
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
+
+function useCopy() {
+  const { language } = useWorkbenchLanguage();
+  return (zh: string, en: string) => (language === "en" ? en : zh);
+}
+
+export function BotAvatar({ people }: { people: BotPerson[] }) {
+  const actors = people.slice(0, 4);
+  return (
+    <span className="bc-avatar" aria-hidden="true" data-count={actors.length}>
+      {actors.map(({ name, label }, index) => {
+        const [background, color] = botTone(name);
+        return (
+          <span key={name + index} style={{ background, color }}>
+            {Array.from(label.trim())[0]?.toLocaleUpperCase()}
+          </span>
+        );
+      })}
+      {!actors.length && <WorkbenchIcon name="chat" />}
+    </span>
+  );
+}
+
+function Sheet({
+  title,
+  children,
+  close,
+}: {
+  title: string;
+  children: React.ReactNode;
+  close(): void;
+}) {
+  const ref = React.useRef<HTMLDialogElement>(null);
+  const t = useCopy();
+  React.useLayoutEffect(() => {
+    const node = ref.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return (
+    <dialog
+      className="bc-sheet"
+      aria-label={title}
+      ref={ref}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current) close();
+      }}
+    >
+      <div className="bc-sheet-body">
+        <header>
+          <strong>{title}</strong>
+          <button type="button" onClick={close} aria-label={t("关闭", "Close")}>
+            ×
+          </button>
+        </header>
+        {children}
+      </div>
+    </dialog>
+  );
+}
+
+export function BotModeSwitch({ bots }: { bots: BotChats }) {
+  const t = useCopy();
+  return (
+    <div className="bc-switch" role="group" aria-label={t("导航模式", "Navigation mode")}>
+      {[false, true].map((bot) => (
+        <button
+          key={String(bot)}
+          type="button"
+          aria-pressed={bots.enabled === bot}
+          onClick={() => bots.setEnabled(bot)}
+        >
+          <WorkbenchIcon name={bot ? "chat" : "layers"} />
+          {bot ? "Bot" : "Session"}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+type Go = { bots: BotChats; start: BotStartAction; open(id: string): void };
+function NewGroup({
+  bots,
+  start,
+  close,
+}: {
+  bots: BotChats;
+  start: BotStartAction;
+  close(): void;
+}) {
+  const { contacts, teams } = bots.library;
+  const labels = contactLabels(contacts);
+  const [name, setName] = React.useState("");
+  const [members, setMembers] = React.useState<string[]>([]);
+  const [lead, setLead] = React.useState("");
+  const [query, setQuery] = React.useState("");
+  const [templates, setTemplates] = React.useState(false);
+  const t = useCopy();
+  const selection = groupChoice(name, members, lead, contacts);
+  function toggle(id: string) {
+    const ids = members.includes(id) ? members.filter((n) => n !== id) : [...members, id];
+    setMembers(ids);
+    if (!ids.includes(lead)) setLead(ids[0] ?? "");
+  }
+  return (
+    <Sheet title={t("发起群聊", "New group")} close={close}>
+      {teams.length > 0 && (
+        <div className="bc-tabs">
+          <button aria-pressed={!templates} onClick={() => setTemplates(false)}>
+            {t("选择成员", "Choose members")}
+          </button>
+          <button aria-pressed={templates} onClick={() => setTemplates(true)}>
+            {t("我的团队", "My teams")}
+          </button>
+        </div>
+      )}
+      {templates ? (
+        <div className="bc-scroll">
+          {teams.map((team) => (
+            <button
+              className="bc-row"
+              key={team.id}
+              onClick={() => {
+                start(bots.projectId!, templateChoice(team), team.name);
+                close();
+              }}
+            >
+              <BotAvatar
+                people={team.members.map((name) => ({ name, label: labels.get(name) ?? name }))}
+              />
+              <span>
+                <b>{team.name}</b>
+                <small>
+                  {labels.get(team.lead)} · {team.members.length}
+                  {t(" 人", " members")}
+                  {team.stepCount ? " · " + team.stepCount + t(" 步", " steps") : ""}
+                </small>
+              </span>
+              <span>›</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <>
+          <input
+            className="bc-field"
+            aria-label={t("群聊名称", "Group name")}
+            maxLength={botNameLimit}
+            value={name}
+            placeholder={t("群聊名称（可选）", "Group name (optional)")}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <div className="bc-section">
+            <strong>
+              {t("群成员", "Members")} · {members.length}/{botSize}
+            </strong>
+            <small>{t("先选两人，再指定团长", "Choose at least two, then a lead")}</small>
+          </div>
+          {contacts.length > 8 && (
+            <input
+              className="bc-field"
+              type="search"
+              aria-label={t("搜索成员", "Search members")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t("搜索成员", "Search members")}
+            />
+          )}
+          <div className="bc-scroll">
+            {contacts
+              .filter((c) =>
+                (c.name + " " + c.label).toLowerCase().includes(query.trim().toLowerCase()),
+              )
+              .map((c) => (
+                <button
+                  className="bc-row"
+                  key={c.name}
+                  aria-pressed={members.includes(c.name)}
+                  disabled={members.length >= botSize && !members.includes(c.name)}
+                  onClick={() => toggle(c.name)}
+                >
+                  <BotAvatar people={[c]} />
+                  <span>
+                    <b>{labels.get(c.name)}</b>
+                    <small>{c.description ?? "@" + c.name}</small>
+                  </span>
+                  <span className="bc-check">{members.includes(c.name) ? "✓" : ""}</span>
+                </button>
+              ))}
+          </div>
+          <footer>
+            {members.length > 0 && (
+              <label>
+                {t("团长", "Lead")}
+                <select value={lead} onChange={(e) => setLead(e.target.value)}>
+                  {members.map((n) => (
+                    <option key={n} value={n}>
+                      {labels.get(n)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              className="bc-primary"
+              disabled={selection?.kind !== "group"}
+              onClick={() => {
+                if (selection?.kind === "group") {
+                  start(bots.projectId!, selection, selection.name);
+                  close();
+                }
+              }}
+            >
+              {t("开始群聊", "Start group")}
+            </button>
+          </footer>
+        </>
+      )}
+    </Sheet>
+  );
+}
+
+export function BotList({ bots, start, open }: Go) {
+  const t = useCopy();
+  const [query, setQuery] = React.useState("");
+  const [filter, setFilter] = React.useState<BotFilter>("all");
+  const [group, setGroup] = React.useState(false);
+  const [limit, setLimit] = React.useState(60);
+  const results = matchingChats(bots.chats, filter, query);
+  const shown = results.slice(0, limit);
+  const active = results.find((chat) => chat.active);
+  if (active && !shown.includes(active)) shown.push(active);
+  const project = bots.projectId;
+  return (
+    <div className="bc-list">
+      <div className="bc-project">
+        <WorkbenchIcon name="folder" />
+        {bots.projects.length > 1 ? (
+          <select
+            value={project}
+            aria-label={t("聊天项目", "Chat project")}
+            onChange={(e) => bots.selectProject(e.target.value)}
+          >
+            {bots.projects.map((p) => (
+              <option value={p.projectId} key={p.projectId}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span>{bots.project?.name ?? t("暂无项目", "No project")}</span>
+        )}
+        <button
+          className="bc-refresh"
+          aria-label={t("刷新联系人", "Refresh contacts")}
+          onClick={bots.refresh}
+        >
+          ↻
+        </button>
+      </div>
+      <div className="bc-search">
+        <label>
+          <WorkbenchIcon name="search" />
+          <input
+            type="search"
+            placeholder={t("搜索联系人与群聊", "Search chats")}
+            aria-label={t("搜索联系人与群聊", "Search chats")}
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setLimit(60);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && query) {
+                e.preventDefault();
+                e.stopPropagation();
+                setQuery("");
+              }
+            }}
+          />
+        </label>
+        <button
+          aria-label={t("发起群聊", "New group")}
+          title={t("发起群聊", "New group")}
+          onClick={() => setGroup(true)}
+          disabled={bots.library.contacts.length < 2}
+        >
+          <WorkbenchIcon name="plus" />
+        </button>
+      </div>
+      <div className="bc-tabs">
+        {(["all", "direct", "group"] as const).map((key, i) => (
+          <button
+            key={key}
+            aria-pressed={key === filter}
+            onClick={() => {
+              setFilter(key);
+              setLimit(60);
+            }}
+          >
+            {[t("全部", "All"), t("单聊", "Direct"), t("群聊", "Groups")][i]}
+          </button>
+        ))}
+      </div>
+      <div className="bc-scroll">
+        {bots.failed && (
+          <button className="bc-note" onClick={bots.refresh}>
+            {t("暂时无法读取数字人，点击重试", "Could not load bots. Retry")}
+          </button>
+        )}
+        {shown.map((chat) => {
+          const row = chat.row;
+          const pending = (row?.pendingApprovals ?? 0) + (row?.pendingQuestions ?? 0);
+          const preview = chat.draft
+            ? t("新对话", "New chat")
+            : row?.runState === "running"
+              ? t("正在回复…", "Replying…")
+              : chat.preview ||
+                chat.description ||
+                (chat.kind === "group"
+                  ? chat.people.map((p) => p.label).join(" · ")
+                  : "@" + chat.people[0]!.name);
+          return (
+            <button
+              key={chat.key}
+              className="bc-row"
+              data-bot-row={chat.key}
+              aria-current={chat.active || undefined}
+              disabled={!row && !chat.enabled}
+              onClick={() => {
+                if (row) open(row.sessionId);
+                else if (chat.draft && chat.active) open("");
+                else if (project)
+                  start(project, { kind: "direct", profile: chat.people[0]!.name }, chat.title);
+              }}
+            >
+              <BotAvatar people={chat.people} />
+              <span>
+                <b>{chat.title}</b>
+                <small data-running={row?.runState === "running"}>{preview}</small>
+              </span>
+              {row && (
+                <span className="bc-meta">
+                  <time>{botStamp(row.lastActivityAt, t("zh-CN", "en-GB"))}</time>
+                  {pending > 0 ? (
+                    <em>{pending}</em>
+                  ) : chat.kind === "group" ? (
+                    <WorkbenchIcon name="layers" />
+                  ) : null}
+                </span>
+              )}
+            </button>
+          );
+        })}
+        {limit < results.length && (
+          <button className="bc-note" onClick={() => setLimit((n) => n + 60)}>
+            {t("显示更多", "Show more")}
+          </button>
+        )}
+        {!results.length && !bots.failed && (
+          <p className="bc-note" role="status">
+            {!project
+              ? t("请在 Host 中打开项目", "Open a project on the host")
+              : !bots.ready
+                ? t("等待连接…", "Waiting for connection…")
+                : bots.loading
+                  ? t("正在同步联系人…", "Loading contacts…")
+                  : !bots.library.contacts.length
+                    ? t(
+                        "在电脑的数字人库添加联系人后，回到这里刷新。",
+                        "Add contacts in the host library, then refresh.",
+                      )
+                    : query
+                      ? t("没有找到相关聊天", "No matches")
+                      : t("点击 ＋ 发起群聊", "Use + to start a group")}
+          </p>
+        )}
+      </div>
+      {group && project && bots.ready && bots.library.contacts.length >= 2 && (
+        <NewGroup key={bots.scope} bots={bots} start={start} close={() => setGroup(false)} />
+      )}
+    </div>
+  );
+}
+
+export function BotTitle({ bots, start, open }: Go) {
+  const t = useCopy();
+  const [details, setDetails] = React.useState(false);
+  const chat = bots.current;
+  if (!chat) return <strong className="bc-title">Bot</strong>;
+  const group = chat.kind === "group";
+  const number =
+    group && !bots.loadingGroup && !bots.legacyGroup ? " (" + chat.people.length + ")" : "";
+  return (
+    <>
+      <button className="bc-title" aria-haspopup="dialog" onClick={() => setDetails(true)}>
+        <BotAvatar people={chat.people} />
+        <span>
+          <b>
+            {chat.title}
+            {number}
+          </b>
+          <small>
+            {group
+              ? chat.stepCount
+                ? chat.stepCount + t(" 步工作流", " steps")
+                : t("群聊", "Group")
+              : t("单聊", "Direct")}{" "}
+            · {bots.project?.name}
+          </small>
+        </span>
+        <span aria-hidden="true">•••</span>
+      </button>
+      {details && (
+        <Sheet
+          title={group ? t("群聊信息", "Group info") : t("聊天信息", "Chat info")}
+          close={() => setDetails(false)}
+        >
+          <div className="bc-profile">
+            <BotAvatar people={chat.people} />
+            <strong>
+              {chat.title}
+              {number}
+            </strong>
+            {chat.description && <p>{chat.description}</p>}
+          </div>
+          <div className="bc-scroll">
+            {group
+              ? chat.people.map((actor, i) => {
+                  const direct = bots.chats.find(
+                    (c) => c.kind === "direct" && c.people[0]?.name === actor.name,
+                  );
+                  return (
+                    <button
+                      className="bc-row"
+                      key={actor.name}
+                      disabled={!direct?.enabled && !direct?.row}
+                      onClick={() => {
+                        if (direct?.row) open(direct.row.sessionId);
+                        else
+                          start(
+                            bots.projectId!,
+                            { kind: "direct", profile: actor.name },
+                            actor.label,
+                          );
+                        setDetails(false);
+                      }}
+                    >
+                      <BotAvatar people={[actor]} />
+                      <span>
+                        <b>{actor.label}</b>
+                        <small>@{actor.name}</small>
+                      </span>
+                      <small>
+                        {i === 0
+                          ? t("团长", "Lead")
+                          : bots.unavailable.includes(actor.name)
+                            ? t("不可用", "Unavailable")
+                            : t("单聊", "Message")}
+                      </small>
+                    </button>
+                  );
+                })
+              : chat.history.map((row) => (
+                  <button
+                    className="bc-row"
+                    key={row.sessionId}
+                    aria-current={row.sessionId === chat.row?.sessionId || undefined}
+                    onClick={() => {
+                      open(row.sessionId);
+                      setDetails(false);
+                    }}
+                  >
+                    <WorkbenchIcon name="history" />
+                    <span>
+                      <b>{row.title}</b>
+                    </span>
+                    <small>{botStamp(row.lastActivityAt)}</small>
+                  </button>
+                ))}
+          </div>
+          {!group && chat.enabled && (
+            <footer>
+              <button
+                className="bc-primary"
+                onClick={() => {
+                  start(
+                    bots.projectId!,
+                    { kind: "direct", profile: chat.people[0]!.name },
+                    chat.title,
+                  );
+                  setDetails(false);
+                }}
+              >
+                {t("新开对话", "New chat")}
+              </button>
+            </footer>
+          )}
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+export function BotGreeting({ chat, show }: { chat?: BotChat; show(): void }) {
+  const t = useCopy();
+  return (
+    <div className="bc-greeting">
+      {chat ? <BotAvatar people={chat.people} /> : <WorkbenchIcon name="chat" />}
+      <strong>{chat?.title ?? t("选择聊天", "Choose a chat")}</strong>
+      <p>
+        {chat?.kind === "group" ? chat.people.map((p) => p.label).join(" · ") : chat?.description}
+      </p>
+      {!chat && (
+        <button className="bc-primary" onClick={show}>
+          {t("查看联系人", "Open contacts")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function BotMentionButton({
+  bots,
+  text,
+  change,
+}: {
+  bots: BotChats;
+  text: string;
+  change(s: string): void;
+}) {
+  const t = useCopy();
+  const [picked, setPicked] = React.useState<string[]>();
+  const chat = bots.current;
+  const choice = chat && !bots.blocked && chatMentions(chat, text, bots.unavailable);
+  if (!choice) return null;
+  const title = t("选择回复成员", "Choose who replies");
+  return (
+    <>
+      <button
+        className="bc-mention"
+        title={title}
+        aria-label={title}
+        aria-haspopup="dialog"
+        onClick={() => setPicked(choice.selected)}
+      >
+        @{!!choice.selected.length && <sup>{choice.selected.length}</sup>}
+      </button>
+      {picked && (
+        <Sheet title={title} close={() => setPicked(undefined)}>
+          <div className="bc-scroll">
+            {choice.peers.map((actor) => (
+              <button
+                key={actor.name}
+                className="bc-row"
+                aria-pressed={picked.includes(actor.name)}
+                disabled={bots.unavailable.includes(actor.name)}
+                onClick={() =>
+                  setPicked(
+                    picked.includes(actor.name)
+                      ? picked.filter((n) => n !== actor.name)
+                      : [...picked, actor.name],
+                  )
+                }
+              >
+                <BotAvatar people={[actor]} />
+                <span>
+                  <b>{actor.label}</b>
+                  <small>@{actor.name}</small>
+                </span>
+                <span className="bc-check">{picked.includes(actor.name) ? "✓" : ""}</span>
+              </button>
+            ))}
+          </div>
+          <footer>
+            <small>{t("未点名时由团长分配", "The lead assigns unaddressed messages")}</small>
+            <button
+              className="bc-primary"
+              onClick={() => {
+                setPicked(undefined);
+                change(choice.commit(picked));
+              }}
+            >
+              {t("完成", "Done")}
+            </button>
+          </footer>
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+export function BotBubble({
+  item,
+  chat,
+  children,
+}: {
+  item: SessionItem;
+  chat: BotChat;
+  children: React.ReactNode;
+}) {
+  const t = useCopy();
+  const exchange = chat.receipts && teamExchange(item, chat.receipts);
+  const sender = exchange?.sender;
+  if (
+    !exchange &&
+    item.type === "toolCall" &&
+    item.status === "completed" &&
+    !item.error &&
+    !item.isError &&
+    !item.withheld
+  ) {
+    return (
+      <details className="bc-process">
+        <summary>
+          {item.toolName === "ToolSearch"
+            ? t("已查找工具", "Tool lookup")
+            : (item.toolName ?? t("操作记录", "Action"))}
+        </summary>
+        {children}
+      </details>
+    );
+  }
+  if (!exchange && item.type !== "agentMessage") return <>{children}</>;
+  const person = sender ? { name: sender.profileName, label: sender.label } : chat.people[0];
+  if (!person) return <>{children}</>;
+  const failed = exchange && ["failed", "denied", "cancelled"].includes(exchange.status);
+  return (
+    <div className="bc-bubble">
+      <BotAvatar people={[person]} />
+      <div>
+        <small>
+          {person.label}
+          {exchange?.target ? " → " + exchange.target.label : ""}
+          {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
+        </small>
+        {exchange ? (
+          <div className="bc-exchange" data-kind={exchange.status}>
+            {failed && <strong>{t("未完成", "Not completed")}</strong>}
+            {exchange.body}
+            {exchange.immediate && (
+              <p>
+                {exchange.target?.label} {exchange.immediate}
+              </p>
+            )}
+            <details>
+              <summary>{t("查看记录", "Details")}</summary>
+              {children}
+            </details>
+          </div>
+        ) : (
+          children
+        )}
+      </div>
+    </div>
+  );
+}

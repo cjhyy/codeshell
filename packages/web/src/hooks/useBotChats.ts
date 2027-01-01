@@ -1,0 +1,203 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  unassignedSessionProject,
+  type BotCatalog,
+  type BotInput,
+  type BotStart,
+  type SessionDirectoryEntry,
+} from "@cjhyy/code-shell-core/session-v2";
+import type { SessionClient } from "../session/client.js";
+import { projectChats, type BotDraft } from "../lib/botChats.js";
+import { remotePlatform } from "../lib/platform.js";
+
+const empty: BotCatalog = { contacts: [], teams: [] };
+type Group = Awaited<ReturnType<SessionClient["botGroup"]>>;
+type Read<T> = { epoch: symbol; key: string; value?: T; error?: boolean };
+type Project = { projectId: string; name: string };
+type Props = {
+  client?: SessionClient;
+  online: boolean;
+  projects: readonly Project[];
+  activeProject?: string | null;
+  activeId?: string;
+  rows: readonly SessionDirectoryEntry[];
+  draft?: BotDraft;
+};
+
+/** Presentation preference only. Catalogs, roster and chat content stay in
+ * the same authenticated Session client as the ordinary Session view. */
+const preference = "codeshell.navigation.bots";
+function preferenceFor(key: string) {
+  try {
+    return remotePlatform().storage()?.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function useBotChats({
+  client,
+  online,
+  projects,
+  activeProject,
+  activeId,
+  rows,
+  draft,
+}: Props) {
+  const epoch = client?.authorityEpoch;
+  const hello = client?.hello;
+  const hostId = hello?.hostId;
+  const pref = hostId ? preference + "." + hostId : undefined;
+  const saved = useMemo(() => !!pref && preferenceFor(pref), [pref, client]);
+  const [mode, setMode] = useState<{ key?: string; value: boolean; client?: SessionClient }>();
+  // The phone can already receive a tap while it is still pairing. Carry
+  // that explicit choice across the first hello, never between authorities.
+  const pending = mode && !mode.key && mode.client === client;
+  const enabled = !!client && (mode && (pending || mode.key === pref) ? mode.value : saved);
+  useEffect(() => {
+    if (!mode || !pref || (!pending && mode.key !== pref)) return;
+    if (pending) setMode({ key: pref, value: mode.value });
+    else
+      try {
+        remotePlatform()
+          .storage()
+          ?.setItem(pref, mode.value ? "1" : "0");
+      } catch {
+        /* Storage is optional on a paired page. */
+      }
+  }, [pref, mode, pending]);
+  const [browse, setBrowse] = useState<{ epoch?: symbol; projectId: string; activeId?: string }>();
+  const [attempt, retry] = useState(0);
+  const [catalogData, setCatalog] = useState<Read<BotCatalog>>();
+  const [groupData, setGroup] = useState<Read<Group>>();
+  const choices = projects.filter((p) => p.projectId !== unassignedSessionProject);
+  const active = rows.find(
+    (row) =>
+      row.sessionId === activeId &&
+      row.hostId === hostId &&
+      !row.parentSessionId &&
+      row.archivedAt === undefined,
+  );
+  const requested =
+    (browse && browse.epoch === epoch && browse.activeId === activeId && browse.projectId) ||
+    active?.projectId ||
+    draft?.projectId ||
+    activeProject;
+  const project = choices.find((p) => p.projectId === requested) ?? choices[0];
+  const projectId = project?.projectId;
+  const selected = active?.team?.role === "lead" ? active : undefined;
+  const key = JSON.stringify([hostId, projectId, attempt]);
+  const groupKey = JSON.stringify([
+    key,
+    selected?.team?.id,
+    selected?.sessionId,
+    selected?.createdAt,
+  ]);
+  const ready = !!(hostId && online && epoch && projectId);
+  const catalog =
+    ready && catalogData?.epoch === epoch && catalogData?.key === key ? catalogData : undefined;
+  const detail =
+    ready && selected && groupData?.epoch === epoch && groupData?.key === groupKey
+      ? groupData
+      : undefined;
+  useEffect(() => {
+    if (!enabled || !client || !ready || !projectId || !epoch) {
+      setCatalog(undefined);
+      return;
+    }
+    let live = true;
+    void Promise.resolve()
+      .then(() => client.botCatalog(projectId))
+      .then(
+        (value) => {
+          if (live) setCatalog({ key, epoch, value });
+        },
+        () => {
+          if (live) setCatalog({ key, epoch, error: true });
+        },
+      );
+    return () => {
+      live = false;
+    };
+  }, [enabled, client, epoch, hello, ready, key, projectId]);
+
+  // Remain bound to an existing group when the user switches back to
+  // Session. A directory refresh may replace the row object at any time.
+  useEffect(() => {
+    if (!client || !ready || !selected || !epoch) {
+      setGroup(undefined);
+      return;
+    }
+    let live = true;
+    void Promise.resolve()
+      .then(() => client.botGroup(selected))
+      .then(
+        (value) => {
+          if (live) setGroup({ key: groupKey, epoch, value });
+        },
+        () => {
+          if (live) setGroup({ key: groupKey, epoch, error: true });
+        },
+      );
+    return () => {
+      live = false;
+    };
+  }, [client, epoch, hello, ready, groupKey]);
+
+  const group = detail?.value?.group;
+  const library = catalog?.value ?? empty;
+  const chats =
+    enabled && ready && projectId && hostId && client
+      ? projectChats({
+          catalog: library,
+          hostId,
+          projectId,
+          rows,
+          activeId,
+          draft,
+          group: group ?? undefined,
+          excerpt: (row) => client.cachedReplyExcerpt(row),
+        })
+      : [];
+  const current = chats.find((chat) => chat.active);
+  const unavailable = detail?.value?.unavailable ?? [];
+  const loadingGroup = !!selected && !detail;
+  const legacyGroup = !!selected && !group && !loadingGroup;
+  const blocked = !!selected && (!ready || loadingGroup || (enabled && legacyGroup));
+  const input: BotInput | undefined =
+    draft?.sessionId === activeId && draft && !active
+      ? draft.start
+      : selected?.team && group
+        ? { kind: "reply", teamId: selected.team.id }
+        : undefined;
+  return {
+    enabled,
+    setEnabled(value: boolean) {
+      setMode({ key: pref, value, client: pref ? undefined : client });
+    },
+    projects: choices,
+    project,
+    projectId,
+    selectProject(id: string) {
+      setBrowse({ epoch, projectId: id, activeId });
+    },
+    refresh() {
+      retry((n) => n + 1);
+    },
+    ready,
+    loading: enabled && ready && !catalog,
+    failed: !!catalog?.error,
+    library,
+    chats,
+    current,
+    input,
+    blocked,
+    unavailable,
+    loadingGroup,
+    legacyGroup,
+    group,
+    scope: key,
+  };
+}
+export type BotChats = ReturnType<typeof useBotChats>;
+export type BotStartAction = (projectId: string, start: BotStart, title: string) => void;

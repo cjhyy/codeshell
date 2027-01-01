@@ -42,6 +42,7 @@ import type { PendingApproval } from "./pendingApproval.js";
 import type { MobileUploadPart, MobileUploadProgress } from "../lib/mobileChunkUpload.js";
 
 export interface RemoteApp {
+  bots?: import("./useBotChats.js").BotChats;
   openQuickChat: MobileSessionReads["openQuickChat"];
   workSessionRead: WorkSessionSnapshot & {
     writer?: {
@@ -193,6 +194,7 @@ export interface RemoteApp {
     target?: MobileSessionCreateTarget,
     name?: string,
     defaultMode?: PermissionMode | "desktop",
+    bot?: import("@cjhyy/code-shell-core/session-v2").BotStart,
   ) => boolean;
   /** Omit roots to refresh the current scope; [] selects all projects. */
   refreshSessions: (cwds?: string[]) => void;

@@ -28,6 +28,7 @@ export type ComposerAction = {
 };
 
 function PlusMenu({
+  compact,
   actions,
   busy,
   disabled,
@@ -37,6 +38,7 @@ function PlusMenu({
   box: React.RefObject<ComponentRef<typeof View> | null>;
   inputHeight: number;
   actions: ComposerAction[];
+  compact?: boolean;
   busy?: boolean;
   disabled?: boolean;
 }) {
@@ -98,7 +100,7 @@ function PlusMenu({
         ) : (
           <View style={styles.plus}>
             <Feather
-              name={open ? "x" : "plus"}
+              name={open ? "x" : compact ? "paperclip" : "plus"}
               size={21}
               color={disabled ? colors.muted : colors.text}
             />
@@ -209,6 +211,7 @@ export function ComposerBar({
   actionsDisabled,
   picking,
   controls,
+  compact,
   children,
   onSend,
   sendLabel,
@@ -229,6 +232,7 @@ export function ComposerBar({
   actionsDisabled?: boolean;
   picking?: boolean;
   controls?: ReactNode;
+  compact?: boolean;
   children?: ReactNode;
   onSend?: () => void;
   sendLabel: string;
@@ -246,36 +250,46 @@ export function ComposerBar({
   const [inputHeight, setHeight] = useState(44);
   const [measuredHeight, measureInput] = useState(44);
   const limit = height < 520 || keyboard ? 66 : 135;
+  const field = (
+    <TextInput
+      ref={inputRef}
+      accessibilityLabel={label}
+      placeholder={placeholder}
+      placeholderTextColor={colors.muted}
+      editable={editable}
+      maxLength={maxLength}
+      multiline
+      numberOfLines={Platform.OS === "web" ? 1 : undefined}
+      onLayout={(e) => measureInput(e.nativeEvent.layout.height + (Platform.OS === "web" ? 20 : 0))}
+      onContentSizeChange={
+        Platform.OS === "web"
+          ? undefined
+          : (e) => setHeight(Math.ceil(e.nativeEvent.contentSize.height))
+      }
+      style={[styles.input, compact && styles.fill, composerInputStyle(limit, text, inputHeight)]}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      value={text}
+      onChangeText={onEdit}
+    />
+  );
   return (
     <View style={[styles.dock, { paddingBottom: composerBottomPadding(bottomInset, keyboard) }]}>
-      <View ref={box} collapsable={false} style={[styles.box, focused && styles.focused]}>
+      <View
+        ref={box}
+        collapsable={false}
+        style={[
+          styles.box,
+          focused && styles.focused,
+          compact && { borderRadius: 16, borderColor: focused ? colors.ok : colors.border },
+        ]}
+      >
         {children}
-        <TextInput
-          ref={inputRef}
-          accessibilityLabel={label}
-          placeholder={placeholder}
-          placeholderTextColor={colors.muted}
-          editable={editable}
-          maxLength={maxLength}
-          multiline
-          numberOfLines={Platform.OS === "web" ? 1 : undefined}
-          onLayout={(e) =>
-            measureInput(e.nativeEvent.layout.height + (Platform.OS === "web" ? 20 : 0))
-          }
-          onContentSizeChange={
-            Platform.OS === "web"
-              ? undefined
-              : (e) => setHeight(Math.ceil(e.nativeEvent.contentSize.height))
-          }
-          style={[styles.input, composerInputStyle(limit, text, inputHeight)]}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          value={text}
-          onChangeText={onEdit}
-        />
+        {!compact && field}
         <View style={styles.toolbar}>
           {actions && (
             <PlusMenu
+              compact={compact}
               box={box}
               inputHeight={measuredHeight}
               actions={actions}
@@ -283,7 +297,14 @@ export function ComposerBar({
               busy={picking}
             />
           )}
-          {controls || <View style={styles.fill} />}
+          {compact ? (
+            <>
+              {controls}
+              {field}
+            </>
+          ) : (
+            controls || <View style={styles.fill} />
+          )}
           {onSend && (
             <Pressable
               accessibilityRole="button"
@@ -293,7 +314,13 @@ export function ComposerBar({
               onPress={onSend}
               style={styles.control}
             >
-              <View style={[styles.send, sendDisabled && styles.inactive]}>
+              <View
+                style={[
+                  styles.send,
+                  compact && { backgroundColor: "#117d55" },
+                  sendDisabled && styles.inactive,
+                ]}
+              >
                 {sending ? (
                   <ActivityIndicator color={colors.muted} />
                 ) : (
@@ -313,7 +340,7 @@ export function ComposerBar({
               onPress={onStop}
               style={styles.control}
             >
-              <View style={styles.send}>
+              <View style={[styles.send, compact && { backgroundColor: "#117d55" }]}>
                 <View style={styles.square} />
               </View>
             </Pressable>

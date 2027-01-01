@@ -103,6 +103,7 @@ export function WorkbenchTranscript({
       ) : null}
       {feed && (
         <HubSessionTranscript
+          bot={controller.bots?.current}
           feed={feed}
           rows={transcript.items as HubSessionRow[]}
           scope={`${controller.workspaceKey}:${activeId}`}

@@ -12,7 +12,9 @@ import { MarkdownBody } from "./MarkdownBody";
 import { useHeldSection } from "./transcript-anchor";
 import { blocks, DiffLines, LongText, TerminalBlock } from "./item-blocks";
 import { commandTerminal, changedFileTitle, fileDiffLines, itemText, itemTitle, workItemKind } from "./work-turns";
-import { colors, ui } from "./theme";
+import { BotContext } from "./BotChats";
+import { useContext } from "react";
+import { colors, ui,light } from "./theme";
 
 type Read = Pick<RemoteApp["workSessionRead"], "readItem" | "readRange" | "readMessage">;
 type Of<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
@@ -73,11 +75,12 @@ function Message({
       setDetail("failed");
     }
   };
+  const bot=useContext(BotContext);
   const owner = item.type === "userMessage";
   const address = { sessionId, turnId: item.turnId, itemId: item.itemId };
   return (
     <View style={[styles.row, owner && styles.owner]}>
-      <View style={owner ? styles.bubble : undefined}>
+      <View style={owner ? [styles.bubble,bot&&{backgroundColor:light?"#c5f2d5":"#23553f",borderRadius:13,borderTopRightRadius:3}] : undefined}>
         <MarkdownBody
           text={full ?? item.text.text}
           done={item.status !== "inProgress"}
