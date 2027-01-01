@@ -203,7 +203,9 @@ export function TeamSteps({
                         />
                       )}
                       <span className="truncate">
-                        {actor?.label ?? t("digitalHumans.chat.missing")}
+                        {actor?.label ??
+                          chat.dormant.find((m) => m.profileName === name)?.label ??
+                          t("digitalHumans.chat.missing")}
                       </span>
                       {actor && <DeliveryLabel chat={chat} member={actor} step={index} />}
                     </button>

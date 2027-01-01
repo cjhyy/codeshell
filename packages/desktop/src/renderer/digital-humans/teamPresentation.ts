@@ -1,3 +1,4 @@
+import { profileMentionRoster, teamMentionToken } from "@cjhyy/code-shell-core/browser/session";
 import type { SessionSummary, TeamView } from "../../shared/workbench-session";
 import type { TeamMemberSlot } from "../../shared/digital-human-team-briefing";
 import type { SessionStatus } from "../sessionStatus";
@@ -56,6 +57,21 @@ export function teamPresentation(
   const waiting = members.filter(waitingForUser);
   const failed = members.filter((m) => m.activity === "failed");
   const unread = members.filter((m) => m.activity === "unread");
+  const directory = team.directoryGroup;
+  // Only the mention picker uses profile keys for restored groups. The
+  // activity panel, navigation and receipts require actual Session ids.
+  const mentionTeam = directory
+    ? profileMentionRoster(directory.group.roster)
+    : (lead.row.teamView ?? team);
+  const recipients = directory
+    ? mentionTeam.roster
+        .slice(1)
+        .filter((actor) => !directory.unavailable.includes(actor.profileName))
+        .map((actor) => ({ ...actor, label: teamMentionToken(mentionTeam, actor) }))
+    : members;
+  const dormant = recipients.filter(
+    (actor) => !members.some((m) => m.profileName === actor.profileName),
+  );
   const leadChat = active.lead && !team.restored;
   const dispatchUnavailable = leadChat && sessionMessages === false;
   return {
@@ -67,6 +83,9 @@ export function teamPresentation(
     waiting,
     failed,
     unread,
+    mentionTeam,
+    recipients,
+    dormant,
     dispatchUnavailable,
     canMention: leadChat && !team.steps && !dispatchUnavailable,
   };

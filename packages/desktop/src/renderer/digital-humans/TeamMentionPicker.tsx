@@ -27,13 +27,15 @@ export function TeamMentionPicker({
   useEffect(() => {
     if (edit && edit.draft !== draft) setEdit(undefined);
   }, [draft, edit]);
-  const roster = chat.lead.row.teamView ?? chat.team;
+  const roster = chat.mentionTeam;
   const bot = React.useContext(BotChatContext);
   const selection = bot ? teamMentions(roster, draft) : undefined;
   const count =
     selection &&
     !selection.ambiguous &&
-    selection.members.every((m) => chat.members.some((person) => person.sessionId === m.sessionId))
+    selection.members.every((m) =>
+      chat.recipients.some((person) => person.sessionId === m.sessionId),
+    )
       ? selection.members.length
       : 0;
   const label = t("digitalHumans.chat.chooseRecipients");
@@ -51,7 +53,7 @@ export function TeamMentionPicker({
         setEdit({
           draft,
           picked: new Set(
-            chat.members.filter((m) => picked.has(m.sessionId)).map((m) => m.sessionId),
+            chat.recipients.filter((m) => picked.has(m.sessionId)).map((m) => m.sessionId),
           ),
         });
       }}
@@ -109,7 +111,8 @@ export function TeamMentionPicker({
             </p>
           </div>
           <div className="min-h-0 overflow-y-auto px-1.5 pb-1.5">
-            {chat.members.map((member) => {
+            {chat.recipients.map((member) => {
+              const actor = chat.members.find((m) => m.profileName === member.profileName);
               const id = member.sessionId;
               const selected = edit.picked.has(id);
               return (
@@ -135,7 +138,13 @@ export function TeamMentionPicker({
                     className="size-7 rounded-lg text-[11px]"
                   />
                   <span className="min-w-0 flex-1 truncate font-medium">{member.label}</span>
-                  <MemberActivity member={member} />
+                  {actor ? (
+                    <MemberActivity member={actor} />
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      {t("digitalHumans.chat.draft")}
+                    </span>
+                  )}
                   <span
                     className={cn(
                       "flex size-4 items-center justify-center rounded border border-input",
@@ -164,7 +173,7 @@ export function TeamMentionPicker({
               onClick={() => {
                 applied.current = true;
                 setEdit(undefined);
-                onChange(editTeamMentions(roster, draft, chat.members, edit.picked));
+                onChange(editTeamMentions(roster, draft, chat.recipients, edit.picked));
               }}
             >
               {t("digitalHumans.chat.applyPicks")}

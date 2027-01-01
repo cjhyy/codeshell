@@ -20,11 +20,13 @@ export function TeamRecipients({
 }) {
   const { t } = useT();
   const bot = React.useContext(BotChatContext);
-  const roster = chat.lead.row.teamView ?? chat.team;
+  const roster = chat.mentionTeam;
   const selection = teamMentions(roster, draft);
   if (!selection) return null;
   const { members, ambiguous, mentions } = selection;
-  const missing = members.some((m) => !chat.members.some((row) => row.sessionId === m.sessionId));
+  const missing = members.some(
+    (m) => !chat.recipients.some((row) => row.sessionId === m.sessionId),
+  );
   const warning = ambiguous || missing;
   // Bot shows the names inline and a count on the picker. Never hide a
   // routing warning or a notice about already running assignments.

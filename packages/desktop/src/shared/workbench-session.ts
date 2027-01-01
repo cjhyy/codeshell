@@ -5,6 +5,11 @@ export interface TeamView {
   launchId?: string;
   /** Reconstructed from the authorized directory, without the original plan. */
   restored?: boolean;
+  /** Public profile roster for the mention editor. No unpublished Session addresses. */
+  directoryGroup?: {
+    group: import("@cjhyy/code-shell-core/session-v2").BotGroup;
+    unavailable: string[];
+  };
   /** A visible Session can identify its profile even if its catalog is unavailable here. */
   usingProfileIds?: boolean;
   unavailable?: number;

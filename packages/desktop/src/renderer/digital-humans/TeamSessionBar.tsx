@@ -22,11 +22,12 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
   const { t, lang } = useT();
   const bot = React.useContext(BotChatContext);
   const { team, lead, active, members, page, progress } = chat;
+  const seats = [lead, ...members, ...chat.dormant];
   const participants =
     bot && active.lead
-      ? [lead, ...members].map((person) => ({ id: person.profileName, label: person.label }))
+      ? seats.map((person) => ({ id: person.profileName, label: person.label }))
       : undefined;
-  const count = t("digitalHumans.chat.roster", { count: members.length + 1 });
+  const count = t("digitalHumans.chat.roster", { count: seats.length });
   const steps =
     team.steps?.length && t("digitalHumans.workflow.count", { count: team.steps.length });
   const group = t("digitalHumans.chat.group");
@@ -163,9 +164,9 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
             className={cn(control, "text-foreground", open && "bg-primary/10 text-primary")}
           >
             <div className="isolate mr-0.5 hidden -space-x-1.5 @min-[530px]/team:flex">
-              {[lead, ...members].slice(0, 3).map((actor) => (
+              {seats.slice(0, 3).map((actor) => (
                 <div
-                  key={actor.sessionId}
+                  key={actor.profileName}
                   className="rounded-full bg-background ring-2 ring-background"
                 >
                   <TeamAvatar

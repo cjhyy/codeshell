@@ -87,3 +87,17 @@ export function editTeamMentions(
   }
   return text;
 }
+
+/** The editor only needs a stable selection key. When a Host has not
+ * published Session addresses, keep the entire editor in profile space.
+ * These slots never enter the Session directory, a link or a dispatch. */
+export function profileMentionRoster(
+  members: readonly Pick<TeamMemberSlot, "profileName" | "label">[],
+) {
+  const roster = members.map(({ profileName, label }) => ({
+    profileName,
+    label,
+    sessionId: profileName,
+  }));
+  return { roster, leadSessionId: roster[0]?.profileName ?? "" };
+}

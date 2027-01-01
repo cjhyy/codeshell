@@ -1047,14 +1047,14 @@ export function ChatView({
     : undefined);
   const botPlaceholder = bot && t(
     teamChat?.active.lead
-      ? teamChat.canMention && teamChat.members.length
+      ? teamChat.canMention && teamChat.recipients.length
         ? "digitalHumans.bot.mentionHint"
         : "digitalHumans.bot.groupHint"
       : "digitalHumans.bot.messageHint",
   );
   const teamPlaceholder = teamChat && t(
     !teamChat.active.lead ? "digitalHumans.chat.privateInput"
-      : teamChat.canMention && teamChat.members.length ? "digitalHumans.chat.groupInput"
+      : teamChat.canMention && teamChat.recipients.length ? "digitalHumans.chat.groupInput"
         : "digitalHumans.chat.leadInput",
     { name: teamChat.active.label },
   );
@@ -1187,7 +1187,7 @@ export function ChatView({
     const caret = ta?.selectionStart ?? draft.length;
     if (item.kind === "member") {
       const actor = teamChat?.canMention &&
-        teamChat.members.find((m) => m.sessionId === item.member.sessionId);
+        teamChat.recipients.find((m) => m.sessionId === item.member.sessionId);
       if (!actor) return closeMention();
       const next = insertTeamText(draft, mention.start, caret, {
         mention: actor.label,
@@ -2104,9 +2104,9 @@ export function ChatView({
           <Paperclip size={14} />
         </Button>
       )}
-      {teamChat?.canMention && teamChat.members.length > 0 && !inputDisabled && (
+      {teamChat?.canMention && teamChat.recipients.length > 0 && !inputDisabled && (
         <TeamMentionPicker
-          key={JSON.stringify([teamChat.lead.sessionId, ...teamChat.members.map((m) => m.sessionId)])}
+          key={JSON.stringify([teamChat.lead.sessionId, ...teamChat.recipients.map((m) => m.sessionId)])}
           chat={teamChat}
           draft={draft}
           onChange={editRecipients}
@@ -2617,7 +2617,7 @@ export function ChatView({
             <div className={bot ? "relative cs-bot-field" : "relative"}>
               {mention && (
                 <MentionPopover
-                  members={teamChat?.canMention ? teamChat.members : undefined}
+                  members={teamChat?.canMention ? teamChat.recipients : undefined}
                   listboxId={suggestionListboxId}
                   anchorRef={textareaRef}
                   cwd={configurationAvailable ? conversationRoot : null}

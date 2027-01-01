@@ -65,19 +65,21 @@ function MemberRow({ member, chat }: { member: TeamParticipant; chat: TeamChat }
         </div>
         {!lead && <ChevronRight aria-hidden size={13} className="shrink-0 text-muted-foreground" />}
       </button>
-      {!lead && chat.canMention && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="size-8 text-muted-foreground"
-          aria-label={mention}
-          title={mention}
-          onClick={() => chat.mention(sessionId)}
-        >
-          <AtSign aria-hidden />
-        </Button>
-      )}
+      {!lead &&
+        chat.canMention &&
+        chat.recipients.some((actor) => actor.profileName === profileName) && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-8 text-muted-foreground"
+            aria-label={mention}
+            title={mention}
+            onClick={() => chat.mention(sessionId)}
+          >
+            <AtSign aria-hidden />
+          </Button>
+        )}
       {!lead && (
         <Button
           type="button"
@@ -99,7 +101,7 @@ export function TeamPanel({ chat, page }: { chat: TeamChat; page: TeamPanelPage 
   const { t } = useT();
   const { lead, members, team } = chat;
   const actor = typeof page === "object" && members.find((m) => m.sessionId === page.sessionId);
-  const title = t("digitalHumans.chat.roster", { count: members.length + 1 });
+  const title = t("digitalHumans.chat.roster", { count: members.length + 1 + chat.dormant.length });
   const filter = activeFilter(page);
   const back = typeof page === "object" ? page.from : undefined;
   const shown = filter ? chat[filter] : [lead, ...members];
@@ -201,6 +203,34 @@ export function TeamPanel({ chat, page }: { chat: TeamChat; page: TeamPanelPage 
             {shown.map((member) => (
               <MemberRow key={member.sessionId} member={member} chat={chat} />
             ))}
+            {!filter &&
+              chat.dormant.map(({ profileName, label }) => (
+                <li
+                  key={profileName}
+                  data-team-pending={profileName}
+                  className="flex min-w-0 items-center gap-2 rounded-xl px-3 py-2"
+                >
+                  <TeamAvatar id={profileName} label={label} className="size-8 rounded-lg" />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-medium">{label}</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("digitalHumans.chat.draft")}
+                    </div>
+                  </div>
+                  {chat.canMention && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-8 text-muted-foreground"
+                      aria-label={t("digitalHumans.chat.mention", { name: label })}
+                      onClick={() => chat.insert({ mention: label })}
+                    >
+                      <AtSign aria-hidden />
+                    </Button>
+                  )}
+                </li>
+              ))}
           </ul>
           {!!shown.length && (
             <p className="m-2 border-t border-border/60 pt-3 text-xs leading-5 text-muted-foreground">

@@ -36,7 +36,10 @@ export function TeamAvatar({
 }) {
   const chat = useTeamChat();
   const original = chat?.lead.row.teamView ?? chat?.team;
-  const names = roster ?? original?.roster.map((slot) => slot.profileName) ?? [];
+  const names =
+    roster ??
+    (original?.directoryGroup?.group.roster ?? original?.roster)?.map((slot) => slot.profileName) ??
+    [];
   return (
     <DigitalHumanAvatar
       {...props}

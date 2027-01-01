@@ -157,6 +157,7 @@ import {
 import { useBucketOverrides } from "./app/useBucketOverrides";
 import { readSummary } from "./app/workbenchInput";
 import { toCorePermissionMode } from "./chat/PermissionPill";
+import { useGroupRoster } from "./digital-humans/useGroupRoster";
 import { captureWorkbenchPort, workbenchClient } from "./session-connection";
 import { useWorkbenchRecovery } from "./app/useWorkbenchRecovery";
 import { useCloudMatchCount } from "./runtime/useCloudMatchCount";
@@ -554,7 +555,7 @@ function App() {
     ]),
     refreshKey: view.viewMode,
   });
-  const activeTeam = useMemo(
+  const localTeam = useMemo(
     () => cloudSelected ? undefined : resolveTeamView(
       activeSessionSummary,
       sessionIndices[activeProjectBucketSegment]?.sessions ?? [],
@@ -563,6 +564,7 @@ function App() {
     [cloudSelected, activeSessionSummary, sessionIndices, activeProjectBucketSegment, sessionWorkspaceProfiles],
   );
   const activeProjectSessions = sessionIndices[activeProjectBucketSegment]?.sessions;
+  const activeTeam = useGroupRoster(workbenchClient(), localTeam, activeProjectSessions);
   const teamShortcutOrder = useRef<{ projectId: string; ids: string[] } | undefined>(undefined);
   const activeTeamLabels = useMemo(
     () => !cloudSelected && activeProjectSessions

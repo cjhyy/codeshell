@@ -143,3 +143,42 @@ export function teamSidebarLabels(
   }
   return labels;
 }
+
+/** Preserve the authorized Session roster for activity, history and links.
+ * The separate public membership can additionally name a dormant peer.
+ * A partial or conflicting response must never make it addressable. */
+export function withGroupRoster(
+  team: TeamView,
+  detail: NonNullable<TeamView["directoryGroup"]>,
+): TeamView {
+  const { group, unavailable } = detail;
+  const names = new Set(group.roster.map((m) => m.profileName));
+  const rows = new Map(team.roster.map((m) => [m.profileName, m]));
+  if (
+    !team.restored ||
+    names.size !== group.roster.length ||
+    rows.size !== team.roster.length ||
+    group.roster.length < 2 ||
+    rows.get(group.roster[0]!.profileName)?.sessionId !== team.leadSessionId ||
+    team.roster.some((m) => !names.has(m.profileName)) ||
+    unavailable.some((name) => !names.has(name) || name === group.roster[0]?.profileName)
+  )
+    return team;
+  const roster = group.roster.flatMap(({ profileName, label }) => {
+    const row = rows.get(profileName);
+    if (!row) return [];
+    const duplicate = group.roster.some(
+      (actor) => actor.profileName !== profileName && actor.label === label,
+    );
+    return [{ ...row, label: duplicate ? label + "·" + profileName : label }];
+  });
+  return {
+    ...team,
+    restored: false,
+    directoryGroup: detail,
+    usingProfileIds: false,
+    unavailable: unavailable.length || undefined,
+    roster,
+    steps: group.steps?.map((members) => ({ members, task: "" })),
+  };
+}

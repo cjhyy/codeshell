@@ -2,7 +2,14 @@ import { expect, test } from "bun:test";
 import type { SessionSummary, TeamView } from "../../shared/workbench-session";
 import { directoryRow } from "../test-utils/directory.fixture";
 import { WorkbenchDirectory } from "../workbenchDirectory";
-import { newTeamLaunchId, resolveTeamView, teamSidebarLabels } from "./teamSessions";
+import { teamPresentation } from "./teamPresentation";
+import { teamMentions } from "./teamMentions";
+import {
+  newTeamLaunchId,
+  resolveTeamView,
+  teamSidebarLabels,
+  withGroupRoster,
+} from "./teamSessions";
 
 const launchId = newTeamLaunchId();
 const confirmed = (id: string, role: "lead" | "member", group = launchId) => ({
@@ -149,4 +156,34 @@ test("草稿、注册和元数据确认之间保留阵容。撤销归属后只�
   expect(get("one")?.roster.map((m) => m.sessionId)).toEqual(["one"]);
   view.publish([peer]);
   expect(get("two")).toBeUndefined();
+});
+
+test("另一端的未启动成员可以点名，不捏造会话地址，不把不可用的重名成员替换成可用的人", () => {
+  const view = new WorkbenchDirectory();
+  view.publish([confirmed("published", "lead"), confirmed("known", "member")]);
+  const rows = view.project("p").sessions;
+  const team = resolveTeamView(rows[0], rows, profiles)!;
+  const group = {
+    name: "上线评估",
+    roster: [
+      { profileName: "editor", label: "主编" },
+      { profileName: "writer", label: "撰稿" },
+      { profileName: "qa", label: "审核" },
+      { profileName: "review", label: "审核" },
+    ],
+  };
+  const seen = withGroupRoster(team, { group, unavailable: ["review"] });
+  expect(seen.roster.map((m) => m.sessionId)).toEqual(["published", "known"]);
+  const chat = teamPresentation(seen, "published", rows, () => undefined)!;
+  expect(chat.canMention).toBe(true);
+  expect(chat.members.map((m) => m.label)).toEqual(["撰稿"]);
+  expect(chat.dormant.map((m) => m.label)).toEqual(["审核·qa"]);
+  expect(chat.recipients.map((m) => m.profileName)).toEqual(["writer", "qa"]);
+  expect(teamMentions(chat.mentionTeam, "@审核")?.ambiguous).toBe(true);
+  expect(teamMentions(chat.mentionTeam, "@审核·qa")?.members[0]?.profileName).toBe("qa");
+  expect(
+    withGroupRoster(team, { group: { ...group, roster: group.roster.slice(1) }, unavailable: [] }),
+  ).toBe(team);
+  const fixed = withGroupRoster(team, { group: { ...group, steps: [["qa"]] }, unavailable: [] });
+  expect(teamPresentation(fixed, "published", rows, () => undefined)?.canMention).toBe(false);
 });
