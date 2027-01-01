@@ -16,6 +16,7 @@ export async function prepareConfinedElectronFixture({
   guardReceiptReady = () => true,
   receiptDirectory = isolated.home,
   enableWorkerCrash = false,
+  loopbackOnly = false,
   hostProbeModule,
 }) {
   isolated.home = await realpath(isolated.home);
@@ -147,6 +148,7 @@ import { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 await import(${JSON.stringify(preloadUrl)});
 app.setAppPath(${JSON.stringify(appDir)});
+${loopbackOnly ? '(await import("node:os")).default.networkInterfaces = () => ({}); syncBuiltinESMExports();' : ""}
 const originalFork = utilityProcess.fork;
 utilityProcess.fork = function(entry, args, options) {
   if (entry !== ${JSON.stringify(join(appDir, "out/main/desktop-host.mjs"))}) return originalFork.call(this, entry, args, options);

@@ -1,0 +1,230 @@
+/* global document, innerWidth */
+/** Run through scripts/run-isolated-node-smoke.mjs. Uses a compiled Hub and a
+ * real browser plus a fixture-owned loopback model and two Session workers. */
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { createWebHostOperationsFixture } from "./fixtures/web-host-operations.mjs";
+import { installLocalNetworkGuard } from "./runtime-cost-smoke-isolation.mjs";
+import { finishWebHostOperations } from "./fixtures/web-host-process-custody.mjs";
+
+const people = { lead: "项目经理", web: "前端工程师", qa: "测试工程师", design: "交互设计师" };
+const briefs = {
+  lead: "拆解需求，协调团队，跟进上线",
+  web: "页面开发与交互细节",
+  qa: "覆盖异常场景，验证修复",
+  design: "界面设计与体验评审",
+};
+const issue = "注册页验证码错误后，怎样避免重复填表？";
+const assignment = "请检查验证码输入和表单保留逻辑。";
+const report = "手机号和昵称保留，只清空失效的验证码。";
+const answer = "注册页保留已填信息，错误提示放在验证码下方。";
+const review = "只检查输入框的错误提示，给我一版修改建议。";
+const summary = "在验证码框下方说明原因，焦点回到输入框。";
+const calls = [];
+const scripted = {
+  async seed(home) {
+    for (const [name, label] of Object.entries(people)) {
+      const path = join(home, "profiles", name);
+      await mkdir(path, { recursive: true });
+      await writeFile(
+        join(path, "profile.json"),
+        JSON.stringify({
+          name,
+          label,
+          description: briefs[name],
+          basePreset: "general",
+          mainInstruction: "role-fixture-" + name + "。",
+          plugins: [],
+          skills: [],
+          mcp: [],
+          agents: [],
+          portableMemory: false,
+        }),
+      );
+    }
+  },
+  respond(body) {
+    if (body.stream !== true) {
+      const system = body.messages.find((message) => message.role === "system")?.content;
+      if (
+        system?.includes("Generate a very brief (under 40 chars) summary of what these tools did")
+      )
+        return { marker: "tool-summary", text: "已分配检查任务" };
+      assert(system?.includes("You generate a very short title"));
+      return { marker: "title", text: "注册页体验" };
+    }
+    const all = JSON.stringify(body.messages);
+    const role = /role-fixture-(\w+)/.exec(all)?.[1];
+    calls.push(role);
+    if (role === "web" && all.includes(issue)) return { marker: "direct", text: answer };
+    if (role === "web" && all.includes(assignment)) return { marker: "member", text: report };
+    if (role === "lead" && all.includes("再确认一次"))
+      return { marker: "follow-up", text: "已核对，原有表单信息会保留。" };
+    if (role === "lead") {
+      const turn = calls.filter((r) => r === "lead").length;
+      const tool = (name, args) => ({ marker: name, call: { id: "call_" + turn, name, args } });
+      if (turn === 1) return tool("ToolSearch", { query: "select:SendMessageToSession" });
+      if (turn === 2) {
+        const id = /前端工程师 — Session id \x60([\w.-]+)\x60/.exec(all)?.[1];
+        assert(id, "Group lead has the Host-issued peer address");
+        return tool("CallTool", {
+          name: "SendMessageToSession",
+          args: { target_session_id: id, message: assignment },
+        });
+      }
+      return {
+        marker: "lead",
+        text: all.includes(report) ? summary : "已分配给前端工程师，等待回复。",
+      };
+    }
+    throw Error("Unexpected request for " + role);
+  },
+};
+const fixture = await createWebHostOperationsFixture({ scripted });
+console.log("Evidence", fixture.evidence);
+const { chromium } = createRequire(join(fixture.repository, "packages/desktop/package.json"))(
+  "playwright",
+);
+let browser, page;
+const errors = [],
+  blocked = [],
+  inputs = [],
+  events = [];
+try {
+  browser = await chromium.launch({
+    headless: true,
+    executablePath:
+      process.env.CODESHELL_TEST_CHROMIUM ||
+      (process.platform === "darwin"
+        ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        : undefined),
+  });
+  installLocalNetworkGuard(fixture.url);
+  const context = await browser.newContext({
+    viewport: { width: 1290, height: 800 },
+    serviceWorkers: "block",
+    locale: "zh-CN",
+  });
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === fixture.url) return route.continue();
+    blocked.push(url.origin);
+    return route.abort();
+  });
+  await context.routeWebSocket("**/*", (route) => {
+    const url = new URL(route.url());
+    if (url.origin === fixture.url.replace("http:", "ws:") && url.pathname === "/ws")
+      return route.connectToServer();
+    blocked.push(url.origin);
+    return route.close();
+  });
+  page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("websocket", (socket) => {
+    socket.on("framesent", ({ payload }) => {
+      const message = JSON.parse(String(payload));
+      if (message.params?.input?.bot) inputs.push(message.params.input.bot);
+      if (message.method?.includes("/bots")) events.push(message.params.kind);
+    });
+    socket.on("framereceived", ({ payload }) => {
+      const message = JSON.parse(String(payload));
+      if (message.error) events.push(message.error.message);
+      if (message.result?.receipt) events.push(message.result.receipt.status);
+    });
+  });
+  const shot = (name) =>
+    page.screenshot({ path: join(fixture.evidence, name + ".png"), animations: "disabled" });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await page.goto(fixture.url + "/#setup=" + fixture.token);
+  await page.getByLabel("用户名", { exact: true }).fill("owned-admin");
+  await page.getByLabel("密码", { exact: true }).fill("owned-web-host-password-12345");
+  await button("创建并进入").click();
+  await page.locator(".connection-pill .dot.open").waitFor();
+  await button("Bot").click();
+  const direct = page.locator('[data-bot-row="direct:web"]');
+  await direct.click();
+  const box = page.locator(".composer textarea:visible");
+  await box.fill(issue);
+  await button("Session").click();
+  assert.equal(await box.inputValue(), issue);
+  await button("Bot").click();
+  assert.equal(await box.inputValue(), issue);
+  await shot("draft");
+  await button("发送").click();
+  await page.locator(".messages").getByText(answer, { exact: false }).first().waitFor();
+  await button("停止").waitFor({ state: "hidden" });
+  await shot("direct");
+  await button("发起群聊").click();
+  const sheet = page.locator("dialog.bc-sheet");
+  await sheet.locator("input").first().fill("注册体验优化");
+  for (const name of ["lead", "web", "qa"])
+    await sheet.getByText(people[name], { exact: true }).click();
+  await shot("new-group");
+  await button("开始群聊").click();
+  await button("选择回复成员").click();
+  await sheet.getByText(people.web, { exact: true }).click();
+  await shot("mention");
+  await button("完成").click();
+  assert.equal(await box.inputValue(), "@" + people.web + " ");
+  await box.press("End");
+  await page.keyboard.insertText(review);
+  await button("发送").click();
+  await page
+    .locator(".messages")
+    .getByText(summary, { exact: false })
+    .first()
+    .waitFor({ timeout: 40000 });
+  await button("停止").waitFor({ state: "hidden" });
+  await page.locator('.bc-exchange[data-kind="reply"]').first().waitFor();
+  await shot("group");
+  await page.reload();
+  await page.locator('.bc-exchange[data-kind="reply"]').first().waitFor();
+  await page.setViewportSize({ width: 390, height: 820 });
+  await shot("phone");
+  await box.fill("@前端工程师 再确认一次");
+  await button("发送").click();
+  await page
+    .locator(".messages")
+    .getByText("已核对，原有表单信息会保留。", { exact: false })
+    .first()
+    .waitFor();
+  await button("停止").waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await shot("small-dark");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.locator(".bc-title").click();
+  await shot("members");
+  await page.keyboard.press("Escape");
+  await page.locator('[aria-controls="workbench-sidebar"]').first().click();
+  await shot("contacts");
+  await direct.click();
+  await page.locator(".messages").getByText(answer, { exact: false }).first().waitFor();
+  await shot("private");
+  assert.equal(calls.filter((role) => role === "web").length, 2);
+  assert(!calls.includes("qa"));
+  assert.deepEqual(
+    inputs.map((i) => i.kind),
+    ["direct", "group", "reply"],
+  );
+  assert.deepEqual(blocked, []);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(fixture.faults, []);
+  console.log("PASS personal and group conversations across viewport and reload");
+} catch (error) {
+  console.error("Provider", calls, fixture.faults, "events", events, errors);
+  console.error(fixture.safeLogs().slice(-1800));
+  if (page) await page.screenshot({ path: join(fixture.evidence, "failure.png") }).catch(() => {});
+  throw error;
+} finally {
+  await finishWebHostOperations({
+    closeBrowser: () => browser?.close(),
+    closeFixture: () => fixture.close(),
+    report: async () => {},
+  });
+}

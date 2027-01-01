@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|question|approval|cancel|queued] [repeat|restart|bot]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|question|approval|cancel|queued] [repeat|restart|bot|paired]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -35,7 +35,8 @@ const question = scenario === "question";
 const approval = scenario === "approval";
 const cancel = scenario === "cancel";
 const queued = scenario === "queued";
-const botMode = process.argv[4] === "bot";
+const paired = process.argv[4] === "paired";
+const botMode = process.argv[4] === "bot" || paired;
 const quick = scenario === "quick";
 const privatePrompt = "用户输错验证码时，界面上如何提示？";
 const privateAnswer =
@@ -1013,121 +1014,150 @@ async function checkRestart(fixture) {
 
 try {
   model = await startMockProviderServer({ scriptResponse });
-  const fixture = await prepareConfinedElectronFixture({ appDir, isolated, origin: model.origin });
+  const fixture = await prepareConfinedElectronFixture({
+    appDir,
+    isolated,
+    origin: model.origin,
+    loopbackOnly: paired,
+  });
   await seed();
   await launch(fixture);
   const sidebar = win.locator("aside");
   await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
-  if (botMode && quick) {
-    await win.locator('[data-navigation-mode="bot"]').click();
-    await win.locator('[data-bot-row="person:lead"]').waitFor();
-    await win.locator('[data-bot-contact="web"]').waitFor();
-    assert.equal(await win.locator("[data-bot-contact]").count(), 3);
-    await shot("contacts");
-    await win.locator("[data-bot-create]").click();
-  } else {
-    await sidebar.getByRole("button", { name: /数字人|Digital humans/i }).click();
-  }
-  if (quick) {
-    if (!botMode) await win.locator("[data-start-group]").click();
-    const editor = win.locator("[data-team-editor]");
-    const submit = editor.locator('button[type="submit"]');
-    await editor.locator('[data-team-option="lead"]').click();
-    assert(await submit.isDisabled());
-    await editor.locator('[data-team-option="web"]').click();
-    await editor.locator('[data-team-option="qa"]').click();
-    assert(await submit.isEnabled(), "group name should be optional");
-    assert.equal(await editor.locator("[data-team-builder]").count(), 0);
-    await editor.locator("#digital-human-team-name").fill(team.name);
-    await shot("quick");
-    await submit.click();
-  } else {
-    await win.getByRole("tab", { name: /数字人团队|Teams/i }).click();
-    if (parallel) {
-      const card = win.locator('[data-digital-human-team-card="release-check"]');
-      await card.getByRole("button", { name: team.name, exact: true }).waitFor();
-      await shot("library");
-      await card.getByRole("button", { name: team.name, exact: true }).click();
-      const detail = win.getByRole("dialog");
-      await detail.locator("[data-team-coordinator]").waitFor();
-      await shot("definition");
-      await win.keyboard.press("Escape");
-      await detail.waitFor({ state: "hidden" });
-      await card
-        .getByRole("button", { name: /上线评审/ })
-        .last()
-        .click();
-      await win.getByRole("menuitem", { name: /编辑团队|Edit team/ }).click();
-      await win.locator('[data-team-step-editor="2"]').waitFor();
-      await shot("template");
-      await win.keyboard.press("Escape");
-      await win.locator("[data-team-editor]").waitFor({ state: "hidden" });
-    }
-    await win
-      .locator('[data-digital-human-team-card="release-check"]')
-      .getByRole("button", { name: /^开始使用团队$|^Start using team$/i })
-      .click();
-  }
-  const group = win.locator('[data-team-conversation="group"]');
-  const showProject = async () => {
-    const team = sidebar.locator('[data-sidebar-team="group"]');
-    if (!(await team.isVisible()))
-      await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
-    await team.waitFor();
-  };
-  const composer = group.locator('[data-theme-surface="composer"] textarea:visible').first();
-  await group.locator("[data-team-welcome]").waitFor();
-  assert.equal(timeline.length, 0);
-  if (quick && botMode) {
-    await win.locator('[data-bot-row^="group:"]').waitFor();
-    await win.locator('[data-bot-chat="group"]').waitFor();
-  } else await showProject();
-  await shot("welcome");
-  const expand = sidebar.locator("[data-toggle-team]");
-  const children = sidebar.locator('[data-sidebar-team="direct"]');
-  assert.equal(await children.count(), 0);
-  if (parallel) {
-    await expand.click();
-    assert.equal(await children.count(), 3);
-    await win.mouse.move(720, 72);
-    await shot("expanded");
-    await win.keyboard.press("Control+2");
-    const direct = win.locator('[data-team-conversation="private"]');
-    await direct.locator("[data-team-sessions]").getByText(roles.web).waitFor();
-    await expand.click();
-    assert.equal(await children.count(), 1, "folding must keep the selected direct chat visible");
-    await win.mouse.move(720, 72);
-    await shot("active-direct");
-    await win.keyboard.press("Control+1");
-    await group.locator("[data-team-welcome]").waitFor();
-    assert.equal(await children.count(), 0);
-    assert.equal(timeline.length, 0);
-  }
-  if (botMode && !quick && !parallel) {
-    await win.locator('[data-navigation-mode="bot"]').click();
-    await checkChatBar("group", targeted);
-  }
-  const page = { group, composer, fixture, showProject };
-  if (targeted) await checkTargeted(page);
-  else await checkWorkflow(page);
-  if (quick) {
-    const files = await readdir(join(isolated.codeShellHome, "digital-human-teams"), {
-      recursive: true,
-    }).catch((error) => {
-      if (error.code === "ENOENT") return [];
-      throw error;
+  if (paired) {
+    assert(quick);
+    const { checkPairedBots } = await import("./paired-bots.mjs");
+    await checkPairedBots({
+      win,
+      evidence,
+      roles,
+      privatePrompt,
+      privateAnswer,
+      goal,
+      scopedReply,
+      secondGoal,
+      decision,
+      release: () => gate.resolve(),
+      openRegisteredGroup,
+      verify: () => fixture.assertWorker(app),
     });
-    assert(!files.some((name) => name.endsWith("team.json")), "one-off group created a template");
-  }
-  if (process.argv[4] === "restart") await checkRestart(fixture);
-  if (quick && botMode) {
-    const before = timeline.length;
-    await win.reload();
-    await win.locator('[data-navigation-mode="bot"][aria-pressed="true"]').waitFor();
-    await win.locator('[data-bot-row^="group:"]').waitFor();
-    await group.locator('[data-team-exchange="reply"]').first().waitFor();
-    await shot("restored-bot");
-    assert.equal(timeline.length, before);
+    assert(timeline.some((event) => event.rejected));
+    assert.deepEqual(
+      timeline.filter((row) => row.role !== "lead").map((row) => row.role),
+      ["web", "web", "qa", ...(process.argv[5] ? ["web"] : [])],
+    );
+  } else {
+    if (botMode && quick) {
+      await win.locator('[data-navigation-mode="bot"]').click();
+      await win.locator('[data-bot-row="person:lead"]').waitFor();
+      await win.locator('[data-bot-contact="web"]').waitFor();
+      assert.equal(await win.locator("[data-bot-contact]").count(), 3);
+      await shot("contacts");
+      await win.locator("[data-bot-create]").click();
+    } else {
+      await sidebar.getByRole("button", { name: /数字人|Digital humans/i }).click();
+    }
+    if (quick) {
+      if (!botMode) await win.locator("[data-start-group]").click();
+      const editor = win.locator("[data-team-editor]");
+      const submit = editor.locator('button[type="submit"]');
+      await editor.locator('[data-team-option="lead"]').click();
+      assert(await submit.isDisabled());
+      await editor.locator('[data-team-option="web"]').click();
+      await editor.locator('[data-team-option="qa"]').click();
+      assert(await submit.isEnabled(), "group name should be optional");
+      assert.equal(await editor.locator("[data-team-builder]").count(), 0);
+      await editor.locator("#digital-human-team-name").fill(team.name);
+      await shot("quick");
+      await submit.click();
+    } else {
+      await win.getByRole("tab", { name: /数字人团队|Teams/i }).click();
+      if (parallel) {
+        const card = win.locator('[data-digital-human-team-card="release-check"]');
+        await card.getByRole("button", { name: team.name, exact: true }).waitFor();
+        await shot("library");
+        await card.getByRole("button", { name: team.name, exact: true }).click();
+        const detail = win.getByRole("dialog");
+        await detail.locator("[data-team-coordinator]").waitFor();
+        await shot("definition");
+        await win.keyboard.press("Escape");
+        await detail.waitFor({ state: "hidden" });
+        await card
+          .getByRole("button", { name: /上线评审/ })
+          .last()
+          .click();
+        await win.getByRole("menuitem", { name: /编辑团队|Edit team/ }).click();
+        await win.locator('[data-team-step-editor="2"]').waitFor();
+        await shot("template");
+        await win.keyboard.press("Escape");
+        await win.locator("[data-team-editor]").waitFor({ state: "hidden" });
+      }
+      await win
+        .locator('[data-digital-human-team-card="release-check"]')
+        .getByRole("button", { name: /^开始使用团队$|^Start using team$/i })
+        .click();
+    }
+    const group = win.locator('[data-team-conversation="group"]');
+    const showProject = async () => {
+      const team = sidebar.locator('[data-sidebar-team="group"]');
+      if (!(await team.isVisible()))
+        await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
+      await team.waitFor();
+    };
+    const composer = group.locator('[data-theme-surface="composer"] textarea:visible').first();
+    await group.locator("[data-team-welcome]").waitFor();
+    assert.equal(timeline.length, 0);
+    if (quick && botMode) {
+      await win.locator('[data-bot-row^="group:"]').waitFor();
+      await win.locator('[data-bot-chat="group"]').waitFor();
+    } else await showProject();
+    await shot("welcome");
+    const expand = sidebar.locator("[data-toggle-team]");
+    const children = sidebar.locator('[data-sidebar-team="direct"]');
+    assert.equal(await children.count(), 0);
+    if (parallel) {
+      await expand.click();
+      assert.equal(await children.count(), 3);
+      await win.mouse.move(720, 72);
+      await shot("expanded");
+      await win.keyboard.press("Control+2");
+      const direct = win.locator('[data-team-conversation="private"]');
+      await direct.locator("[data-team-sessions]").getByText(roles.web).waitFor();
+      await expand.click();
+      assert.equal(await children.count(), 1, "folding must keep the selected direct chat visible");
+      await win.mouse.move(720, 72);
+      await shot("active-direct");
+      await win.keyboard.press("Control+1");
+      await group.locator("[data-team-welcome]").waitFor();
+      assert.equal(await children.count(), 0);
+      assert.equal(timeline.length, 0);
+    }
+    if (botMode && !quick && !parallel) {
+      await win.locator('[data-navigation-mode="bot"]').click();
+      await checkChatBar("group", targeted);
+    }
+    const page = { group, composer, fixture, showProject };
+    if (targeted) await checkTargeted(page);
+    else await checkWorkflow(page);
+    if (quick) {
+      const files = await readdir(join(isolated.codeShellHome, "digital-human-teams"), {
+        recursive: true,
+      }).catch((error) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      });
+      assert(!files.some((name) => name.endsWith("team.json")), "one-off group created a template");
+    }
+    if (process.argv[4] === "restart") await checkRestart(fixture);
+    if (quick && botMode) {
+      const before = timeline.length;
+      await win.reload();
+      await win.locator('[data-navigation-mode="bot"][aria-pressed="true"]').waitFor();
+      await win.locator('[data-bot-row^="group:"]').waitFor();
+      await group.locator('[data-team-exchange="reply"]').first().waitFor();
+      await shot("restored-bot");
+      assert.equal(timeline.length, before);
+    }
   }
   assert.deepEqual(rendererErrors, []);
   console.log("PASS: native team conversation", scenario, process.argv[4] ?? "");

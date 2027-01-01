@@ -1,0 +1,254 @@
+/* global window, document */
+import assert from "node:assert/strict";
+import { join, resolve, sep } from "node:path";
+import { choosePairingImage, guestResponse } from "../../../apps/mobile/scripts/guest-pairing.mjs";
+import { chromium } from "playwright";
+
+/** Real isolated Desktop, one browser paired through its loopback gateway. */
+export async function checkPairedBots({
+  win,
+  evidence,
+  roles,
+  privatePrompt,
+  privateAnswer,
+  goal,
+  scopedReply,
+  secondGoal,
+  decision,
+  release,
+  openRegisteredGroup,
+  verify,
+}) {
+  const remote = await win.evaluate(() => window.codeshell.mobileRemote.start({ mode: "lan" }));
+  const pairing = new URL(remote.pairingUrl);
+  assert.equal(pairing.hostname, "127.0.0.1");
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath:
+      process.env.CODESHELL_TEST_CHROMIUM ||
+      (process.platform === "darwin"
+        ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        : undefined),
+  });
+  const events = [],
+    errors = [];
+  let page;
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 1160, height: 786 },
+      serviceWorkers: "block",
+      locale: "zh-CN",
+    });
+    await context.route("**/*", (route) => {
+      if (new URL(route.request().url()).origin === pairing.origin) return route.continue();
+      return route.abort();
+    });
+    await context.routeWebSocket("**/*", (route) => {
+      if (new URL(route.url()).origin === pairing.origin.replace("http:", "ws:"))
+        return route.connectToServer();
+      return route.close();
+    });
+    page = await context.newPage();
+    page.setDefaultTimeout(16000);
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("websocket", (socket) => {
+      socket.on("framesent", ({ payload }) => {
+        const m = JSON.parse(String(payload));
+        if (
+          m.method?.includes("/bots") ||
+          m.method?.includes("Input") ||
+          m.type === "session.create"
+        )
+          events.push([m.method ?? m.type, m.params?.input?.bot?.kind ?? m.params?.kind]);
+      });
+      socket.on("framereceived", ({ payload }) => {
+        const m = JSON.parse(String(payload));
+        if (m.error || m.result?.receipt || m.type === "chat.accepted")
+          events.push([
+            m.type,
+            m.error?.message ?? m.result?.receipt?.message ?? m.result?.receipt?.status,
+          ]);
+      });
+    });
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const shot = (name) =>
+      page.screenshot({ path: join(evidence, name + ".png"), animations: "disabled" });
+    await page.goto(pairing.href);
+    await button("Bot").click();
+    await page.locator('[data-bot-row="direct:web"]').click();
+    const box = page.locator(".composer textarea:visible");
+    await box.fill(privatePrompt);
+    await shot("direct");
+    await button("发送").click();
+    await verify();
+    await page.locator(".messages").getByText(privateAnswer, { exact: false }).first().waitFor();
+    await shot("answer");
+    await button("发起群聊").click();
+    const sheet = page.locator("dialog.bc-sheet");
+    await sheet.locator("input").first().fill("注册体验优化");
+    for (const role of Object.values(roles)) await sheet.getByText(role, { exact: true }).click();
+    await button("开始群聊").click();
+    await button("选择回复成员").click();
+    await sheet.getByText(roles.web, { exact: true }).click();
+    await button("完成").click();
+    assert.equal(await box.inputValue(), "@" + roles.web + " ");
+    await box.fill("@" + roles.web + " " + goal);
+    await button("发送").click();
+    release();
+    await page
+      .locator(".messages")
+      .getByText(scopedReply, { exact: false })
+      .first()
+      .waitFor({ timeout: 38000 });
+    await shot("group");
+    const group = await openRegisteredGroup(win);
+    await group.getByText(scopedReply).first().waitFor();
+    await win.screenshot({ path: join(evidence, "same-group.png"), animations: "disabled" });
+    const desktop = group.locator('[data-theme-surface="composer"] textarea:visible').first();
+    await desktop.fill(secondGoal);
+    await desktop.press("Enter");
+    await group.getByText(decision).first().waitFor({ timeout: 32000 });
+    await page.locator(".messages").getByText(decision, { exact: false }).first().waitFor();
+    await shot("from-desktop");
+    if (process.argv[5])
+      await verifyExpo({
+        browser,
+        win,
+        evidence,
+        errors,
+        decision,
+        privateAnswer,
+        roles,
+        dist: resolve(process.argv[5]),
+      });
+    assert.deepEqual(errors, []);
+  } catch (e) {
+    console.error("Paired", events, errors);
+    if (page) {
+      console.error((await page.locator("body").innerText()).slice(-700));
+      await page.screenshot({ path: join(evidence, "paired-failure.png") }).catch(() => {});
+    }
+    throw e;
+  } finally {
+    await browser.close();
+  }
+}
+
+async function verifyExpo({
+  browser,
+  win,
+  evidence,
+  errors,
+  decision,
+  privateAnswer,
+  roles,
+  dist,
+}) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    locale: "zh-CN",
+    colorScheme: "light",
+    serviceWorkers: "block",
+  });
+  const pair = await win.evaluate(() => window.codeshell.mobileRemote.pairingUrl());
+  const url = new URL(pair.pairingUrl);
+  assert.equal(url.hostname, "127.0.0.1");
+  await context.route("**/*", (route) => {
+    const target = new URL(route.request().url());
+    if (target.origin === "https://codeshell.site") return guestResponse(route);
+    if (target.origin !== url.origin) return route.abort();
+    if (target.pathname.startsWith("/api/")) return route.continue();
+    const file = resolve(
+      dist,
+      "." + decodeURIComponent(target.pathname === "/" ? "/index.html" : target.pathname),
+    );
+    if (!file.startsWith(dist + sep)) return route.abort();
+    return route.fulfill({ path: file });
+  });
+  await context.routeWebSocket(
+    (urlToOpen) => urlToOpen.origin !== url.origin.replace("http:", "ws:"),
+    (route) => route.close(),
+  );
+  await context.grantPermissions(["local-network-access"], { origin: url.origin });
+  const phone = await context.newPage();
+  const wire = [];
+  phone.on("websocket", (socket) => {
+    wire.push(new URL(socket.url()).pathname);
+    socket.on("socketerror", (err) => wire.push(String(err).slice(-90)));
+    socket.on("framesent", ({ payload }) => {
+      const m = JSON.parse(String(payload));
+      wire.push(m.method ?? m.type);
+    });
+    socket.on("framereceived", ({ payload }) => {
+      const m = JSON.parse(String(payload));
+      wire.push(m.error?.message ?? m.type);
+    });
+    socket.on("close", () => wire.push("CLOSE"));
+  });
+  phone.setDefaultTimeout(12000);
+  phone.on("pageerror", (err) => errors.push(err.message));
+  const capture = (name) =>
+    phone.screenshot({ path: join(evidence, "expo-" + name + ".png"), animations: "disabled" });
+  const button = (name) => phone.getByRole("button", { name, exact: true });
+  try {
+    await phone.goto(url.origin);
+    await button("跳过登录，扫码直连").click();
+    await choosePairingImage(phone, url.href);
+    await phone.getByRole("tab", { name: "Bot", exact: true }).click();
+    await button("注册体验优化").waitFor();
+    await phone.evaluate(() => document.fonts.ready);
+    await capture("contacts");
+    await button("注册体验优化").click();
+    await phone.getByText(decision, { exact: false }).first().waitFor();
+    await button("选择回复成员").waitFor();
+    await phone.getByText("已复现。输错一次验证码", { exact: false }).first().waitFor();
+    await phone.getByText("提交按钮没有重新启用", { exact: false }).first().waitFor();
+    await capture("group");
+    await button("群聊信息").click();
+    await capture("members");
+    await button("关闭面板").click();
+    await button("选择回复成员").click();
+    await phone.getByRole("checkbox", { name: roles.web, exact: true }).click();
+    await capture("mention");
+    await button("完成").click();
+    const editor = phone.getByRole("textbox", { name: "消息输入框", exact: true });
+    assert.equal(await editor.inputValue(), "@" + roles.web + " ");
+    await editor.fill("");
+    await button("返回").click();
+    await button(roles.web).click();
+    await phone.getByText(privateAnswer, { exact: false }).first().waitFor();
+    assert.equal(await button("选择回复成员").count(), 0);
+    await phone.getByRole("textbox", { name: "消息输入框" }).waitFor();
+    await capture("direct");
+    await editor.fill("如果连续失败三次呢？");
+    await button("发送").click();
+    await phone
+      .getByText("两种情况都保留手机号。", { exact: false })
+      .first()
+      .waitFor({ timeout: 25000 });
+    await button("停止").waitFor({ state: "hidden" });
+    await capture("follow-up");
+    await button("返回").click();
+    await button("发起群聊").click();
+    for (const label of [roles.web, roles.qa])
+      await phone.getByRole("checkbox", { name: label, exact: true }).click();
+    await capture("new");
+    await button("开始群聊").click();
+    await button("选择回复成员").waitFor();
+    await capture("empty");
+    console.log("PASS Expo real pairing, group, private follow-up, new chat");
+  } catch (error) {
+    console.error(
+      "Expo",
+      wire.slice(-35),
+      errors,
+      (await phone.locator("body").innerText()).slice(-600),
+    );
+    await capture("failure").catch(() => {});
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
