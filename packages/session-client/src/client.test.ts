@@ -2630,3 +2630,47 @@ test("approval transports carry only the prompt address and explicit decision", 
   expect(wait.paired()).toEqual({ ...route, approvalId: "r", type: "approval.keepWaiting" });
   expect(() => wait.local()).toThrow();
 });
+
+test("a cached excerpt is read-only and disappears on revocation or project change", async () => {
+  const w = new Wire();
+  w.handlers["sessions/open"] = () => ({
+    ...opened,
+    turns: [
+      {
+        ...turn,
+        status: "completed",
+        finalAgentItemId: item.itemId,
+        items: [{ ...item, status: "completed", text: { text: "Done.\n\nReviewed." } }],
+      },
+    ],
+  });
+  const c = await setup(w);
+  expect(c.cachedReplyExcerpt(row)).toBeUndefined();
+  await c.open("s");
+  expect(c.cachedReplyExcerpt(row)).toBe("Done. Reviewed.");
+  c.close("s");
+  const requests = w.calls.length;
+  expect(c.cachedReplyExcerpt(row)).toBe("Done. Reviewed.");
+  for (const change of [
+    { hostId: "another" },
+    { projectId: "another" },
+    { createdAt: 1 },
+    { archivedAt: 3 },
+    { parentSessionId: "parent" },
+  ])
+    expect(c.cachedReplyExcerpt({ ...row, ...change })).toBeUndefined();
+  expect(c.current).toBeUndefined();
+  expect(w.calls.length).toBe(requests);
+  c.revoke("s");
+  expect(c.cachedReplyExcerpt(row)).toBeUndefined();
+});
+
+test("an unfinished turn cannot supply a Bot list preview", async () => {
+  const w = new Wire();
+  w.handlers["sessions/open"] = () => ({ ...opened, turns: [{ ...turn, items: [item] }] });
+  const c = await setup(w);
+  await c.open("s");
+  expect(c.cachedReplyExcerpt(row)).toBeUndefined();
+  c.disconnect();
+  expect(c.cachedReplyExcerpt(row)).toBeUndefined();
+});

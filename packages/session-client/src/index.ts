@@ -2,6 +2,7 @@ import type {
   SessionDirectoryEntry,
   SessionInput,
   SessionInputKey,
+  SessionTurn,
   SessionV3Params,
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -18,7 +19,7 @@ import { Directory, type DirectoryOptions, type DirectoryView } from "./director
 import { Session, readSessionRow, type SessionView } from "./session.js";
 import { Inputs } from "./inputs.js";
 import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
-import type { History } from "./history.js";
+import { address, type History, turnOrder } from "./history.js";
 import type { QueueAction, QueueSnapshot } from "./queue.js";
 import { RevokedSessions } from "./revoked.js";
 export { sessionApproval, type SessionApprovalAnswer } from "./approvals.js";
@@ -571,6 +572,43 @@ export class SessionClient {
         "Unexpected append turn",
       );
     return reply;
+  }
+
+  /**
+   * A bounded excerpt for a visible directory row. Never opens a Session,
+   * selects a thread, expands an item or retains text beyond the normal cache.
+   * A cached answer is a reading aid, never evidence of current run state.
+   */
+  cachedReplyExcerpt(row: SessionDirectoryEntry): string | undefined {
+    const { sessionId, projectId } = row;
+    if (
+      this.link?.hostId !== row.hostId ||
+      this.blocked.has(sessionId) ||
+      this.hidden.has(sessionId) ||
+      this.deniedProjects.has(projectId) ||
+      (this.scope && !this.scope.has(projectId)) ||
+      row.archivedAt !== undefined ||
+      row.parentSessionId
+    )
+      return;
+    const history = this.snapshot(sessionId);
+    if (
+      !history ||
+      history.edges.asc ||
+      history.session.projectId !== projectId ||
+      history.session.createdAt !== row.createdAt ||
+      history.session.archivedAt !== undefined ||
+      history.session.parentSessionId
+    )
+      return;
+    let last: SessionTurn | undefined;
+    for (const turn of history.turns.values()) {
+      if (!last || turnOrder(turn, last) > 0) last = turn;
+    }
+    if (!last?.finalAgentItemId || last.status !== "completed") return;
+    const item = history.items.get(address({ turnId: last.turnId, itemId: last.finalAgentItemId }));
+    if (item?.type !== "agentMessage" || item.parentItemId || item.status !== "completed") return;
+    return item.text.text.slice(0, 160).replace(/\s+/g, " ").trim() || undefined;
   }
 
   /** Whether this Session was revoked on the current binding. */
