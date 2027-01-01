@@ -68,7 +68,6 @@ import {
   encodeAttachmentsForWire,
   inlineImagePreview,
   filesFromClipboard,
-  CODESHELL_PATH_DND_MIME,
   sha256FromDataUrl,
   type ImageAttachment,
 } from "./chat/attachments";
@@ -103,6 +102,8 @@ import { useToast } from "./ui/ToastProvider";
 import { encodeAnchorsForWire, type Anchor } from "./chat/anchors";
 import { pageAttribution } from "./browser/markerEcho";
 import { useT } from "./i18n/I18nProvider";
+import { useComposerHeight, useComposerLayout } from "./chat/useComposerLayout";
+import { useChatDrop } from "./chat/useChatDrop";
 import { BotChatContext } from "./digital-humans/botChatContext";
 import { useTeamChat } from "./digital-humans/teamChat";
 import { insertTeamText } from "./digital-humans/teamPresentation";
@@ -340,12 +341,6 @@ interface Props {
   onClearAnchors?: () => void;
 }
 
-const MAX_TEXTAREA_PX = 200;
-// One-line floor for the auto-size. A mid-layout measurement (dock reflow on
-// session switch) can report scrollHeight ~0; flooring here stops the box from
-// collapsing to a sliver. Matches the textarea's CSS min-h backstop.
-const MIN_TEXTAREA_PX = 36;
-
 const EMPTY_PLUGIN_COMMANDS: PluginCommandDescriptor[] = [];
 
 export function ChatView({
@@ -504,7 +499,6 @@ export function ChatView({
   > = (next) => updateMetadataField("mentionReferences", next);
   const setLocalFilePaths: React.Dispatch<React.SetStateAction<string[]>> = (next) =>
     updateMetadataField("localFilePaths", next);
-  const [dragOver, setDragOver] = useState(false);
   const [contextSelectionOpen, setContextSelectionOpen] = useState(false);
   // Lightbox for staged attachment thumbnails.
   const previews = useMemo(
@@ -621,23 +615,6 @@ export function ChatView({
     );
     return { clientMessageId, bucket: targetBucket };
   };
-
-  // A native file drag can leave the BrowserWindow and finish in another app.
-  // Electron does not guarantee that the original element receives a drop or
-  // dragend in that case, so never let the full-screen drop affordance survive
-  // a window blur. dragend/drop cover drags that originate or finish here.
-  useEffect(() => {
-    if (!dragOver) return;
-    const clearDragOver = (): void => setDragOver(false);
-    window.addEventListener("blur", clearDragOver);
-    window.addEventListener("dragend", clearDragOver);
-    window.addEventListener("drop", clearDragOver);
-    return () => {
-      window.removeEventListener("blur", clearDragOver);
-      window.removeEventListener("dragend", clearDragOver);
-      window.removeEventListener("drop", clearDragOver);
-    };
-  }, [dragOver]);
 
   // ─── Voice input (听写) ───────────────────────────────────────────────
   // Record the mic → transcribe via core (window.codeshell.transcribeAudio) →
@@ -977,45 +954,7 @@ export function ChatView({
     liveDraftStash.current = "";
   }, [activeProjectId, variant, localRuntime]);
 
-  // Auto-size the composer to its content by measuring scrollHeight. The catch:
-  // scrollHeight is only right once the textarea is actually laid out at its
-  // final width. When the right dock opens/closes or the user switches sessions,
-  // the width reflows — and a measurement taken mid-reflow reads ~0 and collapses
-  // the box. Earlier attempts (re-running on `draft` / `engineSessionId`) failed
-  // because they re-measured at a moment the layout was STILL unstable.
-  //
-  // The fix is to re-measure when the layout actually settles, not when we guess
-  // it might have. A ResizeObserver on the textarea fires whenever its box size
-  // changes — dock toggle, session-switch reflow, window resize — so the height
-  // is recomputed against the real, settled width every time. The clamp keeps it
-  // between one line and the max; the CSS `min-h-*` is a static backstop for the
-  // instant before the observer's first callback.
-  // Auto-size the composer to its content. The earlier "collapse" wasn't here —
-  // the textarea always measured fine (36px); the composer BLOCK was being
-  // flex-shrunk by the message stream (see the `shrink-0` on its wrapper). This
-  // just grows the textarea with content, capped at MAX.
-  const measureComposer = useCallback(() => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    ta.style.height = "auto";
-    ta.style.height = Math.min(Math.max(ta.scrollHeight, MIN_TEXTAREA_PX), MAX_TEXTAREA_PX) + "px";
-  }, []);
-
-  // Re-measure on content change (typing/clearing doesn't always change the
-  // box's outer size, so the observer alone wouldn't catch it).
-  useLayoutEffect(() => {
-    measureComposer();
-  }, [draft, measureComposer]);
-
-  // Re-measure on any layout change to the textarea's own box (dock open/close,
-  // session-switch reflow, window resize). Mounts once; observes the element.
-  useLayoutEffect(() => {
-    const ta = textareaRef.current;
-    if (!ta || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => measureComposer());
-    ro.observe(ta);
-    return () => ro.disconnect();
-  }, [measureComposer]);
+  useComposerHeight(textareaRef, draft);
 
   // Compaction holds delivery for this conversation while its composer stays editable.
   // A damaged history fences delivery while preserving the editable draft.
@@ -1806,9 +1745,6 @@ export function ChatView({
     if (response?.error) throw new Error(response.error.message ?? "keep waiting failed");
   }, []);
   const previousQuestion = useRef<string | null>(null);
-  const stickyQuestionRef = useRef<HTMLDivElement>(null);
-  const questionDockRef = useRef<HTMLDivElement>(null);
-  const questionComposerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const hadQuestion = previousQuestion.current !== null;
@@ -1955,134 +1891,16 @@ export function ChatView({
   const hasQuestions = !!openAsk || openAsyncAsks.length > 0 || !!handoffs?.length;
   const hasPendingApproval = !!pendingApproval && !!onApprovalDecide;
   const hasPendingInteraction = hasQuestions || hasPendingApproval;
-  useLayoutEffect(() => {
-    if (!hasQuestions || contextSelectionOpen) return;
-    const pane = questionComposerRef.current?.closest<HTMLElement>("[data-chat-variant]");
-    if (!pane) return;
-    // Bound the question body by its actual pane, including short side docks.
-    // This changes a CSS limit only; it never resizes or focuses the textarea.
-    const measure = () => pane.style.setProperty("--cs-chat-pane-height", `${pane.clientHeight}px`);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(pane);
-    return () => observer.disconnect();
-  }, [hasQuestions, contextSelectionOpen, variant, isNewChat]);
-  useEffect(() => {
-    if (
-      (!hasPendingInteraction && variant !== "main") ||
-      contextSelectionOpen ||
-      typeof ResizeObserver === "undefined"
-    )
-      return;
-    const newChatScroller =
-      questionComposerRef.current?.closest<HTMLDivElement>(".cs-new-chat") ?? null;
-    const scrollers = [
-      stickyQuestionRef.current,
-      questionDockRef.current,
-      questionComposerRef.current?.querySelector<HTMLDivElement>(".cs-chat-composer"),
-      questionComposerRef.current,
-      newChatScroller,
-    ].filter((element): element is HTMLDivElement => element !== null);
-    const ensureFocusedVisible = (): void => {
-      const focused = document.activeElement;
-      if (!(focused instanceof HTMLElement)) return;
-      // New chats nest the composer inside the welcome scroller. Align the
-      // focused control from the inner scroller out so neither clips it.
-      for (const scroller of scrollers) {
-        if (!scroller.contains(focused)) continue;
-        const bounds = scroller.getBoundingClientRect();
-        const target = focused.getBoundingClientRect();
-        if (bounds.height <= 0) continue;
-        // A long textarea may fill the entire visible slice. Keep that slice;
-        // smaller controls need to remain fully visible after a dock resize.
-        if (
-          target.height > bounds.height &&
-          target.top < bounds.bottom &&
-          target.bottom > bounds.top
-        )
-          continue;
-        if (target.top < bounds.top) scroller.scrollTop += target.top - bounds.top;
-        else if (target.bottom > bounds.bottom) scroller.scrollTop += target.bottom - bounds.bottom;
-      }
-    };
-    const observer = new ResizeObserver(ensureFocusedVisible);
-    scrollers.forEach((element) => {
-      observer.observe(element);
-      // Portaled menus may restore focus after the resize observer has run.
-      element.addEventListener("focusin", ensureFocusedVisible);
-    });
-    // Queue or draft growth can move a focused action without changing the
-    // already bounded scroller's size. Observe its content as well.
-    const composer = questionComposerRef.current?.querySelector(".cs-chat-composer");
-    if (composer) observer.observe(composer);
-    ensureFocusedVisible();
-    return () => {
-      observer.disconnect();
-      scrollers.forEach((element) => element.removeEventListener("focusin", ensureFocusedVisible));
-    };
-  }, [
-    hasPendingInteraction,
-    openAsk?.requestId,
+  const { stickyQuestionRef, questionDockRef, questionComposerRef } = useComposerLayout({
+    hasQuestions, contextSelectionOpen, variant, isNewChat, hasPendingInteraction,
+    questionId: openAsk?.requestId,
     showStickyApproval,
-    pendingApproval?.requestId,
-    contextSelectionOpen,
-    variant,
-    isNewChat,
-    queuedInputItems.length,
-  ]);
-
-  // Drop handlers live on the whole chat surface, not just the composer.
-  // Users drag a screenshot into the window expecting it to "land" — having
-  // to aim at a 50px-tall composer is annoying. The composer still gets a
-  // visual highlight via the same `dragOver` state, but the actual catcher
-  // is the chat root. We DON'T pull this up to App because then Sidebar
-  // drops (e.g. dragging a project folder onto the sidebar) would silently
-  // become image attachments.
-  // A drag is acceptable if it's an OS file drop OR an internal file-panel
-  // image drag (carries our custom path MIME — TODO 2.1).
-  const dragHasAcceptable = (dt: DataTransfer | null): boolean => {
-    if (composerDisabled) return false;
-    if (!dt) return false;
-    if (Array.from(dt.items ?? []).some((it) => it.kind === "file")) return true;
-    return localRuntime && Array.from(dt.types ?? []).includes(CODESHELL_PATH_DND_MIME);
-  };
-  const onChatDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
-    if (dragHasAcceptable(e.dataTransfer)) {
-      e.preventDefault();
-      setDragOver(true);
-    }
-  };
-  const onChatDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (dragHasAcceptable(e.dataTransfer)) {
-      e.preventDefault();
-    }
-  };
-  const onChatDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-    // Only kill the highlight when the cursor exits the chat surface
-    // entirely — sub-element transitions fire dragleave/dragenter pairs
-    // that we don't want to interpret as "left, then re-entered".
-    const next = e.relatedTarget as Node | null;
-    if (!next || !e.currentTarget.contains(next)) setDragOver(false);
-  };
-  const onChatDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setDragOver(false);
-    // Internal file-panel drag. Image → native image attachment; everything
-    // else → a literal local-path reference, matching desktop/CLI semantics.
-    const draggedPath = e.dataTransfer?.getData(CODESHELL_PATH_DND_MIME);
-    if (draggedPath && localRuntime) {
-      if (classifyPath(draggedPath) === "image") {
-        void attachDroppedImagePath(draggedPath);
-      } else {
-        addLocalFilePaths([draggedPath], "file-panel");
-      }
-      return;
-    }
-    const files = Array.from(e.dataTransfer?.files ?? []);
-    if (files.length === 0) return;
-    void acceptComposerFiles(files, "os-drop");
-  };
+    approvalId: pendingApproval?.requestId,
+    queuedCount: queuedInputItems.length,
+  });
+  const { dragOver, onChatDragEnter, onChatDragOver, onChatDragLeave, onChatDrop } = useChatDrop({
+    composerDisabled, localRuntime, attachDroppedImagePath, addLocalFilePaths, acceptComposerFiles,
+  });
 
   // Keep the textarea at a stable position across navigation modes. Only
   // move the attachment and mention buttons ahead of it in the Bot tab order.

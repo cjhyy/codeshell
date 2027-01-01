@@ -1,6 +1,5 @@
 import {
   hubSummary,
-  optimisticInput,
   type InputSubmission,
   currentInputScope,
   persistedUserInput,
@@ -26,7 +25,6 @@ import {
   isNewStreamEvent,
   isIdentitylessLiveFragment,
   sessionIdFromSearch,
-  sessionTitle,
 } from "./chat.js";
 import { compareOutputCursors } from "../src/lib/outputJournalRecovery.js";
 import {
@@ -51,7 +49,7 @@ import type { BotDraft } from "../src/lib/botChats.js";
 import { hubInput, useHubQueue } from "./hub-session/queue.js";
 import { HubSessionLink } from "./hub-session/link.js";
 import { hubAccessRefused, hubNotSent } from "./hub-session/transport.js";
-import type { HubOptimisticInput } from "./hub-session/types.js";
+import { hubSessionHeader, localInputs, unpublishedDrafts } from "./hub-session/presentation.js";
 import type { WorkbenchController } from "./workbench-types.js";
 import { HubRunAuthority } from "./hub-run-authority.js";
 function newSessionId(): string {
@@ -973,26 +971,6 @@ export function useHubController({
     displayOutput,
   ]);
 
-  /** Inputs of this page not yet shown as Hub items, newest state each. */
-  const localInputs = (sessionId: string): HubOptimisticInput[] => {
-    const rows = new Map<string, HubOptimisticInput>();
-    for (const submission of verifiedInputs.current.get(sessionId)?.values() ?? [])
-      rows.set(submission.clientMessageId, optimisticInput(submission, "accepted"));
-    const uncertain = uncertainSubmissions.current.get(sessionId);
-    if (uncertain) rows.set(uncertain.clientMessageId, optimisticInput(uncertain, "unknown"));
-    const sending = submissions.current.get(sessionId);
-    if (sending && !rows.has(sending.clientMessageId))
-      rows.set(sending.clientMessageId, optimisticInput(sending, "sending"));
-    return [...rows.values()].filter((row) => {
-      const submission = [
-        sending,
-        uncertain,
-        ...(verifiedInputs.current.get(sessionId)?.values() ?? []),
-      ].find((item) => item?.clientMessageId === row.clientMessageId);
-      return !!submission && currentInputScope(submission.scope);
-    });
-  };
-
   React.useEffect(() => {
     if (!link) return;
     // The directory and the shown Session change as the Host pushes them.
@@ -1328,44 +1306,18 @@ export function useHubController({
     chat.run === "running" ||
     chat.run === "waiting" ||
     approvals.some((a) => !isDeferredQuestion(a.payload));
-  const localDrafts = React.useMemo(() => {
-    const local = new Map(
-      draftStore.current.unsent().map(({ sessionId, draft }) => [sessionId, draft]),
-    );
-    for (const [id, submission] of uncertainSubmissions.current)
-      if (!local.has(id)) local.set(id, submission.draft.draft);
-    return [...local].flatMap(([sessionId, draft]) =>
-      sessions.some((session) => session.sessionId === sessionId) ? [] : [{ sessionId, draft }],
-    );
-  }, [draftsRevision, sessions]);
-  const workspaceCwd =
-    configuration?.workspace.path ??
-    sessions.find((item) => item.sessionId === activeId)?.cwd ??
-    sessions[0]?.cwd ??
-    null;
-  const workspaceName = workspaceCwd?.split(/[\\/]/).filter(Boolean).pop() ?? "服务端工作区";
-  const sessionFeed = link?.feed(activeId, localInputs(activeId));
-  const empty =
-    (sessionFeed
-      ? sessionFeed.phase === "empty" &&
-        !sessionFeed.items.length &&
-        !sessionFeed.optimistic?.length
-      : chat.items.length === 0) && approvals.length === 0;
+  const localDrafts = React.useMemo(
+    () => unpublishedDrafts(draftStore.current, uncertainSubmissions.current, sessions),
+    [draftsRevision, sessions],
+  );
+  const sessionFeed = link?.feed(activeId, localInputs(
+    verifiedInputs.current.get(activeId), uncertainSubmissions.current.get(activeId), submissions.current.get(activeId),
+  ));
   const loading = loadingSession === activeId;
-  const activeSession = sessions.find((item) => item.sessionId === activeId);
-  // An existing conversation whose history is not read is not a new one.
-  const unread = needsHistory(activeId);
-  const title =
-    empty && !loading && !unread
-      ? "新对话"
-      : activeSession?.customTitle ||
-        chat.title ||
-        activeSession?.title ||
-        activeSession?.preview?.trim() ||
-        sessionTitle(
-          chat,
-          loading ? "正在加载会话…" : unread ? "记录未读取的会话" : (activeId ?? "新对话"),
-        );
+  const { title, workspaceCwd, workspaceName, activeSession } = hubSessionHeader(
+    chat, activeId, sessions, configuration?.workspace.path, sessionFeed,
+    approvals.length > 0, loading, needsHistory(activeId),
+  );
   const established = confirmedSessionIds.has(activeId) || !!activeSession;
   // Commands follow the selected Session's ownership as read on this connection.
   const ownership = (id: string) => {

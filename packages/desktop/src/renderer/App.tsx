@@ -13,7 +13,7 @@ import { TeamConversation } from "./digital-humans/TeamConversation";
 import { BotSidebar } from "./digital-humans/BotSidebar";
 import { BotDirectBar, BotDialogs, BotWelcome } from "./digital-humans/BotChat";
 import { useBotWorkspace } from "./digital-humans/useBotWorkspace";
-import type { DigitalHumanSelection, DigitalHumanProfileEntry } from "./digital-humans/types";
+import { useDigitalHumanLaunch } from "./digital-humans/useDigitalHumanLaunch";
 import { TeamWelcome } from "./digital-humans/TeamWelcome";
 import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMetadata";
 import { useProjectRuntimeSelection } from "./projects/useProjectRuntimeSelection";
@@ -131,7 +131,6 @@ import { composerModelPolicy } from "./chat/composerModelPolicy";
 import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-v2";
 import type { ModelOption } from "./chat/ModelPill";
 import {
-  botNeedsDesktop,
   isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
   layeredModelEntries,
@@ -158,7 +157,7 @@ import {
 import { useBucketOverrides } from "./app/useBucketOverrides";
 import { readSummary } from "./app/workbenchInput";
 import { toCorePermissionMode } from "./chat/PermissionPill";
-import { useGroupRoster } from "./digital-humans/useGroupRoster";
+import { useActiveTeam, useBotIdentity } from "./digital-humans/useActiveTeam";
 import { captureWorkbenchPort, workbenchClient } from "./session-connection";
 import { useWorkbenchRecovery } from "./app/useWorkbenchRecovery";
 import { useCloudMatchCount } from "./runtime/useCloudMatchCount";
@@ -205,8 +204,7 @@ import { switchActiveModel } from "./app/switchActiveModel";
 import { useWorkbenchModelSelection } from "./app/useWorkbenchModelSelection";
 import { useActiveSessionUiAuthority } from "./sessionUiAuthority";
 import { readReviewAvailability, useReviewAvailability } from "./panels/useReviewAvailability";
-import { buildTeamBriefings, type TeamMemberSlot } from "../shared/digital-human-team-briefing";
-import { newTeamLaunchId, resolveTeamView, teamSidebarLabels } from "./digital-humans/teamSessions";
+import { useWorkbenchShortcuts } from "./app/useWorkbenchShortcuts";
 import { useTrackedProjects } from "./app/useTrackedProjects";
 import { useProjectRegistrySync } from "./app/useProjectRegistrySync";
 import {
@@ -556,22 +554,9 @@ function App() {
     ]),
     refreshKey: view.viewMode,
   });
-  const localTeam = useMemo(
-    () => cloudSelected ? undefined : resolveTeamView(
-      activeSessionSummary,
-      sessionIndices[activeProjectBucketSegment]?.sessions ?? [],
-      sessionWorkspaceProfiles,
-    ),
-    [cloudSelected, activeSessionSummary, sessionIndices, activeProjectBucketSegment, sessionWorkspaceProfiles],
-  );
   const activeProjectSessions = sessionIndices[activeProjectBucketSegment]?.sessions;
-  const activeTeam = useGroupRoster(workbenchClient(), localTeam, activeProjectSessions);
-  const teamShortcutOrder = useRef<{ projectId: string; ids: string[] } | undefined>(undefined);
-  const activeTeamLabels = useMemo(
-    () => !cloudSelected && activeProjectSessions
-      ? teamSidebarLabels(activeProjectSessions, sessionWorkspaceProfiles)
-      : undefined,
-    [cloudSelected, activeProjectSessions, sessionWorkspaceProfiles],
+  const { activeTeam, activeTeamLabels, teamShortcutOrder } = useActiveTeam(
+    cloudSelected, activeSessionSummary, activeProjectSessions, sessionWorkspaceProfiles,
   );
   // Opening the model picker is the recovery point after a failed list read
   // (once per opening, so a persistent failure cannot loop).
@@ -1670,71 +1655,17 @@ function App() {
     openTrace(activeEngineSessionId ?? undefined);
   }, [activeEngineSessionId, openTrace]);
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent): void => {
-      if (view.viewMode === "settings_page" || view.viewMode === "project_config") return;
-
-      const mod = e.metaKey || e.ctrlKey;
-      // Is the user typing into an editable field? Panel-switch hotkeys
-      // (esp. ⌃` and ⌘⇧E, which produce/consume printable chars) must not
-      // fire while typing, or they'd swallow keystrokes. The app-global
-      // ⌘K/⌘P/⌘F palette/search keys deliberately still work from inputs.
-      const t = e.target as HTMLElement | null;
-      const _typing =
-        !!t &&
-        (t.tagName === "INPUT" ||
-          t.tagName === "TEXTAREA" ||
-          t.isContentEditable ||
-          // xterm's helper textarea / the terminal viewport
-          !!t.closest(".xterm"));
-      if (mod && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        navigateFromSidebar(() => setPaletteOpen((o) => !o));
-      } else if (mod && e.key.toLowerCase() === "p") {
-        e.preventDefault();
-        navigateFromSidebar(() => setSessionSearchOpen(true));
-      } else if (mod && e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        navigateFromSidebar(() => setSearchOpen(true));
-      } else if (mod && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        toggleSidebar();
-      } else if (mod && e.key >= "1" && e.key <= "9") {
-        // Cmd+N — jump to Nth session under active repo.
-        const n = parseInt(e.key, 10) - 1;
-        const idx = visibleSessionIndices[projectBucketSegmentFor(activeProjectId)];
-        const order = !cloudSelected ? teamShortcutOrder.current : undefined;
-        // Cmd+1 must land on the row marked ⌘1, never a folded member.
-        const target = order && order.projectId === activeProjectId
-          ? idx?.sessions.find((s) => s.id === order.ids[n] && !s.archived)
-          : idx?.sessions[n];
-        if (target) {
-          e.preventDefault();
-          navigateFromSidebar(() => {
-            if (cloudSelected) cloudRuntime?.selectSession(target.id);
-            else handleSelectSession(activeProjectId, target.id);
-          });
-        }
-      } else if (e.key === "Escape") {
-        if (paletteOpen) setPaletteOpen(false);
-        if (searchOpen) setSearchOpen(false);
-        if (sessionSearchOpen) setSessionSearchOpen(false);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [
-    paletteOpen,
-    searchOpen,
-    sessionSearchOpen,
-    visibleSessionIndices,
-    cloudSelected,
-    cloudRuntime,
-    activeProjectId,
-    view.viewMode,
-    toggleSidebar,
-    navigateFromSidebar,
-  ]);
+  useWorkbenchShortcuts({
+    page: view.viewMode,
+    sessions: visibleSessionIndices[projectBucketSegmentFor(activeProjectId)]?.sessions,
+    projectId: activeProjectId,
+    order: cloudSelected ? undefined : teamShortcutOrder,
+    select: (id) => {
+      if (cloudSelected) cloudRuntime?.selectSession(id);
+      else handleSelectSession(activeProjectId, id);
+    },
+    setPaletteOpen, setSearchOpen, setSessionSearchOpen, toggleSidebar, navigateFromSidebar,
+  });
 
   useEffect(() => {
     const off = window.codeshell.onMenuEvent((evt, payload) => {
@@ -2582,100 +2513,11 @@ function App() {
     else handleNewConversationForProject(pendingNewProject);
   }, [pendingNewProject, activeProjectId, projectRuntime.ready, cloudSelected, cloudRuntime]);
 
-  function startDigitalHuman(
-    selection: DigitalHumanSelection,
-    starterPrompt?: string,
-    profiles: readonly Pick<
-      DigitalHumanProfileEntry,
-      "name" | "label" | "runtime"
-    >[] = sessionWorkspaceProfiles,
-  ) {
-    if (!activeProjectId || !activeProject) {
-      toast({ message: t("digitalHumans.pickProject"), variant: "error" });
-      return;
-    }
-    const members = selection.kind === "single" ? [selection.id] : selection.members;
-    if (members.length === 0) return;
-    const team = selection.kind === "team" ? selection.team : undefined;
-    if (team?.lead && profiles.some((p) => members.includes(p.name) && botNeedsDesktop(p))) {
-      toast({ message: t("digitalHumans.team.directOnly"), variant: "error" });
-      return;
-    }
-    const launchId = team?.lead ? newTeamLaunchId() : team?.id;
-    // The lead is activated (and gets the composer draft) rather
-    // than whoever happens to be first — that is the Session the
-    // user actually talks to.
-    const leadIndex = team?.lead ? Math.max(0, members.indexOf(team.lead)) : 0;
-    let activeCreatedId: string | null = null;
-    const roster: TeamMemberSlot[] = [];
-    members.forEach((profileName, index) => {
-      const label = profiles.find((p) => p.name === profileName)?.label ?? profileName;
-      const title =
-        selection.kind === "single"
-          ? selection.label
-          : `${team?.name ?? selection.label} · ${label}`;
-      const created = createSession(activeProjectId, title, {
-        activate: index === leadIndex,
-        workspaceProfile: profileName,
-        profileChoice: { kind: "profile", name: profileName },
-        ...(team
-          ? {
-              teamId: launchId,
-              teamRole: profileName === team.lead ? "lead" : "member",
-            }
-          : {}),
-      });
-      locallyCreatedSessionIdsRef.current.add(created.sessionId);
-      if (index === leadIndex) activeCreatedId = created.sessionId;
-      roster.push({ profileName, sessionId: created.sessionId, label });
-    });
-    if (!activeCreatedId) return;
-    const bucket = bucketKey(activeProjectId, activeCreatedId);
-    activeBucketRef.current = bucket;
-    if (team) {
-      // The brief is configuration for the agent, so it goes to
-      // the prompt (SessionState.sessionBrief → a system section),
-      // not the composer. Pre-filling the input box read as if the
-      // user had typed a specification, and one stray edit or Enter
-      // destroyed it. Nothing auto-sends either way: summoning a
-      // team must not fire N runs behind the user's back.
-      const briefings = buildTeamBriefings(team, roster, starterPrompt);
-      const teamView = team.lead
-        ? {
-            launchId,
-            name: team.name,
-            leadSessionId: activeCreatedId,
-            roster,
-            steps: team.workflow,
-          }
-        : undefined;
-      if (briefings.length > 0) {
-        for (const { sessionId, text: brief, sessionMessagePlan } of briefings) {
-          workbenchDirectory.edit(activeProjectId, sessionId, (row) => ({
-            ...row,
-            sessionBrief: brief,
-            ...(teamView && { teamView }),
-            ...(sessionMessagePlan && {
-              botDraft: {
-                team,
-                teamId: launchId!,
-                ids: roster.map((slot) => slot.sessionId),
-                expectedLabels: roster.map((slot) => slot.label.trim()),
-                goal: starterPrompt,
-              },
-            }),
-          }));
-        }
-      }
-    } else if (starterPrompt) {
-      setComposerDrafts((previous) => ({
-        ...previous,
-        [bucket]: { text: starterPrompt, attachments: EMPTY_ATTACHMENTS },
-      }));
-    }
-    setViewMode("chat");
-  }
-
+  const startDigitalHuman = useDigitalHumanLaunch({
+    activeProjectId: activeProject ? activeProjectId : null,
+    sessionWorkspaceProfiles, locallyCreatedSessionIdsRef, activeBucketRef, setComposerDrafts,
+    setViewMode,
+  });
   const localBotProject = !cloudSelected && projectRuntime.ready ? activeProject : null;
   const bot = useBotWorkspace({
     projectId: localBotProject?.id ?? null,
@@ -2689,18 +2531,7 @@ function App() {
       startDigitalHuman(selection, prompt, profiles);
     },
   });
-  const botActor = activeTeam?.roster.find((m) => m.sessionId === activeSessionId);
-  const botName = botActor?.label ?? bot.directory.active?.label ?? "CodeShell";
-  const botId = botActor?.profileName ?? bot.directory.active?.id ?? "codeshell";
-  const portrait = bot.directory.active?.portrait;
-  const tone = bot.directory.active?.tone;
-  const botIdentity = useMemo(
-    () =>
-      bot.enabled && !cloudSelected
-        ? { id: botId, label: botName, sessionId: activeSessionId, portrait, tone }
-        : null,
-    [bot.enabled, cloudSelected, botId, botName, activeSessionId, portrait, tone],
-  );
+  const { botName, botIdentity } = useBotIdentity(bot, activeTeam, activeSessionId, cloudSelected);
 
   const openCompanionPanel = (panelId: string, projectPath: string): boolean => {
     if (cloudSelected || !projectRuntime.ready || activeProject?.path !== projectPath) return false;

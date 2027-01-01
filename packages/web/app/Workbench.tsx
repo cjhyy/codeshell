@@ -32,9 +32,7 @@ import {
 } from "./deferred-workbench-pages.js";
 import { PanelSessionBar } from "./PanelSessionBar.js";
 import type { ManagedPanel } from "../src/panels.js";
-import { isCompactInvocation } from "./useSessionCompaction.js";
-import { ComposerInput } from "./ComposerInput.js";
-import { connectionModelLabel } from "./configuration.js";
+import { WorkbenchComposer } from "./WorkbenchComposer.js";
 import { sessionTitle } from "./chat.js";
 import type { WorkbenchController, WorkbenchNavigation } from "./workbench-types.js";
 import { useWorkbenchNavigation } from "./useWorkbenchNavigation.js";
@@ -47,7 +45,6 @@ import { TurnQueueList } from "./TurnQueueList.js";
 import { ProjectSessionNavigation } from "./ProjectSessionNavigation.js";
 import {
   ConnectionBanner,
-  submitsOnEnter,
   useComposerFileTransfer,
   useComposerHistory,
 } from "./composer-input.js";
@@ -74,10 +71,9 @@ import {
   BotModeSwitch,
   BotTaskBar,
   BotTitle,
-  BotMentionButton,
   BotGreeting,
 } from "./BotWorkspace.js";
-import { botWaiting, chatMentions } from "../src/lib/botChats.js";
+import { botWaiting } from "../src/lib/botChats.js";
 import "./bot-workspace.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
@@ -116,7 +112,6 @@ export function Workbench({
     activeId,
     chat,
     draft,
-    files,
     uploading,
     workerNote,
     replayNote,
@@ -203,9 +198,7 @@ export function Workbench({
     id: string;
     workspace: string;
   } | null>(null);
-  const fileInput = React.useRef<HTMLInputElement>(null);
   const approvalAnchor = React.useRef<HTMLDivElement>(null);
-  const cameraInput = React.useRef<HTMLInputElement>(null);
   const devicesOpener = React.useRef<HTMLButtonElement>(null);
   const [logoutOpen, setLogoutOpen] = React.useState(false);
   const navigation = useWorkbenchNavigation(
@@ -712,45 +705,8 @@ export function Workbench({
       if (operation === bindingOperation.current) setBindingPending("");
     }
   };
-  const send = () => {
-    if (sendBlocked || (botMode && !botChat)) return;
-    if (!botMode && controller.compaction && isCompactInvocation(draft)) {
-      controller.compaction.submit();
-      composerHistory.reset();
-      return;
-    }
-    if (queueing ? controller.send({ queue: true }) : controller.send()) {
-      composerHistory.reset();
-      latest.resume();
-    }
-  };
-  const stop = controller.stop;
   const approvals = controller.approvals.filter((a) => !a.sessionId || a.sessionId === activeId);
   const blockingApprovals = approvals.filter((approval) => !approval.asynchronous);
-  // A busy conversation, or one with pending turns, accepts new turns only
-  // through the Host FIFO; they never jump ahead of earlier queued turns.
-  const queuedCount =
-    controller.turnQueue?.state?.entries.filter(
-      (e) => !controller.turnQueue?.move || e.status !== "failed",
-    ).length ?? 0;
-  const queueing = Boolean(controller.turnQueue?.canQueue) && (running || queuedCount > 0);
-  const mentions =
-    botChat && !bots.blocked ? chatMentions(botChat, draft, bots.unavailable) : undefined;
-  const mentionIssue = mentions?.ambiguous || mentions?.missing;
-  const sendBlocked =
-    !!mentionIssue ||
-    !!bots?.blocked ||
-    connection !== "open" ||
-    controller.loading ||
-    uploading ||
-    controller.uncertain ||
-    !!controller.sendBlockedReason ||
-    !!controller.compaction?.pending ||
-    controller.readOnly;
-  const draftEmpty = !draft.trim() && !files.length;
-  const sendDisabled = sendBlocked || draftEmpty;
-  // "Nothing typed yet" must not look like "this conversation is locked".
-  const sendIdle = !sendBlocked && draftEmpty ? true : undefined;
   const waitingMembers = botChat ? botWaiting(botChat) : [];
   const otherApprovals = controller.approvals.filter(
     (a) =>
@@ -793,9 +749,6 @@ export function Workbench({
     }
   }, [draft, websiteConversation, websiteProject]);
 
-  const defaultConnection = configuration?.connections.find(
-    (item) => item.id === configuration.defaults.text,
-  );
   // Only a confirmed empty website configuration needs first-use guidance.
   // Unknown settings and Host-owned model selectors must not be called unconfigured.
   const needsWebsiteModel = Boolean(
@@ -1624,281 +1577,20 @@ export function Workbench({
             ) : null}
             {controller.turnQueue ? <TurnQueueList queue={controller.turnQueue} /> : null}
             {controller.composerNotice}
-            {mentionIssue && (
-              <div className="bc-note" role="status">
-                {mentions?.ambiguous
-                  ? language === "en"
-                    ? "This name matches multiple members. Choose a person with @."
-                    : "有成员重名，请点 @ 选择具体成员。"
-                  : language === "en"
-                    ? "A mentioned member is unavailable. Edit the mention before sending."
-                    : "点名的成员不可用，请先修改消息中的点名。"}
-              </div>
-            )}
-            {bots?.draftIssue && (
-              <button className="bc-note" onClick={bots.refresh}>
-                {bots.draftIssue === "retry"
-                  ? language === "en"
-                    ? "Can’t check recipients. Retry"
-                    : "暂时无法确认收件人，点此重试"
-                  : language === "en"
-                    ? "Recipients changed. Your draft is here. Refresh or choose another chat."
-                    : "成员或团队配置已变化，草稿已保留。点此刷新或重新选择聊天。"}
-              </button>
-            )}
-            {botChat && bots?.legacyGroup && (
-              <button className="bc-note" onClick={bots.refresh}>
-                {language === "en"
-                  ? "Group unavailable. Refresh or use Session."
-                  : "暂时无法确认群成员，点此刷新或切回 Session。"}
-              </button>
-            )}
-            <footer className={`composer${fileTransfer.dragging ? " composer-dragging" : ""}`}>
-              {files.length || (uploading && controller.host === "hub") ? (
-                <div className="attachments" aria-live="polite">
-                  {files.map((file) => (
-                    <span className="attachment" key={file.id}>
-                      <WorkbenchIcon name="attachment" />
-                      {file.name}
-                      <button
-                        className="ghost"
-                        aria-label={translate("removeFile", { name: file.name })}
-                        onClick={() => {
-                          controller.removeFile(file.id);
-                        }}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                  {uploading && controller.host === "hub" ? (
-                    <span>{translate("uploading")}</span>
-                  ) : null}
-                </div>
-              ) : null}
-              <ComposerInput
-                inputRef={textareaRef}
-                scope={JSON.stringify([controller.workspaceKey, activeId])}
-                skills={
-                  !botMode && hub && workspaceCwd && configuration?.workspace.path === workspaceCwd
-                    ? configuration.skills
-                    : undefined
-                }
-                workspace={
-                  !botMode && hub && workspaceCwd && configuration?.workspace.path === workspaceCwd
-                    ? { workspace: workspaceCwd, projectId: getApiProject() }
-                    : undefined
-                }
-                compact={!botMode && controller.compaction?.available && !files.length}
-                onComplete={(next) => {
-                  composerHistory.reset();
-                  controller.setDraft(next);
-                }}
-                aria-label={translate("taskInput")}
-                value={draft}
-                disabled={controller.readOnly}
-                rows={narrow || botMode ? 1 : 2}
-                placeholder={
-                  botMode
-                    ? language === "en"
-                      ? "Message"
-                      : "输入消息"
-                    : queueing
-                      ? translate("queueWhileRunning")
-                      : websiteConversation
-                        ? translate("chatPlaceholder")
-                        : translate("taskPlaceholder")
-                }
-                onChange={(event) => {
-                  composerHistory.reset();
-                  controller.setDraft(event.target.value);
-                }}
-                onPaste={fileTransfer.onPaste}
-                onKeyDown={(event) => {
-                  composerHistory.onKeyDown(event);
-                  if (submitsOnEnter(event, window.matchMedia("(max-width: 760px)").matches)) {
-                    event.preventDefault();
-                    send();
-                  }
-                }}
-              />
-              <div
-                className={
-                  botMode
-                    ? "composer-toolbar"
-                    : `composer-toolbar${controller.modelSelector ? " with-model-selector" : ""}${controller.composerControls ? " with-composer-controls" : ""}`
-                }
-              >
-                {mentions && bots && (
-                  <BotMentionButton
-                    key={activeId}
-                    bots={bots}
-                    choice={mentions}
-                    change={(text) => {
-                      composerHistory.reset();
-                      controller.setDraft(text);
-                      requestAnimationFrame(() => textareaRef.current?.focus());
-                    }}
-                  />
-                )}
-                {!botMode && controller.composerControls ? (
-                  <div className="composer-controls">{controller.composerControls}</div>
-                ) : null}
-                {attachments ? (
-                  <>
-                    <input
-                      hidden
-                      multiple
-                      type="file"
-                      accept={controller.attachmentAccept}
-                      ref={fileInput}
-                      onChange={(event) => {
-                        const input = event.currentTarget;
-                        void Promise.resolve(controller.addFiles(input.files)).finally(() => {
-                          input.value = "";
-                        });
-                      }}
-                    />
-                    <button
-                      className="icon-button attach-button"
-                      aria-label={translate("addAttachment")}
-                      title={translate("addAttachment")}
-                      disabled={
-                        controller.uploadBusy || connection !== "open" || controller.readOnly
-                      }
-                      onClick={() => fileInput.current?.click()}
-                    >
-                      <WorkbenchIcon
-                        name={
-                          botMode || websiteConversation || sharedHistory ? "attachment" : "plus"
-                        }
-                      />
-                    </button>
-                    {controller.cameraAttachments ? (
-                      <>
-                        <input
-                          hidden
-                          type="file"
-                          accept="image/*"
-                          capture="environment"
-                          ref={cameraInput}
-                          onChange={(event) => {
-                            const input = event.currentTarget;
-                            void Promise.resolve(controller.addFiles(input.files)).finally(() => {
-                              input.value = "";
-                            });
-                          }}
-                        />
-                        <button
-                          className="icon-button attach-button"
-                          aria-label={translate("takePhoto")}
-                          title={translate("takePhoto")}
-                          disabled={
-                            controller.uploadBusy || connection !== "open" || controller.readOnly
-                          }
-                          onClick={() => cameraInput.current?.click()}
-                        >
-                          <WorkbenchIcon name="camera" />
-                        </button>
-                      </>
-                    ) : null}
-                    {/* A runtime picker is the model control; a second button that
-                        leaves the conversation for settings would only compete with it. */}
-                    {!hub || botMode
-                      ? null
-                      : (controller.modelSelector ?? (
-                          <button
-                            className="model-button model-settings-button"
-                            aria-label={translate("modelSettings")}
-                            title={translate("openModelSettings")}
-                            onClick={() => openSettings("models", "chat")}
-                          >
-                            <span>
-                              {defaultConnection
-                                ? connectionModelLabel(configuration, defaultConnection)
-                                : translate("configureModel")}
-                            </span>
-                            <WorkbenchIcon name="chevron" />
-                          </button>
-                        ))}
-                  </>
-                ) : null}
-                <span
-                  className="composer-run-status"
-                  role="status"
-                  data-state={
-                    bots?.awaiting
-                      ? undefined
-                      : blockingApprovals.length
-                        ? "waiting"
-                        : running
-                          ? "running"
-                          : undefined
-                  }
-                >
-                  {bots?.awaiting
-                    ? ""
-                    : controller.sendBlockedReason ||
-                      (controller.uncertain
-                        ? translate("checkingDelivery")
-                        : uploading
-                          ? controller.host === "desktop"
-                            ? translate("sending")
-                            : translate("uploadingAttachments")
-                          : blockingApprovals.length
-                            ? queuedCount
-                              ? translate("awaitingApprovalQueued", { count: queuedCount })
-                              : translate("awaitingApproval")
-                            : running
-                              ? queuedCount
-                                ? translate("processingQueued", { count: queuedCount })
-                                : queueing
-                                  ? translate("processingCanQueue")
-                                  : translate("processing")
-                              : approvals.length
-                                ? translate("questionsLater")
-                                : "")}
-                </span>
-                {controller.compaction?.message && (
-                  <span role="status">{controller.compaction.message}</span>
-                )}
-                <span className="composer-submit-group">
-                  {queueing ? (
-                    <button
-                      className="send queue composer-submit"
-                      aria-label={translate("addToQueue")}
-                      title={translate("addToQueueHelp")}
-                      onClick={send}
-                      disabled={sendDisabled}
-                    >
-                      <WorkbenchIcon name="queue" />
-                    </button>
-                  ) : null}
-                  {running ? (
-                    <button
-                      className="stop composer-submit"
-                      aria-label={translate("stop")}
-                      title={queuedCount ? translate("stopKeepsQueue") : translate("stop")}
-                      onClick={stop}
-                      disabled={connection !== "open"}
-                    >
-                      <WorkbenchIcon name="stop" />
-                    </button>
-                  ) : queueing ? null : (
-                    <button
-                      className="send composer-submit"
-                      aria-label={translate("send")}
-                      title={translate("send")}
-                      onClick={send}
-                      disabled={sendDisabled}
-                      data-idle={sendIdle}
-                    >
-                      <WorkbenchIcon name="send" />
-                    </button>
-                  )}
-                </span>
-              </div>
-            </footer>
+            <WorkbenchComposer
+              controller={controller}
+              websiteConversation={websiteConversation}
+              sharedHistory={sharedHistory}
+              narrow={narrow}
+              composerHistory={composerHistory}
+              fileTransfer={fileTransfer}
+              textareaRef={textareaRef}
+              approvals={approvals}
+              blockingApprovals={blockingApprovals}
+              attachments={attachments}
+              openModels={() => openSettings("models", "chat")}
+              resume={latest.resume}
+            />
             {!botMode && (
               <div className="composer-caption">
                 {!plainChat && !sharedHistory && (
