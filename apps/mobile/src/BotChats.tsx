@@ -8,6 +8,7 @@ import {
   botWaiting,
   botStamp,
   botTone,
+  botSpeaker,
   botNameLimit,
   botSize,
   matchingChats,
@@ -68,8 +69,8 @@ function Portrait({ people, size = 45 }: { people: BotPerson[]; size?: number })
   const side = multi ? (size - 8) / 2 : size;
   return (
     <View style={[styles.avatar, { width: size, height: size }]}>
-      {people.slice(0, 4).map(({ name, label }, i) => {
-        const [backgroundColor, color] = botTone(name);
+      {people.slice(0, 4).map(({ name, label, tone }, i) => {
+        const [backgroundColor, color] = botTone(name, tone);
         return (
           <View
             key={name + i}
@@ -229,7 +230,11 @@ function GroupSheet({
             renderItem={({ item }) => (
               <PersonRow
                 title={item.name}
-                people={item.members.map((name) => ({ name, label: labels.get(name) ?? name }))}
+                people={item.members.map((name) => ({
+                  name,
+                  label: labels.get(name) ?? name,
+                  tone: contacts.find((c) => c.name === name)?.tone,
+                }))}
                 caption={[
                   labels.get(item.lead),
                   item.members.length + t(" 人", " members"),
@@ -540,7 +545,10 @@ export function BotTaskBar({ chat, open }: { chat: BotChat; open(id: string): vo
           style={[ui.row, styles.taskBar]}
           onPress={() => open(row.sessionId)}
         >
-          <Portrait people={[{ name, label }]} size={26} />
+          <Portrait
+            people={[chat.people.find((p) => p.name === name) ?? { name, label }]}
+            size={26}
+          />
           <Text style={{ color: colors.text, maxWidth: 134 }} numberOfLines={1}>
             {chat.people.filter((p) => p.label === label).length > 1 ? label + " · " + name : label}
           </Text>
@@ -856,9 +864,8 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
         {show && children}
       </View>
     );
-  const person = receipt
-    ? { name: receipt.sender.profileName, label: receipt.sender.label }
-    : chat.people[0];
+  const person = botSpeaker(chat, receipt?.sender);
+  const target = receipt?.target && botSpeaker(chat, receipt.target);
   if (!person || (!receipt && item.type !== "agentMessage")) return <>{children}</>;
   return (
     <View style={styles.message}>
@@ -866,7 +873,7 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
       <View style={{ flexShrink: 1, gap: 4 }}>
         <Text style={ui.muted}>
           {person.label}
-          {receipt?.target ? " → " + receipt.target.label : ""}
+          {target ? " → " + target.label : ""}
           {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
         </Text>
         <View style={styles.bubble}>

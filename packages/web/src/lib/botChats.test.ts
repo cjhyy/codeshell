@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import type { BotCatalog, SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
 import {
   botListInfo,
+  botSpeaker,
+  botTone,
+  withBotTones,
   botMemberChat,
   botWaiting,
   chatMentions,
@@ -207,6 +210,27 @@ test("desktop-only contacts explain how to start while keeping existing private 
   const existing = find([row("existing", "other", 42)]);
   expect(existing.row?.sessionId).toBe("existing");
   expect(botListInfo(existing, (_zh, en) => en).preview).toBe("Chat existing");
+});
+
+test("the eight seats stay distinct and same-name receipts do not conflate two members", () => {
+  const actors = ["qa", "web", "lead", "design", "ops", "docs", "review", "support"].map(
+    (name) => ({
+      name,
+      label: name === "qa" || name === "web" ? "工程师" : name,
+    }),
+  );
+  const people = withBotTones(actors);
+  expect(withBotTones([...actors].reverse()).reverse()).toEqual(people);
+  expect(new Set(people.map(({ name, tone }) => botTone(name, tone)[0])).size).toBe(8);
+  expect(botSpeaker({ people }, { profileName: "qa", label: "工程师" })).toEqual({
+    ...people[0],
+    label: "工程师 · qa",
+  });
+  expect(botSpeaker({ people }, { profileName: "unknown", label: "工程师" })).toBeUndefined();
+  expect(botSpeaker({ people }, { profileName: "web", label: "工程师" })?.label).toBe(
+    "工程师 · web",
+  );
+  expect(botSpeaker({ people }, { profileName: "lead", label: "lead" })?.label).toBe("lead");
 });
 
 test("group details separate contact chats and their actual tasks, and show only the announced order", () => {

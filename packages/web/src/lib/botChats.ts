@@ -12,7 +12,7 @@ import {
   type SessionDirectoryEntry,
 } from "@cjhyy/code-shell-core/session-v2";
 
-export type BotPerson = { name: string; label: string };
+export type BotPerson = { name: string; label: string; tone?: number };
 export type BotTask = BotPerson & {
   row: SessionDirectoryEntry;
 };
@@ -117,7 +117,7 @@ export function botMemberChat(chats: readonly BotChat[], activeId?: string): Bot
       kind: "direct",
       parentGroup: { sessionId: group.row.sessionId, title: group.title },
       title: chats.find((c) => c.kind === "direct" && c.people[0]?.name === name)?.title ?? label,
-      people: [{ name, label }],
+      people: [group.people.find((p) => p.name === name) ?? { name, label }],
       row,
       history: [],
       enabled: true,
@@ -243,9 +243,12 @@ export function projectChats({
       !row.parentSessionId,
   );
   const chats: BotChat[] = [];
-  const contacts = new Map(catalog.contacts.map((c) => [c.name, c]));
+  const contacts = new Map(withBotTones(catalog.contacts).map((c) => [c.name, c]));
   const titles = contactLabels(catalog.contacts);
-  const person = (name: string): BotPerson => ({ name, label: contacts.get(name)?.label ?? name });
+  const person = (name: string): BotPerson => {
+    const contact = contacts.get(name);
+    return { name, label: contact?.label ?? name, tone: contact?.tone };
+  };
   const direct = new Map<string, SessionDirectoryEntry[]>();
   const participants = new Map<string, BotTask[]>();
   const leads = new Map<string, number>();
@@ -321,11 +324,11 @@ export function projectChats({
     );
     const roster =
       active && group
-        ? group.roster.map(({ profileName, label }) => ({ name: profileName, label }))
+        ? group.roster.map(({ profileName, label }) => ({ ...person(profileName), label }))
         : [
             ...(lead ? [person(lead)] : []),
             ...tasks
-              .map(({ name, label }) => ({ name, label }))
+              .map(({ name, label, tone }) => ({ name, label, tone }))
               .sort((a, b) => a.name.localeCompare(b.name)),
           ];
     chats.push({
@@ -334,7 +337,7 @@ export function projectChats({
       kind: "group",
       row,
       title: row.titleSource !== "custom" && active && group ? group.name : row.title,
-      people: roster,
+      people: withBotTones(roster),
       history: [row],
       enabled: true,
       active,
@@ -363,7 +366,9 @@ export function projectChats({
       key: "group:" + activeId,
       kind: "group",
       title: team?.name ?? draft?.title ?? "Bot",
-      people: team ? [team.lead, ...team.members.filter((p) => p !== team.lead)].map(person) : [],
+      people: team
+        ? withBotTones([team.lead, ...team.members.filter((p) => p !== team.lead)].map(person))
+        : [],
       stepCount: team && "stepCount" in team ? team.stepCount : undefined,
       history: [],
       enabled: canStartBot(start, catalog),
@@ -420,14 +425,46 @@ export const avatarPalette = [
   ["#d5e9e6", "#17695d"],
   ["#e8e1f8", "#694299"],
   ["#fae3d0", "#924e22"],
-  ["#dce9fb", "#2d5e9b"],
+  ["#d5eef4", "#145770"],
   ["#f6dee7", "#994763"],
-  ["#e3ebcd", "#586b26"],
+  ["#dceafe", "#285399"],
+  ["#faeaca", "#805510"],
+  ["#e3ebcd", "#4a621f"],
 ] as const;
-export function botTone(name: string) {
+function toneIndex(name: string) {
   let index = 0;
   for (const c of name) index = (index * 31 + c.charCodeAt(0)) >>> 0;
-  return avatarPalette[index % avatarPalette.length]!;
+  return index % avatarPalette.length;
+}
+export function botTone(name: string, tone?: number) {
+  return avatarPalette[tone ?? toneIndex(name)]!;
+}
+
+/** Reserve a distinct shade per seat, independent of arrival or selection
+ * order. Prefer the contact’s colour if it still fits this group. */
+export function withBotTones<T extends BotPerson>(people: readonly T[]) {
+  const byId = new Map(people.map((p) => [p.name, p.tone ?? toneIndex(p.name)]));
+  const used = new Set<number>();
+  for (const id of [...byId.keys()].sort()) {
+    if (used.size === avatarPalette.length) used.clear();
+    let tone = byId.get(id)!;
+    while (used.has(tone)) tone = (tone + 1) % avatarPalette.length;
+    used.add(tone);
+    byId.set(id, tone);
+  }
+  return people.map((p) => ({ ...p, tone: byId.get(p.name)! }));
+}
+
+/** Resolve a receipt only against its own chat. A repeated display name
+ * needs an explicit handle both in the bubble and on the routing line. */
+export function botSpeaker(
+  chat: BotTranscript,
+  actor?: { profileName: string; label: string },
+): BotPerson | undefined {
+  const person = actor ? chat.people.find((p) => p.name === actor.profileName) : chat.people[0];
+  if (!person) return;
+  const duplicate = chat.people.some((p) => p.name !== person.name && p.label === person.label);
+  return duplicate ? { ...person, label: person.label + " · " + person.name } : person;
 }
 export function botStamp(at: number, locale = "zh-CN") {
   const stamp = new Date(at);

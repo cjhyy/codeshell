@@ -10,6 +10,7 @@ import type { SessionClient } from "../session/client.js";
 import {
   botMemberChat,
   canStartBot,
+  withBotTones,
   projectChats,
   type BotDraft,
   type BotTranscript,
@@ -181,6 +182,10 @@ export function useBotChats({
 
   const group = detail?.value?.group;
   const library = catalog?.value ?? empty;
+  const groupContacts = useMemo(
+    () => withBotTones(library.contacts).filter((c) => !c.startOnDesktop),
+    [library.contacts],
+  );
   const chats =
     enabled && ready && projectId && hostId && client
       ? projectChats({
@@ -257,7 +262,7 @@ export function useBotChats({
     loading: enabled && ready && !catalog,
     failed: !!catalog?.error,
     library,
-    groupContacts: library.contacts.filter((c) => !c.startOnDesktop),
+    groupContacts,
     chats,
     current,
     input,

@@ -7,6 +7,7 @@ import {
   botWaiting,
   botStamp,
   botTone,
+  botSpeaker,
   chatMentions,
   contactLabels,
   groupChoice,
@@ -31,8 +32,8 @@ export function BotAvatar({ people }: { people: BotPerson[] }) {
   const actors = people.slice(0, 4);
   return (
     <span className="bc-avatar" aria-hidden="true" data-count={actors.length}>
-      {actors.map(({ name, label }, index) => {
-        const [background, color] = botTone(name);
+      {actors.map(({ name, label, tone }, index) => {
+        const [background, color] = botTone(name, tone);
         return (
           <span key={name + index} style={{ background, color }}>
             {Array.from(label.trim())[0]?.toLocaleUpperCase()}
@@ -154,7 +155,11 @@ function NewGroup({
               }}
             >
               <BotAvatar
-                people={team.members.map((name) => ({ name, label: labels.get(name) ?? name }))}
+                people={team.members.map((name) => ({
+                  name,
+                  label: labels.get(name) ?? name,
+                  tone: contacts.find((c) => c.name === name)?.tone,
+                }))}
               />
               <span>
                 <b>{team.name}</b>
@@ -422,7 +427,7 @@ export function BotTaskBar({ bots, open }: Go) {
           onClick={() => open(row.sessionId)}
           data-bot-waiting={name}
         >
-          <BotAvatar people={[{ name, label }]} />
+          <BotAvatar people={[chat.people.find((p) => p.name === name) ?? { name, label }]} />
           <span>
             {chat.people.filter((p) => p.label === label).length > 1 ? label + " · " + name : label}
           </span>
@@ -754,7 +759,8 @@ export function BotBubble({
     );
   }
   if (!exchange && item.type !== "agentMessage") return <>{children}</>;
-  const person = sender ? { name: sender.profileName, label: sender.label } : chat.people[0];
+  const person = botSpeaker(chat, sender);
+  const target = exchange?.target && botSpeaker(chat, exchange.target);
   if (!person) return <>{children}</>;
   const failed = exchange && ["failed", "denied", "cancelled"].includes(exchange.status);
   return (
@@ -763,7 +769,7 @@ export function BotBubble({
       <div>
         <small>
           {person.label}
-          {exchange?.target ? " → " + exchange.target.label : ""}
+          {target ? " → " + target.label : ""}
           {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
         </small>
         {exchange ? (
