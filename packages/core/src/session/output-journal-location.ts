@@ -85,6 +85,15 @@ function readBounded(fd: number, path: string, size: number): string {
   // mutations must still fail the ordinary integrity check.
   if (!named?.isFile()) invalid("Session metadata changed");
   if (named.dev !== opened.dev || named.ino !== opened.ino) throw new SessionMetadataReplaced();
+  // On macOS a lookup can resolve the old inode before rename and return
+  // its post-unlink ctime and link count. Require a fresh name lookup to
+  // prove a replacement. Never accept bytes from the unlinked descriptor.
+  if (named.nlink === 0n) {
+    const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (current?.isFile() && (current.dev !== opened.dev || current.ino !== opened.ino))
+      throw new SessionMetadataReplaced();
+    invalid("Session metadata changed");
+  }
   if (stampOutputFileStats(named) !== stampOutputFileStats(opened))
     invalid("Session metadata changed");
   return buffer.toString("utf8");

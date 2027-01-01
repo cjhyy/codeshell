@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type SessionRunFinalStatePatch } from "./session-manager.js";
 import { lockSync } from "../utils/lockfile.js";
+import * as locks from "../utils/lockfile.js";
 
 const tempDirs: string[] = [];
 
@@ -371,5 +372,131 @@ it("migrates a legacy Session cache scope from its complete purpose history on r
     cacheUsageVersion: 1,
     cumulativePromptTokens: 1000,
     cumulativeCacheReadTokens: 800,
+  });
+});
+
+describe("concurrent Session field writers", () => {
+  function fixture() {
+    const dir = mkdtempSync(join(tmpdir(), "session-field-writers-"));
+    tempDirs.push(dir);
+    const manager = new SessionManager(dir);
+    const other = new SessionManager(dir);
+    const { state } = manager.create(dir, "model", "provider", "shared");
+    manager.startSessionRun(state, "owner");
+    return { manager, other, dir, id: state.sessionId };
+  }
+
+  for (const takeover of [false, true]) {
+    it("merges against the locked state and checks the run owner, takeover=" + takeover, () => {
+      const { manager, other, id } = fixture();
+      const acquire = locks.lockSync;
+      let writes = 0;
+      let commits = 0;
+      let competing = false;
+      // Another process always wins the gap between a field read and the lock.
+      const hook = spyOn(locks, "lockSync").mockImplementation((file, opts) => {
+        if (!competing && file.endsWith("state.json")) {
+          competing = true;
+          try {
+            writes++;
+            if (takeover) other.startSessionRun(other.readSessionState(id)!, "next");
+            else other.updateSessionState(id, { title: "edit-" + writes, turnCount: 7 });
+          } finally {
+            competing = false;
+          }
+        }
+        return acquire(file, opts);
+      });
+      const persist = () =>
+        manager.updateSessionRunState(
+          id,
+          "owner",
+          (latest) => ({ turnCount: latest.turnCount + 1, status: "completed" }),
+          () => commits++,
+        );
+      try {
+        if (takeover) expect(persist).toThrow("run identity conflict");
+        else expect(persist()).toBe(3);
+      } finally {
+        hook.mockRestore();
+      }
+      expect(writes).toBe(1);
+      expect(commits).toBe(takeover ? 0 : 1);
+      expect(other.readSessionState(id)).toMatchObject(
+        takeover
+          ? { runId: "next", status: "active", turnCount: 0 }
+          : { runId: "owner", status: "completed", turnCount: 8, title: "edit-1" },
+      );
+    });
+  }
+
+  it("checks the observed incarnation even when the patch sets a new start time", () => {
+    const { manager, other, id } = fixture();
+    const startedAt = manager.readSessionState(id)!.startedAt + 1;
+    manager.updateSessionState(id, { startedAt });
+    const acquire = locks.lockSync;
+    const hook = spyOn(locks, "lockSync").mockImplementationOnce((file, opts) => {
+      other.updateSessionState(id, { startedAt: startedAt + 1, title: "new" });
+      return acquire(file, opts);
+    });
+    try {
+      expect(() => manager.updateSessionState(id, { title: "old" })).toThrow("Session replaced");
+    } finally {
+      hook.mockRestore();
+    }
+    expect(other.readSessionState(id)).toMatchObject({ title: "new", startedAt: startedAt + 1 });
+  });
+
+  it("adds auxiliary usage once on top of another writer's committed tokens", () => {
+    const { manager, other, id } = fixture();
+    const acquire = locks.lockSync;
+    const usage = (n: number) => ({ promptTokens: n, completionTokens: 0, totalTokens: n });
+    let competing = false;
+    const hook = spyOn(locks, "lockSync").mockImplementation((file, opts) => {
+      if (!competing && file.endsWith("state.json")) {
+        competing = true;
+        try {
+          other.recordAuxiliaryUsage(id, usage(30));
+        } finally {
+          competing = false;
+        }
+      }
+      return acquire(file, opts);
+    });
+    try {
+      const committed = manager.recordAuxiliaryUsage(id, usage(7));
+      expect(committed).toMatchObject({
+        tokenUsage: { totalTokens: 37 },
+        cumulativePromptTokens: 0,
+        stateRevision: 3,
+      });
+      expect(other.readSessionState(id)?.tokenUsage).toEqual(committed.tokenUsage);
+    } finally {
+      hook.mockRestore();
+    }
+  });
+
+  it("outlasts a burst of cross-process lock collisions but never waits on a local owner", () => {
+    const { manager, other, dir, id } = fixture();
+    const acquire = locks.lockSync;
+    let attempts = 0;
+    const hook = spyOn(locks, "lockSync").mockImplementation((file, opts) => {
+      if (++attempts <= 6) throw Object.assign(Error("busy"), { code: "ELOCKED" });
+      return acquire(file, opts);
+    });
+    try {
+      expect(manager.updateSessionState(id, { title: "kept" }, "owner")).toBe(2);
+      expect(attempts).toBe(7);
+      const release = acquire(join(dir, id, "state.json"), { realpath: false });
+      try {
+        expect(() => other.updateSessionState(id, { title: "lost" })).toThrow("lock contention");
+        expect(attempts).toBe(7);
+      } finally {
+        release();
+      }
+      expect(other.readSessionState(id)?.title).toBe("kept");
+    } finally {
+      hook.mockRestore();
+    }
   });
 });
