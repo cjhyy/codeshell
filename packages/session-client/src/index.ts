@@ -6,6 +6,7 @@ import type {
   SessionTurn,
   SessionV3Params,
   SessionV3Result,
+  TeamRunView,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   check,
@@ -23,7 +24,9 @@ import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import { address, type History, turnOrder } from "./history.js";
 import type { QueueAction, QueueSnapshot } from "./queue.js";
 import { RevokedSessions } from "./revoked.js";
+import { TeamRuns, type KnownTeamRun } from "./team-run.js";
 export { sessionApproval, type SessionApprovalAnswer } from "./approvals.js";
+export { TeamRunWatch, type KnownTeamRun } from "./team-run.js";
 export { QueueRetries } from "./queue-retries.js";
 export { SessionQueue, type QueueAction, type QueueItem, type QueueSnapshot } from "./queue.js";
 
@@ -71,6 +74,10 @@ export class SessionClient {
   private disposed = false;
   private listeners = new Set<() => void>();
   private queueListeners = new Map<string, Set<() => void>>();
+  private readonly teamListeners = new Set<(change: SessionDirectoryEntry | undefined) => void>();
+  private readonly teamRuns = new TeamRuns();
+  /** Connections whose Host has answered a team read, so that it knows the request. */
+  private readonly teamHosts = new WeakSet<Connection>();
   private sessions = new Map<string, Session>();
   private cache = new Map<string, History>();
   private directories = new Set<Directory>();
@@ -172,9 +179,12 @@ export class SessionClient {
             this.link?.deliver(event);
             if (event.method === "session-v2/session/upserted") {
               const row = event.params.session;
-              if (row.hostId === this.link?.hostId)
+              if (row.hostId === this.link?.hostId) {
                 for (const notify of this.queueListeners.get(row.sessionId) ?? []) notify();
-            }
+                for (const notify of [...this.teamListeners]) notify(row);
+              }
+            } else if (event.method === "session-v2/session/removed")
+              for (const notify of [...this.teamListeners]) notify(undefined);
           }
         },
         disconnected: () => {
@@ -265,6 +275,7 @@ export class SessionClient {
     for (const d of this.directories) d.close();
     this.cache.clear();
     this.inputs.clear();
+    this.teamRuns.retire(() => true);
     this.blocked.clear();
     this.deniedProjects.clear();
     this.hidden.clear();
@@ -283,6 +294,11 @@ export class SessionClient {
     this.disposed = true;
     this.unbind();
     this.listeners.clear();
+  }
+  /** Access to these leads or projects ended: drop what is known, and what is still being read. */
+  private retireBots(lost: (read: { projectId: string; sessionId?: string }) => boolean) {
+    for (const read of this.botReads) if (lost(read)) this.botReads.delete(read);
+    this.teamRuns.retire(lost);
   }
   private invalidate(id: string, keepUnanswered = false) {
     this.inputs.clear(id, keepUnanswered);
@@ -303,21 +319,21 @@ export class SessionClient {
   }
   /** The history goes. A message without an answer stays, or it would just vanish. */
   revoke(id: string) {
-    for (const read of this.botReads) if (read.sessionId === id) this.botReads.delete(read);
+    this.retireBots((read) => read.sessionId === id);
     this.blocked.add(id);
     this.forget(id, true);
     for (const d of this.directories) d.drop(id);
     this.changed();
   }
   private removed(id: string) {
-    for (const read of this.botReads) if (read.sessionId === id) this.botReads.delete(read);
+    this.retireBots((read) => read.sessionId === id);
     // Visibility can be lost temporarily. A future authorized open may
     // start again, but cannot reuse any previous snapshot or pending data.
     this.hidden.add(id);
     this.forget(id);
   }
   private denyProject(projectId: string) {
-    for (const read of this.botReads) if (read.projectId === projectId) this.botReads.delete(read);
+    this.retireBots((read) => read.projectId === projectId);
     this.deniedProjects.add(projectId);
     const ids = this.inputs.projectSessions(projectId);
     for (const reader of this.readers) if (reader.projectId === projectId) ids.add(reader.id);
@@ -350,7 +366,7 @@ export class SessionClient {
   retainProjects(projects: Iterable<string>) {
     const scope = new Set(projects);
     this.scope = scope;
-    for (const read of this.botReads) if (!scope.has(read.projectId)) this.botReads.delete(read);
+    this.retireBots((read) => !scope.has(read.projectId));
     this.quickChats.retainProjects(scope);
     const ids = new Set<string>();
     const outside = new Set([...this.projectsSeen].filter((p) => !scope.has(p)));
@@ -495,6 +511,28 @@ export class SessionClient {
       cancel();
       group.delete(notify);
       if (!group.size) this.queueListeners.delete(sessionId);
+    };
+  }
+  /** Directory updates after which the record of this lead's team can read differently. */
+  observeTeam(lead: SessionDirectoryEntry, notify: () => void) {
+    const listen = (change: SessionDirectoryEntry | undefined) => {
+      if (change?.sessionId !== lead.sessionId) {
+        // A member came or went. Its ordinary activity says nothing about the team.
+        const hidden = this.teamRuns.get(lead)?.members.some((m) => m.state === "unavailable");
+        if (change && (!hidden || change.team?.id !== lead.team?.id)) return;
+      }
+      notify();
+    };
+    this.teamListeners.add(listen);
+    let cancel: () => void;
+    const tick = () => {
+      cancel = this.options.clock.schedule(5000, tick);
+      if (this.active && this.link && !this.link.push(true)) notify();
+    };
+    cancel = this.options.clock.schedule(5000, tick);
+    return () => {
+      cancel();
+      this.teamListeners.delete(listen);
     };
   }
   /** Only a live work Session can offer writer recovery. CLI rooms have
@@ -670,7 +708,7 @@ export class SessionClient {
     projectId: string,
     sessionId: string | undefined,
     read: (request: (
-      params: { kind: "catalog"; offset: number; revision?: string } | { kind: "group"; sessionId: string; relayFor?: { teamId: string; sessionId: string } },
+      params: { kind: "catalog"; offset: number; revision?: string } | { kind: "run"; sessionId: string; before?: string } | { kind: "group"; sessionId: string; relayFor?: { teamId: string; sessionId: string } },
     ) => Promise<SessionV3Result<"session-v2/sessions/bots">>) => Promise<T>,
   ): Promise<T> {
     const c = this.connection();
@@ -738,6 +776,40 @@ export class SessionClient {
         "Wrong group");
       return result;
     });
+  }
+  /** The last answer of `teamRun` on this access binding. Undefined before the first one. */
+  knownTeamRun(row: SessionDirectoryEntry): KnownTeamRun {
+    return this.teamRuns.get(row);
+  }
+  /**
+   * The Host's record of this lead's team. Null when it has none, or is too old
+   * to keep one. `before` is a prior answer's cursor and reads older orders.
+   */
+  async teamRun(row: SessionDirectoryEntry, before?: string): Promise<TeamRunView | null> {
+    const c = this.connection();
+    const { projectId, sessionId, team, hostId } = row;
+    check(hostId === c.hostId && team?.role === "lead" &&
+      !row.parentSessionId && row.archivedAt === undefined, "Invalid team");
+    const run = await this.readBots(projectId, sessionId, async (request) => {
+      try {
+        const result = await request({ kind: "run", sessionId, ...(before && { before }) });
+        check(result.kind === "run" && result.sessionId === sessionId && result.teamId === team.id,
+          "Wrong team");
+        this.teamHosts.add(c);
+        return result.run;
+      } catch (error) {
+        if (c === this.link && code(error) === -32010) {
+          this.retireBots((read) => read.sessionId === sessionId);
+          this.changed();
+        }
+        // An older Host refuses the unknown kind as invalid, or the whole method.
+        const old = code(error) === -32602 || code(error) === -32601;
+        if (old && !before && !this.teamHosts.has(c)) return null;
+        throw error;
+      }
+    });
+    if (!before && this.teamRuns.set(row, run)) this.changed();
+    return run;
   }
   async projects() {
     const c = this.connection();
