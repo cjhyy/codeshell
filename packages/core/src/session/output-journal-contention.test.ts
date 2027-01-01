@@ -67,7 +67,7 @@ for (const persistent of [false, true])
   });
 
 for (const phase of ["admission", "append"] as const)
-  test(`a burst of state writes in another Node process does not poison journal ${phase}`, async () => {
+  test(`a slow state commit in another Node process does not poison journal ${phase}`, async () => {
     const f = fixture();
     const events: unknown[] = [];
     const wrapped = buildWrappedOnStream({
@@ -92,7 +92,7 @@ for (const phase of ["admission", "append"] as const)
       const fs = require('node:fs');
       fs.writeSync(1, 'ready');
       while (!fs.existsSync(process.argv[3])) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,200);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,${phase === "admission" ? 650 : 200});
       unlock(); process.exit(0);
     `,
         module,

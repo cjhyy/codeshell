@@ -29,7 +29,9 @@ import { replaceFileAtomically } from "../utils/file-mutex.js";
 
 const stateCommitted = channel("codeshell.session.state-committed");
 const SESSION_STATE_LOCK_STALE_MS = 10_000;
-const PUBLICATION_LOCK_WAIT_MS = 500;
+// Allow for slow fsync while another process holds the same lease on a
+// busy volume. Bound synchronous publication well below the stale interval.
+const PUBLICATION_LOCK_WAIT_MS = 1_500;
 /** Lock retry delays; CAS loops also make `length + 1` attempts. */
 export const SESSION_STATE_LOCK_RETRY_DELAYS_MS = [5, 10, 20, 40] as const;
 const syncSleepCell = new Int32Array(new SharedArrayBuffer(4));
@@ -118,10 +120,12 @@ export function acquireStateLock(
         if (code !== "ELOCKED" && code !== "EEXIST") throw err;
       }
     }
+    // Back off during a long flush to limit filesystem work by waiters.
+    const jitterWindow = attempt < 16 ? 4 : 16;
     const delay =
       deadline === undefined
         ? SESSION_STATE_LOCK_RETRY_DELAYS_MS[attempt]
-        : Math.min(deadline - performance.now(), 1 + Math.floor(Math.random() * 4));
+        : Math.min(deadline - performance.now(), 1 + Math.floor(Math.random() * jitterWindow));
     if (delay === undefined || delay <= 0) return undefined;
     sleepSync(delay);
   }
