@@ -140,7 +140,7 @@ export function Workbench({
   const botChat = botMode && bots.current;
   const chooseBot = botMode && !botChat && !bots.awaiting;
   const feed = controller.sessionFeed;
-  const receipts = botChat ? botChat.receipts : undefined;
+  const receipts = bots?.transcript?.receipts;
   const feedRows = React.useMemo(() => feed && hubSessionRows(feed, receipts), [feed, receipts]);
   const composerHistory = useComposerHistory(
     JSON.stringify([controller.workspaceKey, activeId]),

@@ -172,6 +172,11 @@ export async function checkPairedBots({
       await page.locator("[data-bot-mode] .composer textarea:visible").waitFor();
       assert.equal(await box.inputValue(), unsent);
       assert(await button("发送").isDisabled());
+      assert.equal(await page.locator(".turn-line:visible").count(), 0);
+      assert.doesNotMatch(
+        await page.locator(".messages").innerText(),
+        /Reply to message session-message-/,
+      );
       await shot("offline");
     });
     await button("选择回复成员").waitFor({ timeout: 30000 });
@@ -284,9 +289,19 @@ async function verifyExpo({
       await phone.getByPlaceholder("连接恢复后可发送").waitFor();
       assert.equal(await editor.inputValue(), "@" + roles.web + " ");
       assert(await button("发送").isDisabled());
+      assert.doesNotMatch(
+        await phone.locator("body").innerText(),
+        /Reply to message session-message-|DeepSeek V4/,
+      );
       await capture("offline");
     });
     await button("选择回复成员").waitFor({ timeout: 30000 });
+    assert.equal(await editor.inputValue(), "@" + roles.web + " ");
+    await button("返回").click();
+    await phone.getByText("[草稿]", { exact: false }).first().waitFor();
+    await capture("saved");
+    await button("注册体验优化").click();
+    await editor.waitFor();
     assert.equal(await editor.inputValue(), "@" + roles.web + " ");
     await editor.fill("");
     await button("返回").click();

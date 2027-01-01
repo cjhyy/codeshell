@@ -1,6 +1,6 @@
 import React from "react";
 import { BotBubble } from "./BotWorkspace.js";
-import type { BotChat } from "../src/lib/botChats.js";
+import type { BotTranscript } from "../src/lib/botChats.js";
 import { HubItemView, type HubItemContext } from "./HubItemView.js";
 import { stepsLine, turnLine } from "../src/session/client.js";
 import type { HubSessionRow } from "./hub-session/rows.js";
@@ -147,7 +147,7 @@ export function HubSessionTranscript({
   onOpenFile,
 }: {
   feed: HubSessionFeed;
-  bot?: BotChat;
+  bot?: BotTranscript;
   /** The windowed rows of `hubSessionRows(feed)`. */
   rows: readonly HubSessionRow[];
   /** Workspace and conversation; any change remounts every row and drops late replies. */

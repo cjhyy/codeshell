@@ -11,6 +11,7 @@ export function useBotDraftList<T extends BotChats | undefined>(
   bots: T,
   key: string | undefined,
   canMove: (key: string) => boolean,
+  hasDraft: (row: NonNullable<BotChat["row"]>) => boolean = (row) => canMove(row.sessionId),
 ): T {
   const index = useRef(new Map<string, Saved>());
   const registered = new Set(bots?.rows.map((row) => row.sessionId));
@@ -60,7 +61,13 @@ export function useBotDraftList<T extends BotChats | undefined>(
     claimed.add(chat.key);
     resumed.push({ ...chat, active: false, resumeKey: stored });
   }
-  return resumed.length
-    ? { ...bots, chats: [...resumed, ...bots.chats.filter((row) => !claimed.has(row.key))] }
-    : bots;
+  const chats = resumed.length
+    ? [...resumed, ...bots.chats.filter((row) => !claimed.has(row.key))]
+    : bots.chats;
+  return {
+    ...bots,
+    chats: chats.map((chat) =>
+      chat.row && hasDraft(chat.row) ? { ...chat, hasDraft: true } : chat,
+    ),
+  };
 }

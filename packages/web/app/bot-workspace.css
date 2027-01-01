@@ -252,6 +252,9 @@ button.bc-note {
 .bc-row small[data-running="true"] {
   color: var(--bc-green);
 }
+.bc-row .bc-draft {
+  color: var(--danger);
+}
 .bc-meta {
   color: var(--muted);
   font-size: 11px;

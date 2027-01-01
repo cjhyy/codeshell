@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { BotCatalog, SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
 import {
+  botListInfo,
   botMemberChat,
   botWaiting,
   chatMentions,
@@ -166,4 +167,27 @@ test("a pending group request opens only its listed member, never a private chat
     expect(botMemberChat(hidden, "member")).toBeUndefined();
     expect(botWaiting(hidden.find((c) => c.kind === "group")!)).toHaveLength(0);
   }
+});
+
+test("a group's caption includes its live member work without losing the draft marker", () => {
+  const t = (_zh: string, en: string) => en;
+  const [chat] = projectChats({ ...source, rows: [lead, { ...member, runState: "running" }] });
+  expect(botListInfo({ ...chat!, hasDraft: true }, t)).toMatchObject({
+    pending: 0,
+    running: true,
+    hasDraft: true,
+    preview: "Replying…",
+  });
+  const [waiting] = projectChats({
+    ...source,
+    rows: [
+      { ...lead, pendingApprovals: 1 },
+      { ...member, pendingQuestions: 2, runState: "running" },
+    ],
+  });
+  expect(botListInfo(waiting!, t)).toMatchObject({
+    pending: 3,
+    running: false,
+    preview: "Needs your attention",
+  });
 });

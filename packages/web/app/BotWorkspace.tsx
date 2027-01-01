@@ -3,7 +3,7 @@ import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v
 import {
   botNameLimit,
   botSize,
-  botPending,
+  botListInfo,
   botWaiting,
   botStamp,
   botTone,
@@ -13,6 +13,7 @@ import {
   matchingChats,
   templateChoice,
   type BotChat,
+  type BotTranscript,
   type BotFilter,
   type BotPerson,
 } from "../src/lib/botChats.js";
@@ -335,21 +336,7 @@ export function BotList({ bots, start, open }: Go) {
         )}
         {shown.map((chat) => {
           const row = chat.row;
-          const pending =
-            botPending(row) + botWaiting(chat).reduce((n, member) => n + botPending(member.row), 0);
-          const preview = pending
-            ? t("等待你处理", "Needs your attention")
-            : chat.draft
-              ? chat.resumeKey
-                ? t("草稿", "Draft")
-                : t("新对话", "New chat")
-              : row?.runState === "running"
-                ? t("正在回复…", "Replying…")
-                : chat.preview ||
-                  chat.description ||
-                  (chat.kind === "group"
-                    ? chat.people.map((p) => p.label).join(" · ")
-                    : "@" + chat.people[0]!.name);
+          const { pending, running, hasDraft, preview } = botListInfo(chat, t);
           return (
             <button
               key={chat.key}
@@ -369,7 +356,10 @@ export function BotList({ bots, start, open }: Go) {
               <BotAvatar people={chat.people} />
               <span>
                 <b>{chat.title}</b>
-                <small data-running={row?.runState === "running"}>{preview}</small>
+                <small data-running={running}>
+                  {hasDraft && <span className="bc-draft">[{t("草稿", "Draft")}] </span>}
+                  {preview}
+                </small>
               </span>
               {row && (
                 <span className="bc-meta">
@@ -677,12 +667,19 @@ export function BotBubble({
   children,
 }: {
   item: SessionItem;
-  chat: BotChat;
+  chat: BotTranscript;
   children: React.ReactNode;
 }) {
   const t = useCopy();
   const exchange = chat.receipts && teamExchange(item, chat.receipts);
   const sender = exchange?.sender;
+  if (!exchange && item.type === "subAgent" && item.agentId?.startsWith("session-message-"))
+    return (
+      <details className="bc-process">
+        <summary>{t("成员任务记录", "Member task details")}</summary>
+        {children}
+      </details>
+    );
   if (
     !exchange &&
     item.type === "toolCall" &&
@@ -718,7 +715,7 @@ export function BotBubble({
         {exchange ? (
           <div className="bc-exchange" data-kind={exchange.status}>
             {failed && <strong>{t("未完成", "Not completed")}</strong>}
-            {exchange.body}
+            {exchange.body || (!failed && t("成员已回复", "Member replied"))}
             {exchange.immediate && (
               <p>
                 {exchange.target?.label} {exchange.immediate}

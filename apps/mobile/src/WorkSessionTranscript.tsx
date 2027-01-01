@@ -157,6 +157,7 @@ function SessionBody({
   latest?: ShowLatest;
 }) {
   const { t } = usePhoneLanguage();
+  const bot = useContext(BotContext);
   const screen = workScreen(selection);
   const state = selection?.session;
   const first = selection?.firstInput;
@@ -169,6 +170,7 @@ function SessionBody({
       <FlatList
         testID="work-session-transcript"
         inverted
+        contentContainerStyle={bot && styles.botHistory}
         data={[first]}
         keyExtractor={(input) => input.clientMessageId}
         renderItem={({ item }) => <PendingInput input={item} verify={inputs?.verify} />}
@@ -271,7 +273,7 @@ function Turns({
         ref={list}
         testID="work-session-transcript"
         inverted
-        contentContainerStyle={{ paddingVertical: 8 }}
+        contentContainerStyle={bot ? styles.botHistory : { paddingVertical: 8 }}
         data={rows}
         keyExtractor={(row) => row.key}
         // Both would correct the same change.
@@ -601,6 +603,8 @@ function GroupLine({
 const styles = StyleSheet.create({
   notice: { gap: 8, padding: 12 },
   row: { paddingHorizontal: 16, paddingVertical: 7 },
+  // The list is inverted. Anchor short chats at the top of the screen.
+  botHistory: { paddingVertical: 8, flexGrow: 1, justifyContent: "flex-end" },
   owner: { alignItems: "flex-end" },
   bubble: {
     maxWidth: "92%",

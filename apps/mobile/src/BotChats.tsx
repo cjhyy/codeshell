@@ -4,7 +4,7 @@ import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
 import { type BotChats, type BotStartAction } from "@codeshell/web/hooks/useBotChats";
 import {
-  botPending,
+  botListInfo,
   botWaiting,
   botStamp,
   botTone,
@@ -17,6 +17,7 @@ import {
   templateChoice,
   type BotPerson,
   type BotChat,
+  type BotTranscript,
   type BotFilter,
 } from "@codeshell/web/lib/botChats";
 import { usePhoneLanguage } from "./phone-language";
@@ -99,6 +100,7 @@ function PersonRow({
   people,
   title,
   caption,
+  hint,
   end,
   checked,
   disabled,
@@ -107,7 +109,8 @@ function PersonRow({
 }: {
   people: BotPerson[];
   title: string;
-  caption?: string;
+  caption?: ReactNode;
+  hint?: string;
   end?: ReactNode;
   checked?: boolean;
   active?: boolean;
@@ -120,6 +123,7 @@ function PersonRow({
       disabled={disabled}
       accessibilityState={{ disabled, checked, selected: active }}
       accessibilityLabel={title}
+      accessibilityHint={hint}
       style={({ pressed }) => [
         styles.row,
         active && styles.highlight,
@@ -424,25 +428,19 @@ export function BotList({
         }
         renderItem={({ item: chat }) => {
           const row = chat.row;
-          const awaiting =
-            botPending(row) + botWaiting(chat).reduce((n, member) => n + botPending(member.row), 0);
+          const { pending: awaiting, running, hasDraft, preview } = botListInfo(chat, t);
+          const badge = hasDraft ? t("草稿", "Draft") : "";
           return (
             <PersonRow
               people={chat.people}
               title={chat.title}
               disabled={!chat.enabled && !row}
+              hint={[badge, preview].filter(Boolean).join(" · ")}
               caption={
-                awaiting
-                  ? t("等待你处理", "Needs your attention")
-                  : chat.draft
-                    ? chat.resumeKey
-                      ? t("草稿", "Draft")
-                      : t("新对话", "New chat")
-                    : row?.runState === "running"
-                      ? t("正在回复…", "Replying…")
-                      : chat.preview ||
-                        chat.description ||
-                        chat.people.map((p) => p.label).join(" · ")
+                <>
+                  {hasDraft && <Text style={{ color: colors.err }}>[{badge}] </Text>}
+                  <Text style={running ? { color: colors.ok } : undefined}>{preview}</Text>
+                </>
               }
               end={
                 row && (
@@ -729,7 +727,7 @@ export function BotMentions({
   );
 }
 
-export const BotContext = createContext<BotChat | undefined>(undefined);
+export const BotContext = createContext<BotTranscript | undefined>(undefined);
 export function BotWelcome({ chat }: { chat: BotChat }) {
   const t = useCopy();
   return (
@@ -756,6 +754,22 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
   const [show, details] = useState(false);
   if (!chat) return <>{children}</>;
   const receipt = chat.receipts && teamExchange(item, chat.receipts);
+  if (!receipt && item.type === "subAgent" && item.agentId?.startsWith("session-message-"))
+    return (
+      <View style={{ paddingHorizontal: 16 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: show }}
+          onPress={() => details(!show)}
+          style={{ minHeight: 44, justifyContent: "center" }}
+        >
+          <Text style={ui.muted}>
+            {show ? t("收起记录", "Hide details") : t("成员任务记录", "Member task details")}
+          </Text>
+        </Pressable>
+        {show && children}
+      </View>
+    );
   const person = receipt
     ? { name: receipt.sender.profileName, label: receipt.sender.label }
     : chat.people[0];
@@ -776,7 +790,7 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
                 <Text style={{ color: colors.err }}>{t("未完成", "Not completed")}</Text>
               )}
               <Text selectable style={ui.chatText}>
-                {receipt.body}
+                {receipt.body || (receipt.status === "reply" && t("成员已回复", "Member replied"))}
               </Text>
               {!!receipt.immediate && (
                 <Text selectable style={ui.chatText}>

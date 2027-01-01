@@ -37,10 +37,15 @@ export type BotChat = {
   stepCount?: number;
   preview?: string;
   draft?: BotStart;
+  /** Presence only. The text and files never leave the device's draft store. */
+  hasDraft?: boolean;
   /** Local draft bucket, never sent as a Session identifier. */
   resumeKey?: string;
 };
 
+/** Only presentation data for already held messages. No directory rows,
+ * drafts, member controls or implicit permission to open a conversation. */
+export type BotTranscript = Pick<BotChat, "people" | "receipts">;
 export type BotFilter = "all" | "direct" | "group";
 export type BotDraft = { sessionId: string; projectId: string; start: BotStart };
 export const botNameLimit = DIGITAL_HUMAN_TEAM_NAME_LIMIT;
@@ -59,6 +64,32 @@ export function botPending(row?: SessionDirectoryEntry) {
 
 export function botWaiting(chat: BotChat) {
   return chat.tasks?.filter((task) => botPending(task.row) > 0) ?? [];
+}
+
+/** The same list caption and pending count in the browser and on a phone.
+ * A lead can be idle while a member is still replying. */
+export function botListInfo(chat: BotChat, t: (zh: string, en: string) => string) {
+  const pending =
+    botPending(chat.row) + (chat.tasks?.reduce((sum, task) => sum + botPending(task.row), 0) ?? 0);
+  const running =
+    !pending &&
+    (chat.row?.runState === "running" ||
+      !!chat.tasks?.some((task) => task.row.runState === "running"));
+  const hasDraft = !!(chat.hasDraft || chat.resumeKey);
+  const preview = pending
+    ? t("等待你处理", "Needs your attention")
+    : running
+      ? t("正在回复…", "Replying…")
+      : chat.draft
+        ? hasDraft
+          ? ""
+          : t("新对话", "New chat")
+        : chat.preview ||
+          chat.description ||
+          (chat.kind === "group"
+            ? chat.people.map((p) => p.label).join(" · ")
+            : "@" + chat.people[0]?.name);
+  return { pending, running, hasDraft, preview };
 }
 
 export function botMemberChat(chats: readonly BotChat[], activeId?: string): BotChat | undefined {

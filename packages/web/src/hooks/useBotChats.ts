@@ -7,7 +7,7 @@ import {
   type SessionDirectoryEntry,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionClient } from "../session/client.js";
-import { botMemberChat, projectChats, type BotDraft } from "../lib/botChats.js";
+import { botMemberChat, projectChats, type BotDraft, type BotTranscript } from "../lib/botChats.js";
 import { remotePlatform } from "../lib/platform.js";
 
 const empty: BotCatalog = { contacts: [], teams: [] };
@@ -47,10 +47,18 @@ export function useBotChats({
   const epoch = client?.authorityEpoch;
   const hello = client?.hello;
   const hostId = hello?.hostId;
-  // A lost wire removes the hello before a new one arrives. Only keep
-  // the navigation preference and the open composer's shape for this
-  // authority. Never retain a roster or use this as a binding for input.
-  const last = useRef<{ epoch: symbol; pref: string; chatId?: string } | undefined>(undefined);
+  // A lost wire removes the hello before a new one arrives. Keep the
+  // composer and attribution of already displayed messages on the same
+  // authority. This has no directory rows and cannot be used for input.
+  const last = useRef<
+    | {
+        epoch: symbol;
+        pref: string;
+        chatId?: string;
+        transcript?: BotTranscript;
+      }
+    | undefined
+  >(undefined);
   const previous = epoch && last.current?.epoch === epoch ? last.current : undefined;
   const pref = hostId ? preference + "." + hostId : previous?.pref;
   const saved = useMemo(() => !!pref && preferenceFor(pref), [pref, client]);
@@ -181,10 +189,18 @@ export function useBotChats({
       : [];
   const current = chats.find((chat) => chat.active) ?? botMemberChat(chats, activeId);
   const awaiting = enabled && !ready && !!activeId && previous?.chatId === activeId;
+  const transcript: BotTranscript | undefined = current
+    ? { people: current.people, receipts: current.receipts }
+    : awaiting && !hello && !client?.isRevoked(activeId)
+      ? previous.transcript
+      : awaiting
+        ? { people: [] }
+        : undefined;
   useLayoutEffect(() => {
     if (!epoch || !pref) last.current = undefined;
-    else if (ready || !awaiting) last.current = { epoch, pref, chatId: current && activeId };
-  }, [epoch, pref, ready, awaiting, !!current, activeId]);
+    else if (ready || !awaiting)
+      last.current = { epoch, pref, chatId: current && activeId, transcript };
+  });
   const unavailable = detail?.value?.unavailable ?? [];
   const loadingGroup = !!selected && !detail;
   const legacyGroup = !!selected && !group && !loadingGroup;
@@ -198,6 +214,7 @@ export function useBotChats({
   return {
     enabled,
     awaiting,
+    transcript,
     epoch,
     activeId,
     hostId,

@@ -1,5 +1,6 @@
 import { BotList, BotContext, BotInfo, BotTaskBar, BotMentions, BotWelcome } from "./BotChats";
 import type { BotStart } from "@cjhyy/code-shell-core/session-v2";
+import { workDraftKey } from "@codeshell/web/hooks/mobileSessionReads";
 import { useBotDraftList } from "@codeshell/web/hooks/useBotDraftList";
 import type { BotStartAction } from "@codeshell/web/hooks/useBotChats";
 import { initialHome, scopeOf, type HomeFilter } from "./session-home";
@@ -394,10 +395,18 @@ export function RemoteScreen({
   const chatVisible = place === "computer" && tab === "chat" && view === "chat";
   const draftTarget = read?.draftTarget?.sessionId === sessionId ? read?.draftTarget : undefined;
   const draftKey = draftTarget?.key;
-  const botList = useBotDraftList(app.bots, draftKey, (key) => {
+  const localBotDraft = (key: string) => {
     const entry = drafts.current.get(key);
     return !!entry && entry.canMoveToReplacement && !entry.deliveryUncertain && !entry.empty;
-  });
+  };
+  const botList = useBotDraftList(
+    app.bots,
+    draftKey,
+    localBotDraft,
+    (row) =>
+      !!authority &&
+      localBotDraft(workDraftKey(authority, row.projectId, row.workspace?.root, row.sessionId)),
+  );
   const sourceDraft =
     moveTo && selection?.draftKey ? drafts.current.get(selection.draftKey) : undefined;
   const pendingDraft =
@@ -2245,7 +2254,7 @@ function ChatView({
       {bot && selectedRead?.phase === "fresh" && !composer.sending ? (
         <BotWelcome chat={bot} />
       ) : (
-        <BotContext.Provider value={bot}>
+        <BotContext.Provider value={bots?.transcript}>
           <WorkSessionTranscript
             key={sessionId}
             read={read}
