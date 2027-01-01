@@ -1658,7 +1658,7 @@ export function Workbench({
                 disabled={controller.readOnly}
                 rows={narrow || botMode ? 1 : 2}
                 placeholder={
-                  botMode && !queueing
+                  botMode
                     ? language === "en"
                       ? "Message"
                       : "输入消息"

@@ -373,6 +373,11 @@
   top: 3px;
   left: 0;
 }
+[data-bot-chat]
+  [data-turn-id]:is([data-turn-status="completed"], [data-turn-status="inProgress"])
+  > [data-turn-totals] {
+  display: none;
+}
 [data-bot-chat] [data-turn-totals] {
   font-size: 10px;
   opacity: 0.8;

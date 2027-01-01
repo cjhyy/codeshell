@@ -422,12 +422,22 @@ const Turn = memo(function Turn({
     if (expanded && !others.some((other) => next.has(groupKey(turn.turnId, other))))
       return run(read.collapse(turn.turnId));
   };
-  const summary = turnSummary(turn, t, turnStatusLine(view, t));
+  const bot = useContext(BotContext);
+  const summary = bot
+    ? turn.stats.backgroundRunning
+      ? t("workTurnBackground", { count: turn.stats.backgroundRunning })
+      : undefined
+    : turnSummary(turn, t, turnStatusLine(view, t));
   const changed = turn.stats.changedFiles;
   const shared = { read, sessionId, hostId, openFile, openSubagent };
   return (
     <RowAnchorContext.Provider value={place}>
       <View ref={row} collapsable={false}>
+        {first && turn.trigger === "hostMessage" && (
+          <Text style={[ui.muted, { textAlign: "right", paddingHorizontal: 16 }]}>
+            {t("incomingTask")}
+          </Text>
+        )}
         {first && <WorkItem item={first} {...shared} />}
         {(missing > 0 || unplaced) && (
           <GroupLine
@@ -471,7 +481,7 @@ const Turn = memo(function Turn({
           </Text>
         )}
         {!turn.error &&
-          !turn.model &&
+          (!turn.model || !!bot) &&
           (turn.status === "failed" || turn.status === "interrupted") && (
             <Text style={[styles.row, ui.muted]}>
               {t(turn.status === "failed" ? "workTurnFailed" : "workTurnInterrupted")}

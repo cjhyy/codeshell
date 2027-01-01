@@ -815,3 +815,14 @@ button.bc-note {
 .bc-waiting button:focus-visible {
   outline: 2px solid var(--bc-green);
 }
+
+.incoming-task {
+  align-self: flex-end;
+  margin-right: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+.shell[data-bot-mode] .incoming-task {
+  margin-bottom: -16px;
+}

@@ -718,6 +718,7 @@ const messages = {
   messageCodex: ["给 Codex 发消息", "Message Codex"],
   messageClaude: ["给 Claude Code 发消息", "Message Claude Code"],
   botMessage: ["输入消息", "Message"],
+  incomingTask: ["转入的任务", "Incoming task"],
   botDirect: ["单聊", "Direct chat"],
   botMembers: ["{count} 人群聊", "Group of {count}"],
   messageCodeshell: ["给 CodeShell 发消息", "Message CodeShell"],

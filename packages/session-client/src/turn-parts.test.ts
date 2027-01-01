@@ -111,3 +111,43 @@ test("the to-do list reads below the last steps, wherever it was written", () =>
   const parts = turnParts(turn(), [step(1), list, step(3), say(4, "A"), step(5), say(6, "B")]);
   expect(shape(parts)).toEqual(["s1×2", "m4", "s5×1", "s2", "m6"]);
 });
+
+test("a displayed dispatch splits an indexed group without also counting it as hidden work", () => {
+  const summary = turn({
+    itemsView: "summary",
+    steps: { through: 8, groups: [group(2, 3), group(6, 1)] },
+    stats: { operations: 4, subAgents: 0, backgroundRunning: 0, byType: { commandExecution: 4 } },
+  });
+  const items = [say(1, "A"), step(2), step(3), step(4), say(5, "B"), step(6), say(7, "C")];
+  const lifted = (item: SessionItem) =>
+    item.ordinal === 3 || item.ordinal === 6 ? ("entry" as const) : undefined;
+  expect(shape(turnParts(summary, items, lifted))).toEqual([
+    "m1",
+    "s2×1",
+    "s3",
+    "s4×1",
+    "m5",
+    "s6",
+    "m7",
+  ]);
+  expect(shape(turnParts(summary, items))).toEqual(["m1", "s2×3", "m5", "s6×1", "m7"]);
+  const partial = turnParts(
+    summary,
+    items.filter((i) => i.ordinal !== 2),
+    lifted,
+  );
+  expect(shape(partial)).toEqual(["m1", "s2×1", "s3", "s4×1", "m5", "s6", "m7"]);
+  expect(partial[1]).toMatchObject({ partial: true, byType: { commandExecution: 1 } });
+  const older = { ...summary, steps: undefined };
+  expect(unplacedSteps(older, turnParts(older, items, lifted))).toBe(false);
+  expect(
+    unplacedSteps(
+      older,
+      turnParts(
+        older,
+        items.filter((i) => i.ordinal !== 4),
+        lifted,
+      ),
+    ),
+  ).toBe(true);
+});

@@ -196,6 +196,13 @@ export function HubSessionTranscript({
         const key = `${generation}:${row.id}`;
         switch (row.kind) {
           case "item":
+            if (row.incoming)
+              return (
+                <React.Fragment key={key}>
+                  <small className="incoming-task">{t("incomingTask")}</small>
+                  <HubItemView item={row.item} context={context} />
+                </React.Fragment>
+              );
             if (bot)
               return (
                 <BotBubble key={key} item={row.item} chat={bot}>
@@ -235,6 +242,12 @@ export function HubSessionTranscript({
               </div>
             );
           case "status":
+            if (bot)
+              return row.state === "interrupted" ? (
+                <div key={key} className="msg info">
+                  {t("interrupted")}
+                </div>
+              ) : null;
             return (
               <div key={key} className="msg info turn-line" data-turn-model={row.turn.model?.id}>
                 {turnLine(row.turn, row.state, t)}

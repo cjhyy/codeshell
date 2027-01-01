@@ -1,7 +1,7 @@
 import { BrowserActivity } from "./BrowserActivity";
 import { browserStep, browserGroups } from "./browserGroups";
 import React, { useId, useState } from "react";
-import { ChevronRight, LoaderCircle } from "lucide-react";
+import { ChevronRight, CornerDownLeft, LoaderCircle } from "lucide-react";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import {
   missingReplies,
@@ -184,7 +184,23 @@ export function Turn({
         className="min-w-0 space-y-1"
       >
         {turn.trigger === "backgroundWake" && (
-          <p className="px-4 text-xs text-muted-foreground">{t("sessionItems.backgroundWake")}</p>
+          <p
+            className={
+              teamEntries && !live && !ended ? "sr-only" : "px-4 text-xs text-muted-foreground"
+            }
+          >
+            {t("sessionItems.backgroundWake")}
+          </p>
+        )}
+        {turn.trigger === "hostMessage" && (
+          <p
+            data-host-message=""
+            title={t("sessionItems.hostMessageDetail")}
+            className="flex items-center justify-end gap-1 px-5 pt-2 text-xs text-muted-foreground"
+          >
+            <CornerDownLeft size={13} aria-hidden />
+            {t("sessionItems.hostMessage")}
+          </p>
         )}
         {parts.map((part) => {
           if (part.kind === "item") {

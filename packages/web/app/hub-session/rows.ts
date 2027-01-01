@@ -16,7 +16,7 @@ import {
 import type { HubOptimisticInput, HubSessionFeed } from "./types.js";
 
 export type HubSessionRow =
-  | { kind: "item"; id: string; item: SessionItem }
+  | { kind: "item"; id: string; item: SessionItem; incoming?: true }
   /** Neighbouring steps, folded behind one line where they happened. */
   | { kind: "steps"; id: string; turnId: string; part: StepsPart }
   /** The files the whole turn changed. `item` holds their diffs once it was read. */
@@ -88,7 +88,13 @@ export function hubSessionRows(
     if (after === 0) missing();
     for (const [index, part] of parts.entries()) {
       if (part.kind === "item")
-        rows.push({ kind: "item", id: hubItemKey(part.item), item: part.item });
+        rows.push({
+          kind: "item",
+          id: hubItemKey(part.item),
+          item: part.item,
+          ...(turn?.trigger === "hostMessage" &&
+            turn.firstUserItemId === part.item.itemId && { incoming: true as const }),
+        });
       else
         rows.push({ kind: "steps", id: JSON.stringify(["steps", turnId, part.id]), turnId, part });
       if (index + 1 === after) missing();
