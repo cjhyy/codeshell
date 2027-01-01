@@ -25,6 +25,7 @@ const expectedRuntimeExportsByPartition = {
   pluginAuthoring: [],
   externalFileProvenance: ["sanitizeExternalChangedFilesProvenance", "sanitizeGitBlobRef"],
   configuredTextModels: [
+    "nativeProfileModel",
     "unavailableDirectoryModels",
     "configuredTextModelSnapshot",
     "readConfiguredTextModelSource",
@@ -37,6 +38,7 @@ const expectedRuntimeExportsByPartition = {
     "openRegularSessionListFile",
     "readTranscriptLastMessage",
   ],
+  sessionMessagePlan: ["validSessionMessagePlan"],
   sessionUsageStorage: ["descendantSessionIds", "detachSessionUsage", "reconcileUsageIndex"],
   processIdentity: [
     "currentProcessMark",

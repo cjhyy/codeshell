@@ -1,6 +1,6 @@
 import { isWorkerDecision, type workerApprovalDispatch } from "./worker-approvals.js";
 import { targetsQuickChat } from "../../shared/desktop-agent-methods.js";
-import { isHostQuickChatId, nativeQuickChatStopResult } from "@cjhyy/code-shell-host/session-v2";
+import { isHostQuickChatId, nativeQuickChatStopResult, teamCreationModel } from "@cjhyy/code-shell-host/session-v2";
 import { randomUUID } from "node:crypto";
 import { creationMount } from "@cjhyy/code-shell-core/internal";
 import type { NativeRetryScope } from "./native-creation-retry.js";
@@ -926,7 +926,9 @@ function nativeTeamCreation(value: unknown) {
     typeof proofId !== "string" || !proofId ||
     typeof createdAt !== "number" || !Number.isSafeInteger(createdAt)
   ) return;
-  return { sessionId, projectId, teamId, rootId, cwd, proofId, createdAt };
+  const binding = teamCreationModel(value as Record<string, unknown>);
+  if (!binding) return;
+  return { sessionId, projectId, teamId, rootId, cwd, proofId, createdAt, ...binding };
 }
 
 /** The existing trusted worker stream supplies the creation receipt. Session

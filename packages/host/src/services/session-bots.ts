@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { listWorkspaceProfiles, readWorkspaceProfile } from "@cjhyy/code-shell-core/internal";
+import {
+  listWorkspaceProfiles,
+  nativeProfileModel,
+  readWorkspaceProfile,
+} from "@cjhyy/code-shell-core/internal";
 import {
   botContact,
   botInput,
@@ -77,7 +81,25 @@ export function botCatalogPage(input: CatalogRequest, source = library) {
   };
 }
 
+/** A worker can only bind a model and effort on this private creation
+ * receipt. Permission always comes from Host admission. */
+export function teamCreationModel(event: Record<string, unknown>) {
+  const { model, effort } = event;
+  if (model === undefined && effort === undefined) return {};
+  if (
+    typeof model !== "string" ||
+    !model.trim() ||
+    model.length > 512 ||
+    (effort !== undefined &&
+      (typeof effort !== "string" || !["low", "medium", "high", "xhigh"].includes(effort)))
+  )
+    return;
+  return { settings: { model, ...(effort ? { effort } : {}) } };
+}
+
 export type BotRunFields = {
+  model?: string;
+  effort?: string;
   workspaceProfile?: string;
   profileChoice?: { kind: "profile"; name: string };
   sessionBrief?: string;
@@ -253,18 +275,33 @@ export function prepareBotTurn(turn: BotTurn, conversation?: BotParticipants): B
   }
   if (!creating) throw new BotSelectionError("已有会话不能重新绑定数字人，请新建聊天。");
   try {
+    const modelFor = (name: string) => {
+      const { runtime } = profileFor(name);
+      if (!runtime) return;
+      try {
+        return nativeProfileModel(workspaceRoot, name);
+      } catch {
+        throw new BotSelectionError(
+          runtime.id === "native"
+            ? "数字人的模型或推理强度不可用，请检查数字人配置。"
+            : "此数字人使用外部运行时，请在桌面单聊中启动。",
+        );
+      }
+    };
     const profile = (name: string) => ({
+      ...modelFor(name),
       workspaceProfile: name,
       profileChoice: { kind: "profile" as const, name },
     });
-    if (start.kind === "direct") return profile(profileFor(start.profile).name);
+    if (start.kind === "direct") return profile(start.profile);
     const team = selectedTeam(start);
-    return bindLaunch(
+    const launch = bindLaunch(
       turn,
       team,
       "team." + randomUUID(),
       team.members.map((name) => (name === team.lead ? sessionId : "s-bot-" + randomUUID())),
     );
+    return { ...launch, ...modelFor(launch.workspaceProfile!) };
   } catch (error) {
     if (error instanceof BotSelectionError) throw error;
     throw new BotSelectionError("无法创建群聊，请核对团长、成员和团队配置。");

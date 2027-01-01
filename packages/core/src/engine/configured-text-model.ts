@@ -11,6 +11,8 @@ import { modelEntriesFromConnections } from "./model-connections-pool.js";
 import { ModelPool, type ModelEntry } from "../llm/model-pool.js";
 import { keepExplicitEffort, withReasoningEffort } from "../llm/reasoning-effort.js";
 import { capabilitiesForConfig } from "../llm/capabilities/index.js";
+import { profileRuntimeModelKey } from "../session/execution-selection.js";
+import { readWorkspaceProfile } from "../profile/store.js";
 import { ConfigError } from "../exceptions.js";
 
 /** Register catalog-backed text connections without selecting a shared pool entry. */
@@ -135,6 +137,30 @@ export function readConfiguredTextModelSource(
     catalog: getMergedCatalog(),
   };
 }
+/** Native first turns only. The installed profile names a connection, never
+ * credentials, a foreign pool entry, or a client-supplied model. The caller
+ * commits this selection with the Session so a later run uses its binding. */
+export function nativeProfileModel(cwd: string, name: string, projectTrusted?: boolean) {
+  const profile = readWorkspaceProfile(name);
+  if (!profile) throw Error("数字人已不可用，请刷新后重新选择。");
+  if (!profile.runtime) return;
+  if (profile.runtime.id !== "native") throw Error("此数字人使用外部运行时，请在桌面单聊中启动。");
+  try {
+    const source = readConfiguredTextModelSource(cwd, name, projectTrusted);
+    const runtime = source.profile.profile?.runtime;
+    if (!runtime || runtime.id !== "native" || source.profile.name !== name) throw Error();
+    const keys = (source.settings.modelConnections ?? [])
+      .filter((c) => c.tag === "text")
+      .map((c) => c.id);
+    const model = profileRuntimeModelKey(runtime, keys);
+    const { llm } = configuredTextModelSnapshot(model, source);
+    withReasoningEffort(llm, runtime.effort);
+    return { model, ...(runtime.effort && { effort: runtime.effort }) };
+  } catch {
+    throw Error("数字人的模型或推理强度不可用，请检查数字人配置。");
+  }
+}
+
 // Directory display only. Never cache a connection, credential, or permission
 // to use a model. A selected profile has its own library, outside these stamps.
 const directoryAvailability = new StampedMemo<readonly string[] | null>(16);

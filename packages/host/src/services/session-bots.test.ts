@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveWorkspaceProfile, validSessionMessagePlan } from "@cjhyy/code-shell-core/internal";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
 import { saveDigitalHumanTeam } from "./digital-human-team-service.js";
-import { botCatalogPage, prepareBotTurn, prepareWorkbenchGroup } from "./session-bots.js";
+import {
+  botCatalogPage,
+  prepareBotTurn,
+  prepareWorkbenchGroup,
+  teamCreationModel,
+} from "./session-bots.js";
 
 let previous: string | undefined;
 let home: string;
@@ -131,4 +136,43 @@ test("a local group must prove even the peers excluded by the first mention", ()
   expect(() => prepareWorkbenchGroup(turn, candidates.slice(0, 2))).toThrow();
   candidates[2]!.workspaceProfile = "owner";
   expect(() => prepareWorkbenchGroup(turn, candidates)).toThrow();
+});
+
+test("native digital human models are local, usable and bound on first send", () => {
+  const item = { tag: "text", catalogId: "openai", credentialId: "key", model: "gpt-4o" };
+  writeFileSync(
+    join(home, "settings.json"),
+    JSON.stringify({
+      credentials: [
+        { id: "key", catalogId: "openai", apiKey: "fixture", baseUrl: "http://127.0.0.1:1/v1" },
+      ],
+      modelConnections: [
+        { ...item, id: "other" },
+        { ...item, id: "role-model", model: "gpt-5" },
+      ],
+      defaults: { text: "other" },
+    }),
+  );
+  const role = { name: "owner", label: "负责人", basePreset: "general" };
+  const bind = (runtime: Parameters<typeof saveWorkspaceProfile>[0]["runtime"]) =>
+    saveWorkspaceProfile({ ...role, runtime });
+  const start = (choice: unknown) =>
+    prepareBotTurn({ ...draft, workspaceRoot: home, text: "hi", choice });
+  const direct = { kind: "direct", profile: "owner" };
+  for (const runtime of [{ id: "codex" }, { id: "native" }, { id: "native", model: "missing" }]) {
+    bind(runtime);
+    expect(() => start(direct)).toThrow("数字人");
+    expect(() => start(group)).toThrow("数字人");
+  }
+  bind({ id: "native", model: "role-model", effort: "high" });
+  for (const input of [direct, group])
+    expect(start(input)).toMatchObject({ model: "role-model", effort: "high" });
+  expect(JSON.stringify(botCatalogPage(catalog))).not.toMatch(/role-model|other|credential|high/);
+  expect(
+    teamCreationModel({ model: "role-model", effort: "high", permission: "bypassPermissions" }),
+  ).toEqual({
+    settings: { model: "role-model", effort: "high" },
+  });
+  expect(teamCreationModel({ effort: "high" })).toBeUndefined();
+  expect(teamCreationModel({ model: "other", effort: 42 })).toBeUndefined();
 });

@@ -123,6 +123,7 @@ import {
   type TurnOpts,
 } from "./chat-session.js";
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
+import { nativeProfileModel } from "../engine/configured-text-model.js";
 import {
   admittedTurnOpts,
   backgroundRunAdmission,
@@ -268,6 +269,8 @@ export interface AgentServerOptions {
   /** Private worker receipt for a new team member created without a client input.
    * The proof must never travel on a client stream. */
   onTeamSessionCreated?(creation: {
+    model?: string;
+    effort?: string;
     sessionId: string;
     teamId: string;
     projectId: string;
@@ -1189,6 +1192,13 @@ export class AgentServer {
       permissionMode: heldRunPermission(targetSession, sent),
     };
     assertStillAuthorized();
+    // The background decision for an unregistered team member only has
+    // defaults. Bind that member’s own approved model once, before publishing
+    // the assignment. A registered peer keeps its Host-admitted settings.
+    const profileModel =
+      !targetAlreadyExists && input.teamId && input.target.workspaceProfile && targetSlice.cwd
+        ? nativeProfileModel(targetSlice.cwd, input.target.workspaceProfile, targetSlice.projectTrusted)
+        : undefined;
     const wake =
       plugin &&
       createNativePluginWakeOptions(
@@ -1219,6 +1229,7 @@ export class AgentServer {
         ? {
             sessionId: targetId,
             teamId: input.teamId,
+            ...profileModel,
             projectId: context.projectId,
             rootId: context.sessionMainRootId,
             cwd: targetSlice.cwd,
@@ -1238,7 +1249,7 @@ export class AgentServer {
       sessionMessageOrigin: creation && !this.workspaceBridgeEnabled ? "hub" : undefined,
       sessionMessageTargets: input.catalog,
       trigger: "host_message",
-      ...admittedTurnOpts(admitted),
+      ...admittedTurnOpts(profileModel ? { ...admitted, ...profileModel } : admitted),
       ...wake,
       onStream: (event: StreamEvent) => {
         if (

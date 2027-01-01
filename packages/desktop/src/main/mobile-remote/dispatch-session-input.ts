@@ -165,7 +165,8 @@ export async function dispatchSessionInput(
       return reject(errorMessage(error, "会话选择不可用。"));
     }
     if (ctx.admitRun) {
-      const selected = input.modelKey ?? input.nativeConnectionId;
+      const profile = reserved?.authority.bot;
+      const selected = profile?.model ?? input.modelKey ?? input.nativeConnectionId;
       try {
         settings = await ctx.admitRun({
           sessionId,
@@ -173,6 +174,7 @@ export async function dispatchSessionInput(
           requested: {
             permission: requestedPermission,
             model: selected,
+            ...(profile?.effort && { effort: profile.effort }),
           },
           ...(reserved?.authority.draft && { draftToken: reserved.token }),
           created: { mainRoot: reserved?.authority.cwd ?? selection.fallbackCwd() },

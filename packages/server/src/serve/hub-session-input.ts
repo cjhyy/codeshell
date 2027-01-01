@@ -27,7 +27,7 @@ import {
   type SupportedSessionVersion,
 } from "@cjhyy/code-shell-core/session-v2";
 import { hubQuickChats } from "./hub-quick-chat.js";
-import { BotSelectionError, prepareBotTurn, type BotRunFields, nativeSessionCapabilities, goalRunFields, isHostQuickChatId, type QuickChatGrant, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { BotSelectionError, teamCreationModel, prepareBotTurn, type BotRunFields, nativeSessionCapabilities, goalRunFields, isHostQuickChatId, type QuickChatGrant, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionIndex } from "../session-index.js";
 import { createHubSessionHistory } from "./hub-session-history.js";
 import { hubDirectory } from "./hub-session-directory.js";
@@ -244,7 +244,10 @@ export function createHubSessionInput(
         if (!grant || grant.teamId !== event.teamId || !state || state.ephemeral ||
             state.sessionMessageTeamId !== grant.teamId || state.workspaceProfile !== grant.profile ||
             !proof || proof.id !== proofId || proof.origin !== "hub" || !current()) return false;
+        const binding = teamCreationModel(event);
+        if (!binding) return false;
         const answer = directory.commitCreation({
+          ...binding,
           sessionId, proofId, createdAt, incarnation: proof.coverage,
           projectId, rootId, cwd: workspaceCwd, source: { origin: "hub", runtime: "native" },
         });
@@ -464,14 +467,15 @@ export function createHubSessionInput(
         settings = prepare();
         const invalidGoal = settings.admission?.creating && goal &&
           (goal.kind !== "startGoal" || goal.expected !== null);
-        if (
-          invalidGoal ||
-          !settings.admission ||
-          (settings.admission.creating &&
-            !directory.stageDraftSettings(key.sessionId, token, settings.admission.initial ?? {}))
-        )
+        if (invalidGoal || !settings.admission)
           return refuse(invalidGoal ? "新会话不能继续或替换已有目标。" : settings.rejection ?? "会话草稿已失效。");
         if (command.bot) bot = botTurn(!!settings.admission.creating);
+        if (settings.admission.creating &&
+            !directory.stageDraftSettings(key.sessionId, token, {
+              ...settings.admission.initial,
+              ...(bot?.model && { model:bot.model }),
+              ...(bot?.effort && { effort:bot.effort }),
+            })) return refuse("会话草稿已失效。");
       } catch (error) {
         if (error instanceof BotSelectionError) return refuse(error.message);
         // Registered but never handed to a worker: record that, or it stays unconfirmed.
