@@ -10,6 +10,7 @@ import { createWebHostOperationsFixture, waitFor } from "./fixtures/web-host-ope
 import { installLocalNetworkGuard } from "./runtime-cost-smoke-isolation.mjs";
 import { finishWebHostOperations } from "./fixtures/web-host-process-custody.mjs";
 
+const submitInput = "session-v2/sessions/submitInput";
 const lateTitle = process.argv.includes("--late-title");
 assert(
   process.argv.slice(2).every((arg) => arg === "--late-title"),
@@ -104,8 +105,10 @@ try {
       wire.push({
         method: message.method,
         sessionId: message.params?.sessionId,
-        clientMessageId: message.params?.clientMessageId,
-        task: message.method === "agent/run" ? message.params?.task : undefined,
+        inputId: message.params?.inputId,
+        task: message.method === submitInput ? message.params?.input?.task : undefined,
+        queueAction:
+          message.method === "session-v2/sessions/queue" ? message.params?.action?.kind : undefined,
       });
     });
   });
@@ -326,6 +329,7 @@ try {
 
     stage = "actual Worker stream → owned WebSocket drop → missed journal replay → no repeated Run";
     console.log("WEB HOST stage: " + stage);
+    const wireStart = wire.length;
     await composer.fill("OWNED_RECONNECT");
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.locator(".message-streaming").filter({ hasText: "Owned stream first." }).waitFor();
@@ -335,7 +339,12 @@ try {
     await page.locator(".connection-pill .dot.closed").waitFor();
     fixture.middle();
     await composer.fill("Owned reconnect draft remains");
-    assert(await page.getByRole("button", { name: "发送", exact: true }).isDisabled());
+    // An interrupted connection does not end the Host turn. Preserve both
+    // the running indicator and the unsent draft, including keyboard submits.
+    assert(await page.getByRole("button", { name: "停止", exact: true }).isDisabled());
+    assert.equal(await page.locator(".composer .composer-submit:enabled").count(), 0);
+    await composer.press("Enter");
+    assert.equal(await composer.inputValue(), "Owned reconnect draft remains");
     await fixture.control("allow-reconnect");
     await page.locator(".connection-pill .dot.open").waitFor();
     await waitFor(() => sockets.length > before, "new actual browser WebSocket");
@@ -348,10 +357,16 @@ try {
     await page.locator(".messages").getByText(result, { exact: true }).waitFor();
     await page.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden" });
     assert.equal(await composer.inputValue(), "Owned reconnect draft remains");
-    assert.equal(
-      wire.filter((r) => r.method === "agent/run" && r.task === "OWNED_RECONNECT").length,
-      1,
-    );
+    const writes = wire
+      .slice(wireStart)
+      .filter(
+        (r) => r.method === submitInput || r.method === "agent/run" || r.queueAction === "enqueue",
+      );
+    assert.equal(writes.length, 1, "Exactly one Host submission, no replay or queued draft");
+    assert.equal(writes[0].method, submitInput);
+    assert.equal(writes[0].sessionId, sessionA);
+    assert.equal(writes[0].task, "OWNED_RECONNECT");
+    assert(writes[0].inputId);
     assert.equal(fixture.requests.filter((r) => r.marker === "OWNED_RECONNECT").length, 1);
     assert.equal(
       await page.locator(".messages").getByText("OWNED_RECONNECT", { exact: true }).count(),
@@ -367,7 +382,7 @@ try {
       browserSocketsBefore: before,
       browserSocketsAfter: sockets.length,
       modelRequests: 1,
-      runFrames: 1,
+      submitFrames: writes.length,
     });
   }
   const receipts = await fixture.receipts();
