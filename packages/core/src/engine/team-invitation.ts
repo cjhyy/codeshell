@@ -1,10 +1,13 @@
 import { listWorkspaceProfiles, readWorkspaceProfile } from "../profile/store.js";
-import { nativeProfileModel } from "../engine/configured-text-model.js";
+import { nativeProfileModel } from "./configured-text-model.js";
 import type { AskUserFn } from "../tool-system/context.js";
 import type { SessionState } from "../types.js";
-import type { SessionMessageTarget, SessionMessageToolService } from "./session-message.js";
-import type { SessionMessagePlan } from "./session-message-plan.js";
-import { validSessionMessagePlan } from "./validate-message-plan.js";
+import type {
+  SessionMessageTarget,
+  SessionMessageToolService,
+} from "../session/session-message.js";
+import type { SessionMessagePlan } from "../session/session-message-plan.js";
+import { validSessionMessagePlan } from "../session/validate-message-plan.js";
 
 type Plan = NonNullable<SessionState["sessionMessagePlan"]>;
 export type TeamInvitation = ReturnType<typeof teamInvitation>;

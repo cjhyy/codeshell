@@ -1,4 +1,4 @@
-import { teamInvitation } from "../session/team-invitation.js";
+import { teamInvitation } from "./team-invitation.js";
 import { TeamCoordination, type TeamControl } from "../session/team-coordination.js";
 import type { SessionMessageToolService } from "../session/session-message.js";
 import { randomUUID } from "node:crypto";

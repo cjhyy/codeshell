@@ -203,5 +203,5 @@ export type TeamControl =
       role: "lead";
       channel: TeamCoordination;
       afterReply?(): void;
-      invite?: import("./team-invitation.js").TeamInvitation;
+      invite?: import("../engine/team-invitation.js").TeamInvitation;
     };
