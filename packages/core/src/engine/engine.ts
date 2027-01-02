@@ -224,7 +224,7 @@ import {
   engineContextSections,
   projectResumedContext,
   runContextScope,
-  type RunContextLedger,
+  type PreloadedToolTexts, type RunContextLedger,
   type RunHookMessages,
 } from "./run-context-ledger.js";
 import {
@@ -2001,7 +2001,7 @@ export class Engine {
             });
 
           const savedToolCacheRoute = session.state.toolSelection?.cacheIdentity;
-          const { promptComposer, toolDefs, mcpFailureSummary, routedTools } =
+          const { promptComposer, toolDefs, mcpFailureSummary, preloadedTools } =
             await this.wireRunTooling({
               taskText,
               options,
@@ -2046,7 +2046,7 @@ export class Engine {
             messages,
             hookMessages,
             mcpFailureSummary,
-            routedTools,
+            preloadedTools,
             promptComposer,
             toolDefs,
             llmClientPromise,
@@ -2434,7 +2434,7 @@ export class Engine {
     messages: Message[];
     hookMessages: RunHookMessages;
     mcpFailureSummary: string;
-    routedTools: string;
+    preloadedTools: PreloadedToolTexts;
     promptComposer: PromptComposer;
     toolDefs: import("../types.js").ToolDefinition[];
     llmClientPromise: ReturnType<typeof createLLMClient>;
@@ -2491,7 +2491,7 @@ export class Engine {
         ...contextSections,
         ...engineContextSections({
           mcpFailureSummary,
-          routedTools: args.routedTools,
+          ...args.preloadedTools,
           dateChange: promptComposer.buildDateChangeNotice(),
         }),
       ],
@@ -3258,7 +3258,7 @@ export class Engine {
     promptComposer: PromptComposer;
     toolDefs: import("../types.js").ToolDefinition[];
     mcpFailureSummary: string;
-    routedTools: string;
+    preloadedTools: PreloadedToolTexts;
   }> {
     const {
       taskText,
@@ -3423,7 +3423,7 @@ export class Engine {
     // NEXT message without a restart. Tools with no guard entry are always kept.
     let ownedToolSelection: SessionState["toolSelection"];
     const privateToolSurface = Boolean(options?.registeredRunTools?.length);
-    let routedTools = "";
+    const preloadedTools: PreloadedToolTexts = {};
     const profileHead =
       options?.toolAllowlist === undefined && profile?.allowedToolNames
         ? profile.initialToolNames
@@ -3466,7 +3466,7 @@ export class Engine {
           : (selection) => {
               session.state.toolSelection = ownedToolSelection = selection;
             },
-        onPreloadedTools: (text) => (routedTools = text),
+        onPreloadedTools: (text, kind) => (preloadedTools[kind] = text),
       },
     );
     const surface = toolCtx.runToolSurface!;
@@ -3505,7 +3505,7 @@ export class Engine {
       }),
       toolDefs,
       mcpFailureSummary: formatMcpConnectionFailures(mcpFailures),
-      routedTools,
+      preloadedTools,
     };
   }
 
