@@ -8,6 +8,7 @@ import { SessionMessagePlan } from "../session/session-message-plan.js";
 import { validSessionMessagePlan } from "../session/validate-message-plan.js";
 import { deliveredReports } from "../session/work-order-dispatch.js";
 import type { WorkOrderPort } from "../session/work-order.js";
+import type { ToolRunYieldController } from "../tool-system/context.js";
 import type { SessionState } from "../types.js";
 import { createAuthorizedSessionMessageService } from "./engine-workspace-authority.js";
 import type { EngineRunOptions } from "./run-types.js";
@@ -57,6 +58,11 @@ export class RunSessionMessages {
       invite,
       afterReply: () => plan.afterReply(),
     };
+  }
+
+  /** The user's message entered the running turn. A reply to a member must not end it. */
+  userSpoke(runYield: ToolRunYieldController | undefined) {
+    if (this.messagePlan?.userSpoke()) runYield?.consume("background_notification");
   }
 
   setOrders(orders: WorkOrderPort | undefined) {
@@ -151,6 +157,7 @@ export class RunSessionMessages {
           runId,
           trigger: wake ? "wake" : "user",
           received,
+          notesOnly: wake && !!internal?.length && internal.length === delivery?.results.length,
           waitForReports: state.sessionMessagePlan.group?.leadOnly ? waitForReports : undefined,
         },
         channel,

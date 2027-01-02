@@ -173,3 +173,51 @@ test("a member's question outlives the replacement of the lead's Engine", async 
   t.lead.cancel();
   expect(await open).toContain("Request closed");
 });
+
+test("a reply ends only a wake that brought nothing but private notes", async () => {
+  const t = await team();
+  await t.user(async (turn) => {
+    await turn.send("web");
+    await turn.send("api");
+  });
+
+  let answer = t.member("web").ask("ask", "first?");
+  await t.wake(async (turn) => {
+    expect(await turn.reply()).toContain("Reply delivered");
+    expect(turn.parked()).toBe(true);
+  });
+  await answer;
+
+  // The user asked something, and a reply to a member is no answer to them.
+  answer = t.member("web").ask("ask", "second?");
+  await t.user(async (turn) => {
+    expect(await turn.reply()).toContain("Reply delivered");
+    expect(turn.parked()).toBe(false);
+  });
+  await answer;
+
+  // Another member's report came with the question. Nothing delivers it again.
+  answer = t.member("web").ask("ask", "third?");
+  t.member("api").finish();
+  await t.wake(async (turn) => {
+    expect(await turn.reply()).toContain("Reply delivered");
+    expect(turn.parked()).toBe(false);
+  });
+  await answer;
+});
+
+test.each(["before", "after"] as const)(
+  "a user message %s the reply keeps the woken turn going",
+  async (order) => {
+    const t = await team();
+    await t.user((turn) => turn.send("web"));
+    const answer = t.member("web").ask("ask", "which?");
+    await t.wake(async (turn) => {
+      if (order === "before") turn.messages.userSpoke(turn.runYield);
+      expect(await turn.reply()).toContain("Reply delivered");
+      if (order === "after") turn.messages.userSpoke(turn.runYield);
+      expect(turn.parked()).toBe(false);
+    });
+    await answer;
+  },
+);

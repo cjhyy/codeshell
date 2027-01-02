@@ -3694,6 +3694,7 @@ export class Engine {
         releaseClientMessageId,
         setOriginClientMessageId: (clientMessageId) => {
           toolCtx.originClientMessageId = clientMessageId;
+          this.runMessages.userSpoke(toolCtx.runYield);
           const profileId = toolCtx.toolVisibility?.behaviorProfile;
           const profile = profileId ? this.behaviorProfiles.get(profileId) : undefined;
           profile?.onUserInputChanged?.(toolCtx.runScopedServices ?? {});

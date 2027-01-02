@@ -17,6 +17,8 @@ export interface SessionMessageTurn {
   received: readonly WorkOrderReport[];
   /** Ends the turn of a lead-only group while its members work. */
   waitForReports?: () => void;
+  /** This wake delivered members' private notes and nothing else. */
+  notesOnly?: boolean;
 }
 
 /** A Stop must not wait for the Host. The dispatch then reports itself dropped. */
@@ -47,6 +49,12 @@ export class SessionMessagePlan {
   private routing = 0;
   private sent = false;
   private failed = false;
+  /** A dispatch was refused, failed or answered inside its own call. */
+  private cameBack = false;
+  /** The user joined this turn and still needs an answer from it. */
+  private userJoined = false;
+  /** Only a reply to a member asked to end this turn. */
+  private parkedByReply = false;
   /** Completed inside its own tool call, so nothing will wake the lead for it. */
   private readonly answered = new Map<string, WorkOrderReport>();
   private latest?: { version: number; progress?: RoundProgress };
@@ -71,9 +79,31 @@ export class SessionMessagePlan {
     this.coordination!.targets.push(target);
   }
 
+  /**
+   * Answering a member finishes the turn only when that was all it was woken for.
+   * The user, another member's report or a dispatch that came back still needs the
+   * lead, and nothing would wake it for them again.
+   */
   afterReply() {
-    if (!this.coordination?.pending().questions.length && !this.routing)
-      this.turn.waitForReports?.();
+    if (
+      !this.turn.waitForReports ||
+      !this.turn.notesOnly ||
+      this.userJoined ||
+      this.routing ||
+      this.cameBack ||
+      this.coordination?.pending().questions.length
+    )
+      return;
+    this.parkedByReply = true;
+    this.turn.waitForReports();
+  }
+
+  /** True when a reply had already asked to end the turn, which must now go on. */
+  userSpoke(): boolean {
+    this.userJoined = true;
+    const parked = this.parkedByReply;
+    this.parkedByReply = false;
+    return parked;
   }
 
   /** Filter before the catalog limit so an older team in a large project still works. */
@@ -127,10 +157,13 @@ export class SessionMessagePlan {
         }
         this.sent = true;
         const { messageId, targetSessionId } = order;
-        if (receipt.status === "completed")
+        if (receipt.status === "completed") {
+          this.cameBack = true;
           this.answered.set(messageId, { messageId, targetSessionId, status: "completed" });
+        }
         return receipt;
       } catch (error) {
+        this.cameBack = true;
         if (!refused) {
           this.failed = true;
           dispatch.dropped(error, input.signal);
