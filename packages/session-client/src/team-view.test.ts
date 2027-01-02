@@ -180,6 +180,19 @@ test("a blocked round counts what failed and starts nothing later", () => {
   expect(memberDelivery(stopped, "web", 1)).toBe("notStarted");
 });
 
+test("a member that waits for its lead says so and still counts as working", () => {
+  const asking = order("a", "qa", { askedAt: 2 });
+  const [entry] = entries([call("a", "qa")], run([asking]));
+  expect(entry).toMatchObject({ status: "awaitingLead" });
+  const progress = teamProgress(run([asking, order("b", "web")]))!;
+  expect(progress).toMatchObject({ running: 2, total: 2, reports: 0, queued: 0, failed: 0 });
+  expect(memberDelivery(progress, "qa")).toBe("awaitingLead");
+  expect(memberDelivery(progress, "web")).toBe("running");
+  // The order's own end says more than a question it left open.
+  const [ended] = entries([call("a", "qa")], run([order("a", "qa", { ...done, askedAt: 2 })]));
+  expect(ended).toMatchObject({ status: "responded" });
+});
+
 test("private questions and replies join a real order without settling it or taking its jump link", () => {
   const job = order("send", "web", { messageId: "session-message-123" });
   const note = "team-ask-00000000-0000-4000-8000-000000000001." + job.messageId;

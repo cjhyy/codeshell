@@ -22,12 +22,14 @@ export type TeamScope = {
   run: KnownTeamRun;
 };
 
-/** `finished`: the member is done and the lead does not have its report yet. */
+/** `awaitingLead`: still working, and waits for the lead's answer to a question.
+ * `finished`: the member is done and the lead does not have its report yet. */
 export type DispatchStatus =
   | "sending"
   | "sent"
   | "queued"
   | "running"
+  | "awaitingLead"
   | "finished"
   | "responded"
   | "failed"
@@ -44,8 +46,10 @@ const statuses: Record<WorkOrderStatus, DispatchStatus> = {
   cancelled: "cancelled",
   refused: "denied",
 };
-export const dispatchStatus = ({ status, reportedAt }: TeamOrder): DispatchStatus =>
-  status === "completed" && reportedAt !== undefined ? "responded" : statuses[status];
+export const dispatchStatus = ({ status, askedAt, reportedAt }: TeamOrder): DispatchStatus => {
+  if (status === "completed" && reportedAt !== undefined) return "responded";
+  return status === "started" && askedAt !== undefined ? "awaitingLead" : statuses[status];
+};
 
 /** One sentence each. A client has the words. */
 export type TeamDetail =
@@ -332,7 +336,7 @@ export function teamProgress(
     total: planned ? size(plan!) : orders.length,
     reports,
     queued: count("sent", "queued"),
-    running: count("running"),
+    running: count("running", "awaitingLead"),
     failed: count("failed", "denied"),
     cancelled: count("cancelled"),
   };

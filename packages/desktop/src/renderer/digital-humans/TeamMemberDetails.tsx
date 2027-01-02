@@ -56,7 +56,11 @@ export function DeliveryLabel({
         "shrink-0 text-[11px] font-medium text-muted-foreground",
         state === "responded" && "text-status-ok",
         state === "failed" && "text-destructive",
-        (state === "queued" || state === "cancelled" || state === "denied") && "text-status-warn",
+        (state === "queued" ||
+          state === "awaitingLead" ||
+          state === "cancelled" ||
+          state === "denied") &&
+          "text-status-warn",
         (state === "sent" || state === "running") && "text-primary",
       )}
     >

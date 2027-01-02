@@ -14,6 +14,7 @@ const statusWords: Record<NonNullable<TeamEntry["status"]>, Words> = {
   sent: ["已派发", "Sent"],
   queued: ["已排队", "Queued"],
   running: ["执行中", "Running"],
+  awaitingLead: ["等团长答复", "Waiting for the lead"],
   finished: ["已完成，待团长接收", "Done, lead not updated yet"],
   responded: ["已回报", "Reported"],
   failed: ["失败", "Failed"],
