@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,8 @@ import { BackgroundResultDelivery } from "../session/background-continuation.js"
 import type { RouteSessionMessageInput, SessionMessageRouter } from "../session/session-message.js";
 import { SessionManager } from "../session/session-manager.js";
 import type { MemberContact, TeamControl } from "../session/team-coordination.js";
-import type { WorkOrderPort } from "../session/work-order.js";
+import { deliveredReports } from "../session/work-order-dispatch.js";
+import { createWorkOrderHost } from "../session/work-order.fixture.js";
 import { setProjectTrustResolver } from "../settings/project-trust.js";
 import { createFakeEngine } from "../testing/create-fake-engine.js";
 import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
@@ -33,7 +34,9 @@ type Turn = {
 };
 
 /** A lead whose Engines hold only their own state, as the real ones do. */
-async function team() {
+async function team(steps?: string[][]) {
+  const members = ["web", "api"];
+  const host = createWorkOrderHost({ members, steps, leadOnly: true });
   const root = realpathSync(mkdtempSync(join(tmpdir(), "team-lead-")));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const store = new SessionManager(join(root, "sessions"));
@@ -41,7 +44,8 @@ async function team() {
   store.saveStateOrUpdateFields(state, {
     sessionMessagePlan: {
       teamId: "team.example",
-      members: ["web", "api"],
+      members,
+      ...(steps && { steps }),
       group: {
         name: "Release",
         leadOnly: true,
@@ -50,7 +54,7 @@ async function team() {
     },
   });
   const mailbox = new NotificationQueue();
-  const members = new Map<
+  const assigned = new Map<
     string,
     { ask: MemberContact; finish(): void; input: RouteSessionMessageInput }
   >();
@@ -62,7 +66,7 @@ async function team() {
       current: () => true,
       publish: (note) => mailbox.enqueue(note),
     });
-    members.set(input.target.sessionId, {
+    assigned.set(input.target.sessionId, {
       input,
       ask: line.contact,
       finish() {
@@ -82,10 +86,7 @@ async function team() {
     engineFactory() {
       engines++;
       const messages = new RunSessionMessages();
-      messages.setOrders({
-        decide: async () => ({ status: "accepted", version: 1 }),
-        notify: () => {},
-      } as unknown as WorkOrderPort);
+      messages.setOrders(host.port);
       return createFakeEngine({
         getSessionManager: undefined,
         prepareSessionCloseFinalization: undefined,
@@ -134,14 +135,16 @@ async function team() {
   });
   cleanups.push(() => manager.closeAllAsync());
   const lead = await manager.getOrCreate("lead", { cwd: root, projectTrusted: true });
-  const targets = ["web", "api"].map((sessionId) => ({
+  const targets = members.map((sessionId) => ({
     sessionId,
     title: sessionId,
     workspaceRoot: root,
+    workspaceProfile: sessionId,
   }));
   return {
     lead,
-    member: (id: string) => members.get(id)!,
+    host,
+    member: (id: string) => assigned.get(id)!,
     engines: () => engines,
     async user(script: typeof act) {
       act = script;
@@ -149,10 +152,13 @@ async function team() {
     },
     async wake(script: typeof act) {
       act = script;
+      const backgroundDelivery = new BackgroundResultDelivery(mailbox.claimResults("lead")!);
+      const teamWake = host.wake(deliveredReports("lead", backgroundDelivery), targets);
       await lead.enqueueTurn("wake", {
         injected: true,
         trigger: "background_wake",
-        backgroundDelivery: new BackgroundResultDelivery(mailbox.claimResults("lead")!),
+        backgroundDelivery,
+        ...(teamWake && { teamWake }),
       });
     },
   };
@@ -221,3 +227,36 @@ test.each(["before", "after"] as const)(
     await answer;
   },
 );
+
+test("the Host hears when a member asks over the lead's own dispatch, and once when that ends", async () => {
+  const t = await team();
+  const heard = () => t.host.events.filter(({ kind }) => kind === "asked" || kind === "answered");
+  await t.user((turn) => turn.send("web"));
+  const { order } = t.member("web").input.workOrder!;
+  const asked = { kind: "asked", ...order };
+  const answered = { kind: "answered", ...order };
+
+  const replied = t.member("web").ask("ask", "which interface?");
+  expect(heard()).toEqual([asked]);
+  await t.wake(async (turn) => expect(await turn.reply()).toContain("Reply delivered"));
+  expect(await replied).toContain("v4");
+  expect(heard()).toEqual([asked, answered]);
+
+  const { setTimeout: real } = globalThis;
+  // Only the ten minutes a question may stay open pass at once.
+  const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+    run: () => void,
+    delay?: number,
+  ) => real(run, delay === 600_000 ? 5 : delay)) as never);
+  try {
+    expect(await t.member("web").ask("ask", "anyone?")).toContain("No reply");
+  } finally {
+    timers.mockRestore();
+  }
+  expect(heard()).toEqual([asked, answered, asked, answered]);
+
+  const closed = t.member("web").ask("ask", "still there?");
+  t.lead.cancel();
+  expect(await closed).toContain("Request closed");
+  expect(heard()).toEqual([asked, answered, asked, answered, asked, answered]);
+});
