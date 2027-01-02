@@ -3,7 +3,10 @@ import { ChatSession } from "./chat-session.js";
 import { createFakeEngine } from "../testing/create-fake-engine.js";
 import { TeamCoordination } from "../session/team-coordination.js";
 import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
+import { BUILTIN_TOOLS } from "../tool-system/builtin/index.js";
 import { teamControlTool } from "../tool-system/builtin/team-control.js";
+import { resolveModelToolCall } from "../tool-system/resolve-model-tool-call.js";
+import type { RunToolSurface } from "../tool-system/run-tool-surface.js";
 import type { ToolContext } from "../tool-system/context.js";
 
 function setup() {
@@ -121,4 +124,22 @@ test("internal replies are once-only, independent of progress, user approvals an
   await expect(line.contact("report", "late")).rejects.toThrow();
   gate.resolve();
   await turn;
+});
+
+test("the coordination timer, not the registry default, bounds a member's question", () => {
+  const surface = { isEligible: () => true, isCallable: () => true } as unknown as RunToolSurface;
+  const resolved = resolveModelToolCall(
+    {
+      id: "ask",
+      toolName: "CallTool",
+      args: { name: "TeamControl", args: { action: "ask", message: "which interface?" } },
+    },
+    surface,
+  );
+  // The executor looks the timeout up by this name, so a wrapped call gets the same one.
+  const name = "call" in resolved ? resolved.call.toolName : undefined;
+  expect(name).toBe("TeamControl");
+  expect(
+    BUILTIN_TOOLS.find(({ definition }) => definition.name === name)?.definition.timeoutMs,
+  ).toBe(0);
 });

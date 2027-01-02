@@ -1253,6 +1253,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
     definition: {
       ...teamControlDef, source: "builtin", permissionDefault: "allow",
       isReadOnly: false, isConcurrencySafe: false,
+      timeoutMs: 0, // TeamCoordination bounds how long `ask` waits for the lead
     },
     execute: teamControlTool,
     exposure: expose(HARNESS_TAGS, {
