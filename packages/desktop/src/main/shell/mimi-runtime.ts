@@ -448,6 +448,11 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       retryInput: (sessionId, messageId) =>
         desktopHost.callBusiness("transcripts/retryInput", { sessionId, messageId }),
       submitExternal: imExternalSubmissions.runBound,
+      queueHostInput: async (input) => {
+        const { waits, refused } = await desktopHost.callBusiness("session/queueHostInput", input);
+        if (refused) throw Object.assign(Error(refused), { uncertain: false });
+        return waits;
+      },
       ownerRunFields,
       options,
       bridge,
@@ -541,28 +546,18 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     // Entering a Work Session from a chat: the store, bridge, bind executor
     // and reply delivery are composed in session-bridge-wiring.ts so this
     // root only names the collaborators it already owns.
-    const worker = bridge;
     sessionBridge = createSessionBridgeWiring({
       routes: nativeMimiConversationRoutes(desktopHost.callBusiness),
       resolveSelector: createReusableSessionResolver(petSessionsRootDir),
       createRunner: (onTurn) =>
-        createBoundSessionRunner(
-          worker,
-          injectMobileRunAndAwaitAcceptance,
-          aggregator,
-          onTurn,
-          sessionOutcomes,
-          {
-            queueNative: (input) => desktopHost.callBusiness("session/queueBoundInput", input),
-            external: {
-              isExternal: imExternalSubmissions.isExternal,
-              isRunning: imExternalSubmissions.isRunning,
-              run: imExternalSubmissions.runBound,
-              stop: imExternalSubmissions.stop,
-            },
-            ownerRunFields,
+        createBoundSessionRunner(sessionOutcomes, onTurn, {
+          queueNative: (input) => desktopHost.callBusiness("session/queueBoundInput", input),
+          external: {
+            isExternal: imExternalSubmissions.isExternal,
+            run: imExternalSubmissions.runBound,
           },
-        ),
+          ownerRunFields,
+        }),
       health: createBoundSessionHealth(aggregator, petSessionsRootDir),
       isOwnerConversation: (channel, target) =>
         imGatewayService.isOwnerConversation(channel, target),

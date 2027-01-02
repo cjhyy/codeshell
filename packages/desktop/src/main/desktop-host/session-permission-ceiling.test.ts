@@ -15,7 +15,7 @@ import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobi
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { createAutomationResumeTurn } from "../automation-resume-turn.js";
 import { mimiWorkSubmission } from "../pet/mimi-work-submission.js";
-import { admitRunThroughHost } from "../run-admission-client.js";
+import { admitRunThroughHost, admittedRunFields } from "../run-admission-client.js";
 import { mimiAttachmentStore, mimiRunAdmission } from "../shell/mimi-external-adapters.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
 
@@ -340,13 +340,25 @@ test.each([
   async (own, byDefault, expected) => {
     const h = host({ ...(own !== "nothing" && { permission: own }), model: "chosen", effort: "high" }, byDefault);
     const resume = createAutomationResumeTurn({
-      admitRun: h.admitRun,
-      bridge: () => ({
-        requestWorker: async (_method, params) => {
-          h.sent.push(params);
-          return { ok: true, result: { reason: "completed" } };
+      host: {
+        // As the queue dispatches it: with the Session's own permission.
+        async run(input) {
+          h.sent.push({
+            sessionId: input.sessionId,
+            task: input.text,
+            requireExisting: true,
+            ...(await admittedRunFields(
+              h.admitRun,
+              { sessionId: input.sessionId, version: 3, requested: {} },
+              input.modelPin,
+            )),
+          });
+          return { status: "ended", reason: "completed" };
         },
-      }),
+        withdraw: async () => false,
+        archived: async () => false,
+      },
+      bridge: () => ({ requestWorker: async () => ({ ok: true, result: {} }) }),
       notifyMissingTarget: async () => {},
     });
     await resume(SESSION, "look at the build again");

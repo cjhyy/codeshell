@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import type { InjectMobileRun, MobileRunBridge, OwnerRunFields } from "./host-contracts.js";
+import type { OwnerRunFields } from "./host-contracts.js";
 import {
   CONTINUE_TURN,
   createNoticeActionExecutor,
@@ -21,7 +20,7 @@ import {
   type ReplyModelOptions,
 } from "./pet-notice-reply-models.js";
 import type { NoticeActionRecord } from "./pet-notice-types.js";
-import { submitSessionTurn } from "./session-turn.js";
+import type { BoundSessionInput } from "./session-conversation-bridge.js";
 
 type WorkerRequest = (
   method: string,
@@ -49,10 +48,16 @@ export interface NoticeExternalState {
   isSessionRunning(sessionId: string): boolean;
 }
 
+export interface NoticeSessionInput extends BoundSessionInput {
+  source: "notice";
+  displayText: string;
+  attachments?: import("./host-contracts.js").InputAttachmentMeta[];
+}
+
 export interface NoticeActionControlsDeps {
-  worker: MobileRunBridge & { requestWorker: WorkerRequest };
-  /** The Host's run submission, which waits for the worker's acceptance. */
-  injectRun: InjectMobileRun;
+  worker: { requestWorker: WorkerRequest };
+  /** The Host's queue of a native Session. Resolves once the message is kept. */
+  queueNative(input: NoticeSessionInput): Promise<string | void>;
   external: () => NoticeExternalRuntime | undefined;
   externalState: NoticeExternalState;
   /**
@@ -153,26 +158,23 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
         await submitExternal({ sessionId, ...input });
         return;
       }
-      const acceptance = await submitSessionTurn(
-        deps,
-        {
-          id: `pet-notice-action-${randomUUID()}`,
-          params: {
-            sessionId,
-            task: input.text,
-            displayText: input.displayText,
-            ...(input.attachments && { attachments: input.attachments }),
-            clientMessageId: input.clientMessageId,
-            requireExisting: true,
-          },
-        },
-        META.meta,
-        input.fromOwner,
-      );
-      if (!acceptance.ok)
-        throw Object.assign(new Error(acceptance.message), {
-          uncertain: acceptance.uncertain === true,
+      // A refusal is known before anything is kept: the Host reads the settings
+      // again when the message's turn comes.
+      await deps.ownerRunFields(sessionId, input.fromOwner).catch((error: unknown) => {
+        throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), {
+          uncertain: false,
         });
+      });
+      const { clientMessageId, text, displayText, attachments, fromOwner } = input;
+      return deps.queueNative({
+        sessionId,
+        source: "notice",
+        text,
+        displayText,
+        clientMessageId,
+        ...(attachments && { attachments }),
+        ...(fromOwner && { fromOwner }),
+      });
     },
     async resumeGoal(sessionId, runtime, expected, fromOwner) {
       const cas = { expectedGoalId: expected.goalId, expectedRevision: expected.revision };

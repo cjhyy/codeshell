@@ -40,6 +40,7 @@ import {
   createBoundSessionRunner,
   createSessionBridgeWiring,
 } from "../packages/pet/src/host/session-bridge-wiring.js";
+import { sessionOutcomeStreamOf } from "../packages/pet/src/host/session-outcome.js";
 
 // Only model answers and the IM transport are fixtures. The HTTP control plane,
 // host action parser/executor, protocol acceptance, Session queue/history,
@@ -211,11 +212,8 @@ async function harness() {
     resolveSelector: createReusableSessionResolver(sessionsRootDir),
     createRunner: (onTurn) =>
       createBoundSessionRunner(
-        worker,
-        injectMobileRunAndAwaitAcceptance,
-        aggregator,
+        sessionOutcomeStreamOf((listener) => worker.subscribeOutbound(listener)),
         onTurn,
-        undefined,
         {
           ownerRunFields: async () => ({}),
           async queueNative({ sessionId, clientMessageId, text }) {
@@ -417,7 +415,9 @@ test("private IM enters an existing Session, preserves context, queues promptly,
   await first;
   await h.relayNext();
   await h.client.run(h.queued.shift()!);
-  expect(h.wire.filter((entry) => entry.method === "agent/runAccepted").length).toBeGreaterThanOrEqual(4);
+  expect(
+    h.wire.filter((entry) => entry.method === "agent/runAccepted").length,
+  ).toBeGreaterThanOrEqual(4);
   for (let attempt = 0; attempt < 5 && h.sent.length < beforeWork + 2; attempt += 1)
     await h.relayNext();
   expect(h.sent.slice(beforeWork).map((entry) => entry.message.text)).toEqual([

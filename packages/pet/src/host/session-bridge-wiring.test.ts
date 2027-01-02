@@ -29,19 +29,9 @@ function wiring(overrides: Partial<SessionBridgeWiringDeps> = {}) {
   const published: Published[] = [];
   const calls: string[] = [];
   const runner: BoundSessionRunner = {
-    isRunning: async () => false,
-    run: async () => {
-      calls.push("run");
-      return { started: true };
-    },
-    steer: async () => ({ accepted: false }),
-    unsteer: async () => ({ removed: true }),
-    wasInjected: () => false,
-    runDone: async () => undefined,
     queueNextTurn: async () => {
       calls.push("queue");
     },
-    supportsSteer: () => true,
   };
   let onTurn!: (turn: BoundSessionTurnResult) => Promise<void>;
   const built = createSessionBridgeWiring({

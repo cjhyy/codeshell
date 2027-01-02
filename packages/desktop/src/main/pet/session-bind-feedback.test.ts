@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Transcript } from "@cjhyy/code-shell-core";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
-import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import {
   ConversationSessionRouteStore,
   enrichPetChatReplyWithHostActions,
@@ -128,19 +127,12 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
     routes: new ConversationSessionRouteStore(routesFilePath),
     resolveSelector: createReusableSessionResolver(sessionsRootDir),
     createRunner: (onTurn) =>
-      createBoundSessionRunner(
-        worker,
-        injectMobileRunAndAwaitAcceptance,
-        aggregator,
-        onTurn,
-        undefined,
-        {
-          queueNative: async (input) => {
-            queued.push({ ...input });
-          },
-          ownerRunFields: async () => ({}),
+      createBoundSessionRunner({ subscribe: () => () => {} }, onTurn, {
+        queueNative: async (input) => {
+          queued.push({ ...input });
         },
-      ),
+        ownerRunFields: async () => ({}),
+      }),
     health: createBoundSessionHealth(aggregator, sessionsRootDir),
     describeStatus: async (route) => `当前在「${route.sessionTitle}」。`,
     publish: async () => {

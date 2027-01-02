@@ -1,6 +1,5 @@
 import { shell } from "electron";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
-import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import { AgentBridge, resolveNoRepoCwd } from "../agent-bridge.js";
 import { getSessionCwdIndex } from "../session-cwd-index.js";
 import {
@@ -34,7 +33,10 @@ export function startMimiDecisions({
   currentSession,
   callBusiness,
   readChat,
+  queueHostInput,
 }: {
+  /** Keeps an owner's reply in the queue of the Session it is for. */
+  queueHostInput: NoticeActionControlsDeps["queueNative"];
   /** Mimi's chat, for what a short IM reply refers to. */
   readChat(input: MimiChatReadInput): Promise<MimiChatPage>;
   retryInput: NoticeActionControlsDeps["retryInput"];
@@ -116,7 +118,7 @@ export function startMimiDecisions({
         cwd: resolveNoRepoCwd(),
       }),
       worker: bridge,
-      injectRun: injectMobileRunAndAwaitAcceptance,
+      queueNative: (input) => queueHostInput(input),
       external: () => externalRuntime.control ?? undefined,
       externalState: externalRuntime.mirror,
       externalSession: (sessionId) => getSessionCwdIndex().refreshSync(sessionId),

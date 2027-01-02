@@ -114,6 +114,10 @@ export interface PanelAppBridgeOptions {
   getAgentBridge(): AgentBridge | null;
   /** The Host's settings for a Session's turn. Without it no panel can start one. */
   admitRun?: AdmitRun;
+  /** Queue a message for an existing native Session and wait for its turn to end. */
+  runHostInput?(
+    input: import("./desktop-host/bound-session-inputs.js").HostSessionInput,
+  ): Promise<import("./desktop-host/bound-session-inputs.js").HostInputOutcome>;
   getExternalRuntimeControl?(): Pick<
     ExternalRuntimeControl,
     "isCompatible" | "ensure" | "send"

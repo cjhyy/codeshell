@@ -43,7 +43,8 @@ export interface NoticeActionControls {
   /**
    * The owner's words (or a resent message) as the Session's next user turn.
    * An error with `uncertain: true` means it may have been accepted; with
-   * `uncertain: false` it was not, for the reason in its message.
+   * `uncertain: false` it was not, for the reason in its message. The answer, if
+   * any, says what the kept message waits for.
    */
   send(
     sessionId: string,
@@ -55,7 +56,7 @@ export interface NoticeActionControls {
       fromOwner?: true;
       attachments?: InputAttachmentMeta[];
     },
-  ): Promise<void>;
+  ): Promise<string | void>;
   /**
    * Resume a paused Goal, only if it is still this one at this revision
    * (native `agent/goalUpdate paused:false` schedules its resume turn; an
@@ -292,14 +293,14 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
     if (text.length > MAX_REPLY) return "回复过长，请缩短后重试。";
     const blocked = await recheck(record);
     if (blocked) return blocked;
-    await controls.send(sessionId, runtime, {
+    const waits = await controls.send(sessionId, runtime, {
       text,
       displayText: text,
       clientMessageId: clientMessageId(code),
       ...(fromOwner && { fromOwner }),
     });
     await use(code);
-    return "已把你的回复发给会话，它会接着做。";
+    return waits || "已把你的回复发给会话，它会接着做。";
   }
 
   async function resume(record: SessionActionRecord, fromOwner: true | undefined) {
@@ -325,12 +326,13 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
     }
     // A stopped run cannot be extended in place (core's goalExtend needs a run
     // in flight): the next turn continues, and re-arms a Goal that is still live.
-    await controls.send(sessionId, runtime, {
+    const waits = await controls.send(sessionId, runtime, {
       ...CONTINUE_TURN,
       clientMessageId: clientMessageId(code),
       ...(fromOwner && { fromOwner }),
     });
     await use(code);
+    if (waits) return waits;
     return reason === "goal_exhausted"
       ? "已让会话接着做。原来的 Goal 已用完额度，这一轮不再由 Goal 驱动。"
       : "已让会话接着做。";
@@ -394,7 +396,7 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
     if (input.status === "unavailable")
       return "无法核对原消息的附件，没有重试。请回到会话检查原文件。";
     if (input.status !== "ready") return "找不到原消息，没法重试。";
-    await controls.send(sessionId, runtime, {
+    const waits = await controls.send(sessionId, runtime, {
       text: input.text,
       displayText: input.text,
       ...(input.attachments && { attachments: input.attachments }),
@@ -402,7 +404,7 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
       ...(fromOwner && { fromOwner }),
     });
     await use(code);
-    return "已把原消息重新发给会话。";
+    return waits || "已把原消息重新发给会话。";
   }
 
   async function openFile(record: SessionActionRecord, path: string) {

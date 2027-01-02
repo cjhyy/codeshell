@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { historyPorts, result } from "./session-history-ports.fixture.js";
 import type { SessionV2Storage } from "./session-v2-methods.js";
@@ -197,7 +197,11 @@ test.each(["accepted", "unknown"])(
   30_000,
 );
 
-async function boundFixture(reject = false, publish?: (event: BoundInputNotice) => Promise<void>) {
+async function boundFixture(
+  reject = false,
+  publish?: (event: BoundInputNotice) => Promise<void>,
+  turn?: () => Promise<unknown>,
+) {
   const f = await fixture();
   const { db } = storage();
   const source: SessionV2Storage = {
@@ -225,12 +229,28 @@ async function boundFixture(reject = false, publish?: (event: BoundInputNotice) 
         notices.push(event);
         return publish?.(event);
       },
-      async dispatch(params, ctx) {
-        calls.push(params);
+      async dispatch(params, ctx, _owner, limits) {
+        calls.push({ ...params, ...(limits && { limits }) });
         if (reject) return { reason: "error", text: "rejected" };
         ctx.progress.handedOff();
         ctx.progress.accepted();
-        return { ok: true };
+        if (!turn) return { ok: true };
+        // The record that proves the Session took it.
+        appendFileSync(
+          join(f.manager.getStorageDir(), sessionId, "transcript.jsonl"),
+          JSON.stringify({
+            id: `turn-${calls.length}`,
+            type: "message",
+            timestamp: Date.now(),
+            data: {
+              role: "user",
+              content: params.task,
+              clientMessageId: params.clientMessageId,
+              sessionInputToken: params.sessionInputToken,
+            },
+          }) + "\n",
+        );
+        return turn();
       },
     });
   let q = connect();
@@ -247,6 +267,8 @@ async function boundFixture(reject = false, publish?: (event: BoundInputNotice) 
     else expect(f.manager.markGoalWaiting(state, goal, "user", { question: { text } })).toBe(true);
   };
   return {
+    sessionId,
+    host: () => q,
     send,
     queue,
     question,
@@ -457,4 +479,134 @@ test("an unavailable gateway retries the same rejection notice without resubmitt
   expect(f.calls).toHaveLength(1);
   expect(f.notices).toHaveLength(2);
   expect(f.notices[1]?.turnId).toBe(f.notices[0]?.turnId);
+});
+
+const scheduled = {
+  source: "automation" as const,
+  text: "check the build",
+  clientMessageId: "automation:j:12:3",
+};
+type Bound = Awaited<ReturnType<typeof boundFixture>>;
+const items = async (f: Bound) => result(await f.queue({ kind: "read" })).items;
+async function until(ready: () => unknown) {
+  while (!(await ready())) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+test("a scheduled message waits behind a person's, keeps its limits and reports its own turn", async () => {
+  const gate = Promise.withResolvers<unknown>();
+  const f = await boundFixture(false, undefined, () => gate.promise);
+  const { sessionId } = f;
+  await f.send();
+  let outcome: unknown;
+  const run = f
+    .host()
+    .run({ ...scheduled, sessionId, permissionCeiling: "plan", modelPin: "work" })
+    .then((value) => (outcome = value));
+  await until(async () => (await items(f)).length === 2);
+  // The same occurrence is one message, and a second one does not pile up.
+  await expect(f.host().run({ ...scheduled, sessionId })).rejects.toThrow("正在处理");
+  expect(
+    await f.host().run({ ...scheduled, clientMessageId: "automation:k:1:1", sessionId }),
+  ).toMatchObject({ status: "skipped" });
+  await f.start();
+  await until(() => f.calls.length === 2);
+  expect(f.calls.map((call) => call.task)).toEqual(["继续", "check the build"]);
+  expect(f.calls[0]).not.toHaveProperty("limits");
+  expect(f.calls[1]).toMatchObject({
+    clientMessageId: "automation:j:12:3",
+    limits: {
+      permissionCeiling: "plan",
+      modelPin: "work",
+      ownPermission: true,
+      trigger: "host_message",
+      allowBackgroundShells: false,
+    },
+  });
+  await until(async () => !(await items(f)).length);
+  // Accepted is not finished.
+  expect(outcome).toBeUndefined();
+  gate.resolve({ text: "green", reason: "completed" });
+  await run;
+  expect(outcome).toEqual({ status: "ended", text: "green", reason: "completed" });
+  expect(f.notices).toEqual([]);
+});
+
+test("a person's Stop holds the queue: a scheduled message is skipped, and says so", async () => {
+  const f = await boundFixture();
+  const { sessionId } = f;
+  const waiting = f.host().run({ ...scheduled, sessionId });
+  await until(async () => (await items(f)).length);
+  await f.send();
+  await f.toggle("pause");
+  await f.start();
+  expect(await waiting).toMatchObject({
+    status: "skipped",
+    message: expect.stringContaining("暂停"),
+  });
+  // What a person sent stays.
+  expect((await items(f)).map((item) => item.text)).toEqual(["继续"]);
+  expect(await f.host().run({ ...scheduled, sessionId })).toMatchObject({ status: "skipped" });
+  expect(f.calls).toEqual([]);
+});
+
+test("a waiting scheduled message can be taken back by its task or removed by a person", async () => {
+  const f = await boundFixture();
+  const { sessionId } = f;
+  const first = f.host().run({ ...scheduled, sessionId });
+  await until(async () => (await items(f)).length);
+  expect(await f.host().withdraw(sessionId, scheduled.clientMessageId)).toBe(true);
+  expect(await first).toEqual({ status: "withdrawn" });
+  expect(await f.host().withdraw(sessionId, scheduled.clientMessageId)).toBe(false);
+  const second = f.host().run({ ...scheduled, clientMessageId: "automation:j:12:4", sessionId });
+  await until(async () => (await items(f)).length);
+  const { generation, version } = result(await f.queue({ kind: "read" }));
+  await f.queue({ kind: "cancel", id: "automation:j:12:4", generation, expected: version });
+  await f.start();
+  expect(await second).toEqual({ status: "withdrawn" });
+  expect(f.calls).toEqual([]);
+});
+
+test("a refused scheduled message tells its task, and leaves nothing for a person to clear", async () => {
+  const f = await boundFixture(true);
+  const run = f.host().run({ ...scheduled, sessionId: f.sessionId });
+  await until(async () => (await items(f)).length);
+  await f.start();
+  expect(await run).toEqual({ status: "failed", message: "rejected" });
+  expect(await items(f)).toEqual([]);
+  expect(f.calls).toHaveLength(1);
+});
+
+test("a message for a Session that is gone is unavailable, and a Host that stops says it does not know", async () => {
+  const f = await boundFixture();
+  expect(await f.host().run({ ...scheduled, sessionId: "missing" })).toEqual({
+    status: "unavailable",
+  });
+  const run = f.host().run({ ...scheduled, sessionId: f.sessionId });
+  await until(async () => (await items(f)).length);
+  f.restart();
+  expect(await run).toEqual({ status: "unconfirmed" });
+  // Kept: the next Host sends it once.
+  await f.start();
+  expect(f.calls).toHaveLength(1);
+});
+
+test("a notice reply keeps its display text and attachments, and its limits stay a stranger's", async () => {
+  const f = await boundFixture();
+  const attachments = [{ path: "/fixture/a.txt", kind: "file" }];
+  expect(
+    await f.host().keep({
+      source: "notice",
+      sessionId: f.sessionId,
+      text: "go on",
+      displayText: "继续吧",
+      attachments,
+      clientMessageId: "pet-notice-1",
+    }),
+  ).toEqual({});
+  await f.start();
+  expect(f.calls[0]).toMatchObject({ task: "go on", displayText: "继续吧", attachments });
+  expect(f.calls[0]!.limits).toEqual({});
+  expect(await f.host().keep({ ...scheduled, sessionId: "missing" })).toMatchObject({
+    refused: expect.any(String),
+  });
 });

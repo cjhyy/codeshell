@@ -465,6 +465,7 @@ export class DesktopHostSupervisor {
     const waitsForRun =
       method === "external-runtime/session" ||
       method === "external-runtime/goal" ||
+      method === "session/runHostInput" ||
       (method === "mimi/tasks" &&
         [
           "start",

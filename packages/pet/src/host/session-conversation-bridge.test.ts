@@ -40,22 +40,9 @@ function harness(
 ): Harness {
   const calls: string[] = [];
   const runner: BoundSessionRunner = {
-    isRunning: async () => false,
-    run: async () => {
-      calls.push("run");
-      return { started: true };
-    },
-    steer: async () => {
-      calls.push("steer");
-      return { accepted: true };
-    },
-    unsteer: async () => ({ removed: true }),
-    wasInjected: () => false,
-    runDone: async () => undefined,
     queueNextTurn: async () => {
       calls.push("queue");
     },
-    supportsSteer: () => true,
     ...runnerOverrides,
   };
   const routes = new ConversationSessionRouteStore(
@@ -135,14 +122,12 @@ describe("delivering into a Session", () => {
   test.each(["", "请分析这张图片"])(
     "attachments with caption %j are rejected before running or queueing a turn",
     async (text) => {
-      for (const running of [false, true]) {
-        const { bridge, routes, calls } = harness({ isRunning: async () => running });
-        await bind(routes);
-        const result = await bridge.accept({ ...INBOUND, text, hasAttachments: true });
-        expect(result).toMatchObject({ kind: "suspended" });
-        expect("text" in result && result.text).toContain("这条消息未发送");
-        expect(calls).toEqual([]);
-      }
+      const { bridge, routes, calls } = harness();
+      await bind(routes);
+      const result = await bridge.accept({ ...INBOUND, text, hasAttachments: true });
+      expect(result).toMatchObject({ kind: "suspended" });
+      expect("text" in result && result.text).toContain("这条消息未发送");
+      expect(calls).toEqual([]);
     },
   );
 
@@ -150,7 +135,6 @@ describe("delivering into a Session", () => {
     const entered = Promise.withResolvers<void>();
     const saved = Promise.withResolvers<void>();
     const { bridge, routes, calls } = harness({
-      isRunning: async () => false,
       queueNextTurn: async () => {
         entered.resolve();
         await saved.promise;
@@ -175,26 +159,11 @@ describe("delivering into a Session", () => {
     });
   });
 
-  test("an idle Session submits through the same queue", async () => {
+  test("a message goes into the Host queue, whatever the Session is doing", async () => {
     const { bridge, routes, calls } = harness();
     await bind(routes);
     expect((await bridge.accept(INBOUND)).kind).toBe("accepted");
     expect(calls).toEqual(["queue"]);
-  });
-
-  test("a running Session queues the next input without waiting for completion", async () => {
-    let waitedForTurn = false;
-    const { bridge, routes, calls } = harness({
-      isRunning: async () => true,
-      runDone: () => {
-        waitedForTurn = true;
-        return new Promise(() => {});
-      },
-    });
-    await bind(routes);
-    expect((await bridge.accept(INBOUND)).kind).toBe("accepted");
-    expect(calls).toEqual(["queue"]);
-    expect(waitedForTurn).toBe(false);
   });
 
   test("a binding removed during admission cannot receive another private message", async () => {
@@ -218,7 +187,6 @@ describe("delivering into a Session", () => {
 
   test("a refused queued message is reported without retrying in another conversation", async () => {
     const { bridge, routes, calls } = harness({
-      isRunning: async () => true,
       queueNextTurn: async () => {
         throw new Error("worker disconnected");
       },
@@ -226,17 +194,6 @@ describe("delivering into a Session", () => {
     await bind(routes);
     expect(await bridge.accept(INBOUND)).toMatchObject({ kind: "suspended" });
     expect(calls).toEqual([]);
-  });
-
-  test("an external runtime queues instead of steering", async () => {
-    // codex and claude-code have no steer, only a post-turn continuation.
-    const { bridge, routes, calls } = harness({
-      isRunning: async () => true,
-      supportsSteer: () => false,
-    });
-    await bind(routes);
-    await bridge.accept(INBOUND);
-    expect(calls).toEqual(["queue"]);
   });
 
   test("a refused start is reported without submitting it a second time", async () => {
@@ -259,7 +216,6 @@ describe("delivering into a Session", () => {
       return result.kind === "suspended" ? result.text : undefined;
     };
     const queue = (error: Error) => ({
-      isRunning: async () => true,
       queueNextTurn: () => Promise.reject(error),
     });
     const refused = `这条消息没有发给「修复登录问题」：${reason}`;
@@ -370,17 +326,9 @@ describe("message identity", () => {
 });
 
 describe("whose message it is", () => {
-  const sent = async (
-    isOwnerConversation: SessionConversationBridgeDeps["isOwnerConversation"],
-    running = false,
-  ) => {
+  const sent = async (isOwnerConversation: SessionConversationBridgeDeps["isOwnerConversation"]) => {
     const inputs: unknown[] = [];
     const { bridge, routes, runner } = harness({
-      isRunning: async () => running,
-      run: async (input) => {
-        inputs.push(input);
-        return { started: true };
-      },
       queueNextTurn: async (input) => void inputs.push(input),
     });
     await bind(routes);
@@ -398,18 +346,14 @@ describe("whose message it is", () => {
     return inputs[0];
   };
 
-  test("a started or queued turn is marked only in the owner's own private chat", async () => {
+  test("a message is marked only in the owner's own private chat", async () => {
     const asked: unknown[] = [];
     const owner = (channel: string, target: string) => {
       asked.push([channel, target]);
       return true;
     };
     expect(await sent(owner)).toMatchObject({ fromOwner: true });
-    expect(await sent(owner, true)).toMatchObject({ fromOwner: true });
-    expect(asked).toEqual([
-      ["wechat", "owner-1"],
-      ["wechat", "owner-1"],
-    ]);
+    expect(asked).toEqual([["wechat", "owner-1"]]);
   });
 
   test("anyone else, and an owner who cannot be verified, is not marked", async () => {

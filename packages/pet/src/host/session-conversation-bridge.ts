@@ -46,31 +46,8 @@ export interface BoundSessionInput {
 
 /** How the bridge reaches a Work Session. Injected so it can be tested. */
 export interface BoundSessionRunner {
-  /** Whether the Session currently has a turn in flight. */
-  isRunning(sessionId: string): Promise<boolean>;
-  /** Start a new turn. Resolves once the turn is accepted, not completed. */
-  run(input: BoundSessionInput): Promise<{
-    started: boolean;
-    reason?: string;
-    /** It may have been accepted; otherwise it was not, for `reason`. */
-    uncertain?: true;
-  }>;
-  /** Splice into the running turn. */
-  steer(input: {
-    sessionId: string;
-    text: string;
-    id: string;
-    clientMessageId: string;
-  }): Promise<{ accepted: boolean }>;
-  unsteer(input: { sessionId: string; id: string }): Promise<{ removed: boolean }>;
-  /** True once a steer_injected event named this entry. */
-  wasInjected(sessionId: string, id: string): boolean;
-  /** Resolves when the in-flight turn settles. */
-  runDone(sessionId: string): Promise<void>;
   /** Submit via the Host queue or the external runtime and wait for admission. */
   queueNextTurn(input: BoundSessionInput): Promise<string | void>;
-  /** Whether this runtime supports steering at all. */
-  supportsSteer(sessionId: string): boolean;
 }
 
 export interface BoundSessionHealth {

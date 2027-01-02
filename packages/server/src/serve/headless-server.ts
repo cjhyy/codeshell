@@ -1817,7 +1817,6 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
         bridge,
         cwd: workspaceCwd,
         hostRun: hubInputs?.hostRun,
-        beginStop: (sessionId) => void inputDispatcher.beginStop({ sessionId }),
         model: () => new SettingsManager(workspaceCwd, "full").get().defaults.text,
         reserve: (job, requestId) => {
           if (closing || configurationChanging || configurationReloadFailed || preparingRuns > 0)

@@ -10,8 +10,10 @@ import {
 import { makeCronRunnerWithResume } from "./automation-host.js";
 import {
   createAutomationResumeTurn,
+  type AutomationHostInputs,
   type AutomationResumeBridge,
 } from "./automation-resume-turn.js";
+import type { HostSessionInput } from "./desktop-host/bound-session-inputs.js";
 import { automationResumeTarget, type ResumeTargetDeps } from "./automation-resume-target.js";
 import { applyAutomationTarget, type AutomationTargetEngine } from "./automation-target-run.js";
 import {
@@ -242,20 +244,24 @@ describe("Host scheduler: an external target goes to Main's formal external entr
   });
 });
 
-type Outcome = Awaited<ReturnType<AutomationResumeBridge["requestWorker"]>>;
-type Call = { method: string; params: Record<string, unknown> };
-
 function resumeSetup(
   target: Target & { permissionLevel?: CronJob["permissionLevel"] },
   state: Record<string, unknown> | undefined,
   options: { withTargetCheck?: boolean } = {},
 ) {
-  const calls: Call[] = [];
+  const calls: HostSessionInput[] = [];
   const bridge: AutomationResumeBridge = {
-    requestWorker: async (method, params): Promise<Outcome> => {
-      calls.push({ method, params });
-      return { ok: true, result: { text: "resumed", reason: "completed" } };
+    requestWorker: async () => {
+      throw Error("only a stop goes to the worker directly");
     },
+  };
+  const host: AutomationHostInputs = {
+    async run(input) {
+      calls.push(input);
+      return { status: "ended", text: "resumed", reason: "completed" };
+    },
+    withdraw: async () => false,
+    archived: async () => false,
   };
   const deps: ResumeTargetDeps = {
     readState: (id) => (id === "s-bound" ? state : undefined),
@@ -274,6 +280,7 @@ function resumeSetup(
       },
       createAutomationResumeTurn({
         bridge: () => bridge,
+        host,
         notifyMissingTarget: async () => {},
         ...(options.withTargetCheck === false
           ? {}
@@ -300,25 +307,25 @@ const BOUND_STATE = {
 };
 
 describe("resume task: target checked against the Session before admission", () => {
-  test("all four schedules keep shells in the foreground and bound targets resume read-only", async () => {
-    const seen: Array<{ label: string; params?: Record<string, unknown>; events: string[] }> = [];
+  test("all four schedules are unattended Host input and bound targets resume read-only", async () => {
+    const seen: Array<{ label: string; input?: HostSessionInput; events: string[] }> = [];
     for (const [label, target] of COMBINATIONS) {
       const { scheduler, events, job, calls } = resumeSetup(target, BOUND_STATE);
       expect(scheduler.runNow(job.id)).toBe(true);
       await tick();
-      const runs = calls.filter((call) => call.method === "agent/run");
-      expect(runs).toHaveLength(1);
-      seen.push({ label, params: runs[0]?.params, events: events.map((event) => event.type) });
+      expect(calls).toHaveLength(1);
+      seen.push({ label, input: calls[0], events: events.map((event) => event.type) });
       scheduler.stopAll();
     }
     for (const entry of seen) expect(entry.events).toEqual(["job_start", "job_end"]);
-    expect(seen[0]!.params).not.toHaveProperty("permissionCeiling");
-    expect(seen[0]!.params).toHaveProperty("allowBackgroundShells", false);
+    // The queue keeps an automation's shells in the foreground by its source.
+    expect(seen[0]!.input).toHaveProperty("source", "automation");
+    expect(seen[0]!.input).not.toHaveProperty("permissionCeiling");
     for (const entry of seen.slice(1))
-      expect(entry.params).toMatchObject({
+      expect(entry.input).toMatchObject({
+        source: "automation",
         sessionId: "s-bound",
         permissionCeiling: "plan",
-        allowBackgroundShells: false,
       });
   });
 
@@ -381,7 +388,7 @@ describe("resume task: target checked against the Session before admission", () 
     scheduler.runNow(job.id);
     await tick();
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.params).not.toHaveProperty("permissionCeiling");
+    expect(calls[0]).not.toHaveProperty("permissionCeiling");
     scheduler.stopAll();
   });
 

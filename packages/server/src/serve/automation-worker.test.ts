@@ -19,7 +19,7 @@ const script = `
 const {createInterface}=require('node:readline');
 const {existsSync}=require('node:fs');
 const send=value=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value})+'\\n');
-let running; const approvals=[];
+let running; const approvals=[],cancels=[];
 createInterface({input:process.stdin}).on('line',line=>{
  const frame=JSON.parse(line), params=frame.params||{};
  if(frame.method==='agent/run'){
@@ -36,9 +36,10 @@ createInterface({input:process.stdin}).on('line',line=>{
   approvals.push(params);send({id:frame.id,result:{ok:true}});
   send({id:running.id,result:{reason:'completed'}});running=undefined;
  } else if(frame.method==='agent/cancel'){
+  cancels.push(params);
   send({id:frame.id,result:{ok:true}});
   setTimeout(()=>{if(running){send({id:running.id,result:{reason:'aborted_streaming'}});running=undefined;}},80);
- } else if(frame.method==='test/state')send({id:frame.id,result:{approvals,run:running?.params}});
+ } else if(frame.method==='test/state')send({id:frame.id,result:{approvals,cancels,run:running?.params}});
 });
 `;
 function fixture(timeout = 5000) {
@@ -226,6 +227,10 @@ test("cancellation keeps exclusive Session ownership until the actual run result
   expect(f.held()).toBe(true);
   await executing;
   expect(admitted).toMatchObject({ trigger: "host_message", displayText: "hold" });
+  // Its own run only, so a person's turn and queue are left alone.
+  expect((await f.state()).cancels).toEqual([
+    { sessionId: "session-a", expectedClientMessageId: admitted.clientMessageId },
+  ]);
   expect(f.held()).toBe(false);
   expect(f.released()).toBe(1);
 });

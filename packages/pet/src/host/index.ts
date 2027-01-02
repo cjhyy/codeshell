@@ -395,11 +395,14 @@ export {
   type BoundExternalSessionRunner,
   type BoundSessionTurnResult,
   type BridgeAggregatorLike,
-  type BridgeWorkerLike,
   type SessionBridgeWiring,
 } from "./session-bridge-wiring.js";
-export { SessionConversationBridge, type BoundSessionInput } from "./session-conversation-bridge.js";
 export {
+  SessionConversationBridge,
+  type BoundSessionInput,
+} from "./session-conversation-bridge.js";
+export {
+  sessionOutcomeStreamOf,
   SessionOutcomeDeriver,
   createSessionOutcomeFanout,
   createSessionOutcomeTap,

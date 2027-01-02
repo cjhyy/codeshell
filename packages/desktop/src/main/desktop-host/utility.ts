@@ -607,6 +607,9 @@ const business = new HostBusinessCalls({
   ...mobileQueueOperations(directoryService, sessionReads, mobileSessionAuthority, sessionReadHostId,
     id => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker })),
   "session/queueBoundInput": (input) => boundInputs.enqueue(input),
+  "session/queueHostInput": (input) => boundInputs.keep(input),
+  "session/runHostInput": (input) => boundInputs.run(input),
+  "session/withdrawHostInput": ({ sessionId, clientMessageId }) => boundInputs.withdraw(sessionId, clientMessageId),
   "session/admitRun": async (request) => {
     const { admission } = await runAdmissions.admit(request);
     if (request.draftToken) {

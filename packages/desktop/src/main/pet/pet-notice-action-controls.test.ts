@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import {
   BOUND_TIMEOUT_MS,
   createNoticeActionControls,
@@ -21,14 +20,12 @@ function controls(
   const external: Array<{ method: string; args: unknown[] }> = [];
   const deps: NoticeActionControlsDeps = {
     worker: {
-      subscribeOutbound: () => () => {},
-      injectWorkerMessage: () => {},
       requestWorker: async (method, params) => {
         requests.push({ method, params });
         return { ok: true, result: { updated: true, deleted: true } };
       },
     },
-    injectRun: injectMobileRunAndAwaitAcceptance,
+    queueNative: async () => {},
     ownerRunFields: async () => ({}),
     externalState: { hasSession: () => true, isSessionRunning: () => false },
     external: () => ({
@@ -462,12 +459,9 @@ test("only the owner's own words from a chat carry the Session's permission", as
       external.push(input);
       return { started: true };
     },
-    ownerRunFields: async (_sessionId, fromOwner) => ({
-      permissionMode: fromOwner ? "bypassPermissions" : "default",
-    }),
-    injectRun: async (_worker, request) => {
-      native.push(request.params);
-      return { ok: true };
+    queueNative: async (input) => {
+      native.push({ ...input });
+      return native.length === 2 ? "已排队，队列已暂停。" : undefined;
     },
     router: {
       openActionItems: () => [],
@@ -508,8 +502,10 @@ test("only the owner's own words from a chat carry the Session's permission", as
   expect(updates).toHaveLength(1);
   runtime = "native";
   deps.worker.requestWorker = async () => ({ ok: true, result: null });
-  await actions.execute({ code: "ABC", action: "continue", fromOwner: true });
-  await actions.execute({ code: "ABC", action: "continue" });
-  expect(native[0]).toMatchObject({ permissionMode: "bypassPermissions" });
-  expect(native[1]).toMatchObject({ permissionMode: "default" });
+  const sent = await actions.execute({ code: "ABC", action: "continue", fromOwner: true });
+  expect(sent).toContain("接着做");
+  // What holds the message is said instead of a promise that it goes on.
+  expect(await actions.execute({ code: "ABC", action: "continue" })).toContain("队列已暂停");
+  expect(native[0]).toMatchObject({ source: "notice", sessionId: "s1", fromOwner: true });
+  expect(native[1]).not.toHaveProperty("fromOwner");
 });

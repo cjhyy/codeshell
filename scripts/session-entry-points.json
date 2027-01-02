@@ -21,9 +21,8 @@
     }
   },
   "packages/desktop/src/main/automation-resume-turn.ts": {
-    "why": "A scheduled task that continues an existing Session, and its timeout.",
+    "why": "Stops the turn a scheduled task started. The turn itself goes through the Host's queue.",
     "sends": {
-      "agent/run": 1,
       "agent/cancel": 1
     }
   },
@@ -89,7 +88,7 @@
     }
   },
   "packages/desktop/src/main/panel-app-bridge.ts": {
-    "why": "A panel continuing the native Session it is bound to.",
+    "why": "The first turn of a native Session a panel is bound to. Later ones go through the Host's queue.",
     "sends": {
       "agent/run": 1
     }
@@ -106,16 +105,10 @@
       "agent/run": 1
     }
   },
-  "packages/desktop/src/main/shell/mimi-owner-decisions.ts": {
-    "why": "The owner's reply to a notice, continued in the Session it is about.",
+  "packages/desktop/src/main/shell/mimi-runtime.ts": {
+    "why": "Hands Mimi the shared sender for work she delegates.",
     "sends": {
       "agent/run": 1
-    }
-  },
-  "packages/desktop/src/main/shell/mimi-runtime.ts": {
-    "why": "Hands Mimi the shared sender: for work she delegates and for Sessions followed from IM.",
-    "sends": {
-      "agent/run": 2
     }
   },
   "packages/desktop/src/main/shell/task-inbox.ts": {
@@ -210,14 +203,6 @@
     "why": "Restarts the goal of an interrupted long task.",
     "sends": {
       "agent/goalUpdate": 1
-    }
-  },
-  "packages/pet/src/host/session-bridge-wiring.ts": {
-    "why": "A Session reached from IM: append, withdraw and stop.",
-    "sends": {
-      "agent/steer": 1,
-      "agent/unsteer": 1,
-      "agent/cancel": 1
     }
   },
   "packages/server/src/mobile-remote/mobile-chat-turn.ts": {

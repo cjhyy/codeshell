@@ -325,6 +325,7 @@ const panelAppBridge = new PanelAppBridge({
   },
   getAgentBridge: () => bridge,
   admitRun: admitRunThroughHost(desktopHost.callBusiness),
+  runHostInput: (input) => desktopHost.callBusiness("session/runHostInput", input),
   getExternalRuntimeControl: () => externalRuntime.control,
   externalRuntimeStartContext: async (sessionId, cwd) => {
     const workspace = await resolveExternalRuntimeStartWorkspace(sessionId, cwd);
@@ -859,7 +860,12 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     });
     // "Continue this conversation" jobs feed their prompt into the live session.
     const injectResumeTurn = createAutomationResumeTurn({
-      admitRun: admitRunThroughHost(desktopHost.callBusiness),
+      host: {
+        run: (input) => desktopHost.callBusiness("session/runHostInput", input),
+        withdraw: (input) => desktopHost.callBusiness("session/withdrawHostInput", input),
+        archived: async (id) =>
+          (await desktopHost.callBusiness("session/archiveState", id)).archivedAt != null,
+      },
       bridge: () => bridge,
       resumeTarget: (job) => automationResumeTarget(job),
       external: automationExternal.external,

@@ -34,9 +34,13 @@ export function nativeHostRunFields(admission: RunAdmission, pin?: string) {
 }
 
 /** What the Host lets a native turn run with; throws with its reason when it refuses the turn. */
-export async function admittedRunFields(admit: AdmitRun, request: RunAdmissionRequest) {
+export async function admittedRunFields(
+  admit: AdmitRun,
+  request: RunAdmissionRequest,
+  pin?: string,
+) {
   const settings = await admit(request);
-  const fields = nativeHostRunFields(settings.admission);
+  const fields = nativeHostRunFields(settings.admission, pin);
   await settings.assertCurrent();
   return fields;
 }
