@@ -928,7 +928,7 @@ test("Room routes reject private authority fields and revoke a pending action wi
   // Windows read room history from the room Session; the old room reads are not routes.
   port.request(1, "rooms/messages", { roomId });
   port.request(2, "rooms/historyPage", { roomId, request: { sinceSeq: 0 } });
-  port.request(3, "rooms/send", { roomId, text: "message", owner: 6 });
+  port.request(3, "rooms/send", { roomId, text: "message", inputId: "m1", owner: 6 });
   port.request(4, "rooms/respond", {
     roomId,
     turnId: "turn",
@@ -941,7 +941,7 @@ test("Room routes reject private authority fields and revoke a pending action wi
   await tick();
   for (const id of [1, 2]) expect(port.responses(id)[0]?.error?.code).toBe(-32601);
   for (const id of [3, 4, 6, 7]) expect(port.responses(id)[0]?.error?.code).toBe(-32602);
-  port.request(5, "rooms/send", { roomId, text: "pending" });
+  port.request(5, "rooms/send", { roomId, text: "pending", inputId: "m2" });
   const signal = await entered.promise;
   connect(server, frame(5, 2));
   expect(signal.aborted).toBe(true);

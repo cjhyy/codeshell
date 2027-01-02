@@ -9,7 +9,8 @@
  *   reserved  — processUserInput started its sync prep but hasn't created the AbortController yet
  *   running   — AbortController attached; query is in flight
  *
- * The only writers are reserve/tryStart/cancelReservation/end/forceEnd.
+ * The only writers are the methods below; stopping a turn is the Host's, which
+ * then ends it here through its response or terminal event.
  * No setter is exposed.
  */
 
@@ -114,31 +115,6 @@ export class QueryGuard {
     this.ownerToken = null;
     this.notify();
     return true;
-  }
-
-  /** Hard abort: abort the controller AND clean up. */
-  forceEnd(reason: string = "force-end"): "local" | "external" | null {
-    if (this.state === "idle") return null;
-    const owner = this.externalOwner ? "external" : "local";
-    if (this.state === "running" && this.controller) {
-      try {
-        this.controller.abort(reason);
-      } catch {
-        // abort() can throw if already aborted in some environments
-      }
-    }
-    this.state = "idle";
-    this.controller = null;
-    this.externalOwner = false;
-    this.ownerToken = null;
-    this.generation++;
-    this.notify();
-    return owner;
-  }
-
-  /** Read the current controller's signal; null when idle/reserved. */
-  getSignal(): AbortSignal | null {
-    return this.controller?.signal ?? null;
   }
 
   /**

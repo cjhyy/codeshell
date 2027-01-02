@@ -66,6 +66,9 @@ async function fixture() {
       changed() {},
     } as unknown as Parameters<typeof workbenchRoomActions>[0],
     () => list(),
+    () => {
+      throw Error("no room input in this test");
+    },
     { readLocal: () => local, requirePath: (value) => requirePath(value) },
   );
   function document(id: number, key: string) {

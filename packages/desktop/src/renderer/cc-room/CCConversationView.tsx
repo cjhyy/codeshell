@@ -24,6 +24,7 @@ import {
 import { SessionMessages } from "../messages/session/SessionMessages";
 import { useWatchedSession } from "../app/useWatchedSession";
 import { CcAskUserQuestions } from "./CcAskUserQuestions";
+import { RoomQueue, useRoomQueue } from "./RoomQueue";
 import { useCcRoomSettings } from "./useCcRoomSettings";
 import type { MobilePermissionMode } from "../../shared/mobile-remote";
 
@@ -100,6 +101,14 @@ export function CCConversationView({
   const [sending, setSending] = useState(false);
   const sendRequestRef = useRef<object | null>(null);
   const draftRevisionRef = useRef(0);
+  /** Sent, but its answer was lost. Only asking about it may follow. */
+  const [unconfirmed, setUnconfirmed] = useState<{
+    text: string;
+    inputId: string;
+    draftRevision: number;
+  }>();
+  const queue = useRoomQueue(roomId, active);
+  const [stopping, setStopping] = useState(false);
   const approvalRequestsRef = useRef(new Map<string, object>());
   const [resolvingApprovals, setResolvingApprovals] = useState(new Set<string>());
   // The room's history is its Session, watched while this tab is visible.
@@ -157,6 +166,8 @@ export function CCConversationView({
     setInput("");
     setLocalFilePaths([]);
     setSending(false);
+    setUnconfirmed(undefined);
+    setStopping(false);
     setTakingOver(false);
     setResolvingApprovals(new Set());
     return () => {
@@ -165,6 +176,77 @@ export function CCConversationView({
       approvalRequestsRef.current.clear();
     };
   }, [roomId, sessionId, cwd, cliKind]);
+
+  /** Act on what the Host said about one message. */
+  const settle = useCallback(
+    (
+      message: NonNullable<typeof unconfirmed>,
+      result: import("../../shared/workbench-rooms").RoomSendResult,
+    ) => {
+      void queue.refresh();
+      if (result.status === "unknown") {
+        setUnconfirmed(message);
+        return;
+      }
+      setUnconfirmed(undefined);
+      if (result.status === "rejected") {
+        toast({
+          message: t("panels.room.sendFailedWithReason", { error: result.message }),
+          variant: "error",
+        });
+        return;
+      }
+      // The user can compose the next message while the current send is in
+      // flight; its acknowledgement must never erase that newer draft.
+      if (draftRevisionRef.current === message.draftRevision) {
+        setInput("");
+        setLocalFilePaths([]);
+      }
+    },
+    [queue.refresh, t, toast],
+  );
+
+  const check = useCallback(async () => {
+    if (!unconfirmed || sendRequestRef.current) return;
+    const request = {};
+    sendRequestRef.current = request;
+    setSending(true);
+    try {
+      const { text, inputId } = unconfirmed;
+      const result = await window.codeshell.ccRoom.checkInput(roomId, text, inputId);
+      if (sendRequestRef.current === request) settle(unconfirmed, result);
+    } catch {
+      // Still unknown: the notice stays.
+    } finally {
+      if (sendRequestRef.current === request) {
+        sendRequestRef.current = null;
+        setSending(false);
+      }
+    }
+  }, [roomId, settle, unconfirmed]);
+
+  useEffect(() => {
+    if (!unconfirmed || !active) return;
+    const timer = setInterval(() => void check(), 3_000);
+    return () => clearInterval(timer);
+  }, [active, check, unconfirmed]);
+
+  const stopTurn = async () => {
+    setStopping(true);
+    try {
+      if (!(await window.codeshell.ccRoom.stopTurn(roomId)))
+        toast({ message: t("panels.room.stopTurnUnsupported"), variant: "error" });
+    } catch (error) {
+      toast({
+        message: t("panels.room.stopTurnFailed", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+        variant: "error",
+      });
+    } finally {
+      setStopping(false);
+    }
+  };
 
   const send = useCallback(async () => {
     const text = buildMessageWithLocalFilePaths(
@@ -178,36 +260,26 @@ export function CCConversationView({
       historyFailed ||
       historyLoading ||
       settings.isChanging() ||
+      unconfirmed ||
       sendRequestRef.current
     )
       return;
     const request = {};
-    const draftRevision = draftRevisionRef.current;
+    const message = {
+      text,
+      inputId: crypto.randomUUID(),
+      draftRevision: draftRevisionRef.current,
+    };
     sendRequestRef.current = request;
     setSending(true);
     // NO local echo: RoomManager.send writes the user message into the room
     // Session's journal, and the watched Session shows it from there.
     try {
-      const sent = await window.codeshell.ccRoom.send(roomId, text);
-      if (sendRequestRef.current !== request) return;
-      if (!sent) {
-        toast({ message: t("panels.room.sendFailed"), variant: "error" });
-        return;
-      }
-      // The user can compose the next message while the current send is in
-      // flight; its acknowledgement must never erase that newer draft.
-      if (draftRevisionRef.current === draftRevision) {
-        setInput("");
-        setLocalFilePaths([]);
-      }
+      const result = await window.codeshell.ccRoom.send(roomId, text, message.inputId);
+      if (sendRequestRef.current === request) settle(message, result);
     } catch (error) {
-      if (sendRequestRef.current !== request) return;
-      toast({
-        message: t("panels.room.sendFailedWithReason", {
-          error: error instanceof Error ? error.message : String(error),
-        }),
-        variant: "error",
-      });
+      if (sendRequestRef.current === request)
+        settle(message, { status: "unknown", message: String(error) });
     } finally {
       if (sendRequestRef.current === request) {
         sendRequestRef.current = null;
@@ -222,8 +294,9 @@ export function CCConversationView({
     historyLoading,
     settings.isChanging,
     roomId,
+    settle,
     t,
-    toast,
+    unconfirmed,
   ]);
 
   const dragHasFiles = (dataTransfer: DataTransfer | null): boolean => {
@@ -521,6 +594,22 @@ export function CCConversationView({
             ))}
           </div>
         )}
+        <RoomQueue roomId={roomId} queue={queue} />
+        {unconfirmed && (
+          <div
+            role="status"
+            data-cc-room-unconfirmed
+            className="flex items-center gap-2 text-xs text-status-warn"
+          >
+            <span className="min-w-0 flex-1">{t("panels.room.sendUnknown")}</span>
+            <Button variant="ghost" size="sm" disabled={sending} onClick={() => void check()}>
+              {t("panels.room.sendCheck")}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setUnconfirmed(undefined)}>
+              {t("panels.room.sendDismiss")}
+            </Button>
+          </div>
+        )}
         <div className="flex gap-2">
           <Input
             data-cc-room-composer="true"
@@ -544,11 +633,23 @@ export function CCConversationView({
             }}
             placeholder={observing ? t("panels.room.observingComposer") : `发消息给 ${cliLabel}…`}
           />
+          {history === "running" && !observing && (
+            <Button
+              size="sm"
+              variant="outline"
+              data-cc-room-stop-turn
+              disabled={stopping}
+              onClick={() => void stopTurn()}
+            >
+              {t("panels.room.stopTurn")}
+            </Button>
+          )}
           <Button
             size="sm"
             data-cc-room-send
             disabled={
               observing ||
+              !!unconfirmed ||
               sending ||
               settings.switching ||
               historyLoading ||

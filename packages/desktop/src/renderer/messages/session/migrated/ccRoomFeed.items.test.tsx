@@ -37,7 +37,11 @@ async function mount(
 ) {
   const forms = roomApprovals();
   const d = await desktopSessions(sessions, {
-    ccRoom: { approval: forms.read, send: async () => true, respondApproval: async () => true },
+    ccRoom: {
+      approval: forms.read,
+      queue: async () => ({ entries: [] }),
+      respondApproval: async () => true,
+    },
   });
   const listeners = forms.install(d);
   if (options.missed)

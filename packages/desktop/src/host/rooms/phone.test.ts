@@ -233,6 +233,7 @@ for (const result of ["delivered", "absent", "unknown"]) {
         permissionMode: "default",
       };
       const rooms = {
+        changed() {},
         manager: {
           setHostTurnHooks(hooks: any) {
             boundary = hooks.onBoundary;
@@ -317,3 +318,125 @@ for (const result of ["delivered", "absent", "unknown"]) {
     },
   );
 }
+
+/** One room whose CLI takes one message at a time; `hold` keeps its turn running. */
+function sharedRoom(busy = false) {
+  const room = { id: "r", kind: "codex", cwd: "/repo", permissionMode: "default", createdAt: 1 };
+  const state = { busy, accept: true as boolean | Error };
+  const run: string[] = [];
+  const accepted = new Set<string>();
+  const key = (receipt: { clientDeviceId: string; clientMessageId: string }) =>
+    JSON.stringify([receipt.clientDeviceId, receipt.clientMessageId]);
+  const rooms = {
+    manager: {
+      setHostTurnHooks() {},
+      getRoom: (id: string) => (id === "r" ? room : undefined),
+      effectiveMode: () => "default",
+      isExecutionBusy: () => state.busy,
+      isOpen: () => true,
+      assertInputOwnership() {},
+      open: () => ({ status: "running" }),
+      prepareInputReceipts: async () => {},
+      hasAcceptedInput: (_id: string, receipt: never) => accepted.has(key(receipt)),
+      interruptTurn: async () => {
+        state.busy = false;
+        return true;
+      },
+      async sendTurn(_id: string, text: string, _files: unknown, receipt: never) {
+        if (state.accept instanceof Error) throw state.accept;
+        if (!state.accept) return false;
+        run.push(text);
+        accepted.add(key(receipt));
+        state.busy = true;
+        return true;
+      },
+    },
+    modes: { cancelRequester() {} },
+    changed() {},
+    approvals: { pendingRequests: () => [] },
+  };
+  const sent: MobileServerEvent[] = [];
+  const actions = roomPhoneActions(rooms as never, {
+    authorize: async (device) => {
+      if (device === "desktop-room") throw Error("The computer is not a paired device");
+    },
+    send: (_scope, _id, event) => sent.push(event),
+    uploads: {} as never,
+    settle: async () => {},
+    projects: async () => {},
+    read: async () => ({}) as never,
+  });
+  const say = (text: string, inputId = text) => ({ roomId: "r", text, inputId });
+  return { actions, state, run, sent, say, here: () => {} };
+}
+
+test("a window's message waits behind the phone's in the same queue", async () => {
+  const { actions, state, run, say, here } = sharedRoom(true);
+  actions.presence([authenticated.deviceId]);
+  await actions.handle(
+    {
+      ...authenticated,
+      type: "session-v2/rooms/send",
+      queue: true,
+      roomId: "r",
+      text: "phone first",
+      clientMessageId: "p1",
+    } as never,
+    new AbortController().signal,
+  );
+  expect(await actions.computer.send(say("computer second"), here)).toEqual({ status: "queued" });
+  expect(await actions.computer.check(say("computer second"))).toEqual({ status: "queued" });
+  expect(
+    actions.computer.queue("r").entries.map(({ text, ownDevice }) => [text, ownDevice]),
+  ).toEqual([
+    ["phone first", false],
+    ["computer second", true],
+  ]);
+  // Stopping the turn holds what waits; continuing keeps the order.
+  expect(await actions.computer.stopTurn("r")).toBe(true);
+  expect(actions.computer.queue("r").paused).toBe("stopped");
+  expect(run).toEqual([]);
+  actions.computer.control("r", { kind: "resume" });
+  await Bun.sleep(20);
+  expect(run).toEqual(["phone first"]);
+  state.busy = false;
+  for (let i = 0; i < 100 && run.length < 2; i++) await Bun.sleep(50);
+  expect(run).toEqual(["phone first", "computer second"]);
+  actions.close();
+});
+
+test("the same message never runs twice, and a refusal is told apart from a lost answer", async () => {
+  const { actions, state, run, say, here } = sharedRoom();
+  expect(await actions.computer.send(say("once"), here)).toEqual({ status: "accepted" });
+  state.busy = false;
+  await Bun.sleep(0);
+  expect(await actions.computer.send(say("once"), here)).toEqual({ status: "accepted" });
+  expect(run).toEqual(["once"]);
+  expect(await actions.computer.check(say("once"))).toEqual({ status: "accepted" });
+  expect(await actions.computer.check(say("never"))).toMatchObject({ status: "rejected" });
+
+  state.accept = false;
+  await Bun.sleep(800);
+  expect(await actions.computer.send(say("refused"), here)).toMatchObject({ status: "rejected" });
+  expect(actions.computer.queue("r").entries).toEqual([]);
+  const gone = () => {
+    throw Error("document changed");
+  };
+  state.accept = true;
+  expect(await actions.computer.send(say("gone"), gone)).toMatchObject({ status: "rejected" });
+  expect(run).toEqual(["once"]);
+
+  state.accept = Object.assign(Error("reply lost"), { code: "ROOM_INPUT_ACCEPTED" });
+  expect(await actions.computer.send(say("unsure"), here)).toMatchObject({ status: "unknown" });
+  expect(await actions.computer.check(say("unsure"))).toEqual({ status: "unknown" });
+  expect(await actions.computer.send(say("unsure"), here)).toMatchObject({ status: "unknown" });
+  actions.close();
+});
+
+test("a stopped room with nothing waiting takes the computer's next message", async () => {
+  const { actions, run, say, here } = sharedRoom(true);
+  await actions.computer.stopTurn("r");
+  expect(await actions.computer.send(say("go on"), here)).toEqual({ status: "accepted" });
+  expect(run).toEqual(["go on"]);
+  actions.close();
+});

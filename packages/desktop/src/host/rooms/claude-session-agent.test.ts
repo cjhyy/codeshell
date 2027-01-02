@@ -85,7 +85,10 @@ function harness(
       emit = onEvent;
       return { done: new Promise<void>((resolve) => (finish = resolve)) };
     },
-    async interrupt() {},
+    async interrupt() {
+      emit?.({ type: "turn_complete", reason: "aborted_streaming" });
+      finish();
+    },
     async close() {
       closed++;
     },
@@ -356,6 +359,25 @@ describe("Claude Code room on the unified external session", () => {
     const h = harness({ room: { modelKey: "codex/gpt-6-sol" } });
     await expect(h.agent.submitTurn(input, h.context())).rejects.toThrow("不属于 Claude Code");
     expect(h.started).toEqual([]);
+  });
+
+  test("stopping one turn keeps the room open for the next input of the same conversation", async () => {
+    const h = harness({ room: { claudeSessionId: "sess-1" } });
+    for (const clientMessageId of ["m1", "m2"]) {
+      const pending = h.agent.submitTurn({ ...input, clientMessageId }, h.context());
+      await tick();
+      h.provider({ type: "stream_request_start", turnNumber: 1 });
+      expect(await pending).toBe("accepted");
+      await h.agent.interrupt();
+      await tick();
+      expect(h.agent.isBusy()).toBe(false);
+      expect(h.agent.isRunning()).toBe(true);
+    }
+    expect(h.emitted.map((event) => event.type === "turn_end" && event.reason)).toEqual([
+      "aborted_streaming",
+      "aborted_streaming",
+    ]);
+    expect([h.started.length, h.sends.length, h.closed]).toEqual([1, 2, 0]);
   });
 
   test("a second input while a turn runs is refused without reaching the provider", async () => {

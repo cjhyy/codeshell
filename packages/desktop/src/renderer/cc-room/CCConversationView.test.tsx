@@ -295,7 +295,8 @@ async function installRoomApi(
     {
       ccRoom: {
         approval: forms.read,
-        send: async () => true,
+        send: async () => ({ status: "accepted" }),
+        queue: async () => ({ entries: [] }),
         respondApproval: async () => true,
         ...overrides,
       },
@@ -542,7 +543,7 @@ describe("CCConversationView transcript ownership", () => {
     await installRoomApi({
       send: async () => {
         sends += 1;
-        return false;
+        return { status: "rejected", message: "房间已停止" };
       },
     });
 
@@ -584,7 +585,7 @@ describe("CCConversationView transcript ownership", () => {
     await installRoomApi({
       send: async (_roomId: string, text: string) => {
         sentMessages.push(text);
-        return true;
+        return { status: "accepted" };
       },
     });
 
@@ -687,7 +688,7 @@ describe("CCConversationView composer and approvals", () => {
     const api = await installRoomApi({
       send: async () => {
         sends += 1;
-        return true;
+        return { status: "accepted" };
       },
     });
     const release = api.host.hold("session-v2/sessions/open");
@@ -712,7 +713,7 @@ describe("CCConversationView composer and approvals", () => {
   });
 
   test("rapid sends share one request and its acknowledgement preserves the next draft", async () => {
-    let resolveSend!: (value: boolean) => void;
+    let resolveSend!: (value: { status: string }) => void;
     let sends = 0;
     await installRoomApi({
       send: () => {
@@ -733,10 +734,82 @@ describe("CCConversationView composer and approvals", () => {
     expect(sends).toBe(1);
     await editDraft(container, "next draft");
     await act(async () => {
-      resolveSend(true);
+      resolveSend({ status: "accepted" });
       await flushMicrotasks();
     });
     expect(reactPropsOf(composer).value).toBe("next draft");
+  });
+
+  test("a message whose answer was lost is asked about by its id, never sent again", async () => {
+    const ids: string[] = [];
+    let found: { status: string } = { status: "unknown" };
+    const asked: string[] = [];
+    await installRoomApi({
+      send: async (_room: string, _text: string, inputId: string) => {
+        ids.push(inputId);
+        return { status: "unknown" };
+      },
+      checkInput: async (_room: string, _text: string, inputId: string) => {
+        asked.push(inputId);
+        return found;
+      },
+    });
+    const container = await mount();
+    await editDraft(container, "only once");
+    const composer = findElementByProp(container, "data-cc-room-composer");
+    const press = () =>
+      act(async () => {
+        reactPropsOf(composer).onKeyDown(enter);
+        await flushMicrotasks();
+      });
+    await press();
+    await press();
+    expect(ids).toHaveLength(1);
+    expect(reactPropsOf(composer).value).toBe("only once");
+    const ask = () =>
+      act(async () => {
+        const notice = findElementByProp(container, "data-cc-room-unconfirmed");
+        reactPropsOf(elements(notice, "BUTTON")[0]!).onClick();
+        await flushMicrotasks();
+      });
+    await ask();
+    expect(reactPropsOf(composer).value).toBe("only once");
+    found = { status: "accepted" };
+    await ask();
+    expect(asked).toEqual([ids[0]!, ids[0]!]);
+    expect(reactPropsOf(composer).value).toBe("");
+    await editDraft(container, "the next one");
+    await press();
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).not.toBe(ids[0]);
+  });
+
+  test("messages waiting in the room are shown and can be removed or continued", async () => {
+    const actions: unknown[] = [];
+    await installRoomApi({
+      queue: async () => ({
+        paused: "stopped",
+        entries: [
+          { id: "a", text: "from the phone", attachments: [], status: "queued", ownDevice: false },
+          { id: "b", text: "from here", attachments: [], status: "queued", ownDevice: true },
+        ],
+      }),
+      queueAction: async (_room: string, action: unknown) => {
+        actions.push(action);
+        return { ok: true };
+      },
+    });
+    const container = await mount();
+    const card = findElementByProp(container, "data-cc-room-queue");
+    expect(renderedText(card)).toContain("from the phone");
+    expect(renderedText(card)).toContain("from here");
+    const buttons = elements(card, "BUTTON");
+    for (const button of [buttons[0]!, buttons.at(-1)!])
+      await act(async () => {
+        reactPropsOf(button).onClick();
+        await flushMicrotasks();
+      });
+    expect(actions).toEqual([{ kind: "resume" }, { kind: "cancel", entryId: "b" }]);
   });
 
   test("the Enter used to confirm an IME composition does not send", async () => {
@@ -744,7 +817,7 @@ describe("CCConversationView composer and approvals", () => {
     await installRoomApi({
       send: async () => {
         sends += 1;
-        return true;
+        return { status: "accepted" };
       },
     });
     const container = await mount();
@@ -792,7 +865,7 @@ describe("CCConversationView composer and approvals", () => {
   });
 
   test("a send that completes after switching rooms does not clear the new room draft", async () => {
-    let resolveSend!: (value: boolean) => void;
+    let resolveSend!: (value: { status: string }) => void;
     await installRoomApi({
       send: () =>
         new Promise((resolve) => {
@@ -809,7 +882,7 @@ describe("CCConversationView composer and approvals", () => {
     expect(reactPropsOf(findElementByProp(container, "data-cc-room-composer")).value).toBe("");
     await editDraft(container, "new-room draft");
     await act(async () => {
-      resolveSend(true);
+      resolveSend({ status: "accepted" });
       await flushMicrotasks();
     });
     expect(reactPropsOf(findElementByProp(container, "data-cc-room-composer")).value).toBe(
@@ -827,7 +900,7 @@ describe("CCConversationView composer and approvals", () => {
           ? new Promise((_resolve, reject) => {
               rejectResponse = reject;
             })
-          : Promise.resolve(true);
+          : Promise.resolve({ status: "accepted" });
       },
     });
     const container = await mount();
@@ -878,7 +951,7 @@ describe("CCConversationView composer and approvals", () => {
         decision: unknown,
       ) => {
         decisions.push(decision);
-        return true;
+        return { status: "accepted" };
       },
     });
     const container = await mount();
