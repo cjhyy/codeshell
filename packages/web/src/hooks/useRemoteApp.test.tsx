@@ -1312,6 +1312,28 @@ test("a dropped connection keeps the open Session's approvals until the Host say
       const reply = opened(params, frame) as { result: object };
       return { result: { ...reply.result, pending: waits(...ids) } };
     };
+    host.answers["session-v2/items/read"] = (params: any) => ({
+      result: {
+        missing: [],
+        data: [
+          {
+            turnId: "turn",
+            itemId: params.itemIds[0],
+            ordinal: 1,
+            updatedOrdinal: 1,
+            ordinalInFrame: 0,
+            source: { channel: "native" },
+            type: "approval",
+            status: "completed",
+            requestId: params.itemIds[0],
+            toolName: "Bash",
+            action: { text: "pwd" },
+            decision: "denied",
+            decidedBy: { kind: "user", surface: "desktop" },
+          },
+        ],
+      },
+    });
     ws.open();
     ws.message({
       type: "auth.ok",
@@ -1332,7 +1354,12 @@ test("a dropped connection keeps the open Session's approvals until the Host say
       for (const requestId of ["answered-elsewhere", "waiting"])
         first.message({
           method: "agent/approvalRequest",
-          params: { sessionId: "s1", requestId, request: { toolName: "Bash", args: {} } },
+          params: {
+            sessionId: "s1",
+            requestId,
+            item: { turnId: "turn", itemId: requestId },
+            request: { toolName: "Bash", args: {} },
+          },
         });
       await settle();
     });
@@ -1359,6 +1386,8 @@ test("a dropped connection keeps the open Session's approvals until the Host say
       await open(next, "waiting");
     });
     expect(cards()).toEqual([["waiting", false]]);
+    // The card does not just vanish: the Host's record says how it ended, and where.
+    expect(hook.result.current.notice).toBe("断线期间，审批已处理：已拒绝 · 电脑");
     await act(async () => {
       hook.result.current.respondApproval("waiting", "approve");
       await settle();

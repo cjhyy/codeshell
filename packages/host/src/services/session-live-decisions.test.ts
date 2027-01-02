@@ -260,6 +260,46 @@ test("a failed ending stays owed, and a damaged ledger is read as empty", () => 
   expect(f.owed()).toEqual([]);
 });
 
+test("an ending its producer could not write keeps the real outcome until it is written", () => {
+  const f = fixture();
+  const ending = {
+    type: "approval_resolved",
+    requestId: "a",
+    decision: "approved",
+    decidedBy: { kind: "user", surface: "mobile" },
+    runId: "t1",
+  };
+  f.decisions.open(approval("a"));
+  f.fail(true);
+  f.decisions.settle("s-1", "a", ending);
+  // The ACK path may end the same request again, without the event.
+  f.decisions.settle("s-1", "a");
+  expect(f.decisions.counts("s-1").pendingApprovals).toBe(0);
+  expect(f.owed()).toMatchObject([{ requestId: "a", ending }]);
+
+  // The next Host start, or the next request this one records, writes it.
+  const second = fixture(f.ledger.text);
+  second.decisions.recover();
+  expect(second.written).toEqual([["s-1", ending]] as never);
+  f.fail(false);
+  f.decisions.open(approval("b"));
+  f.decisions.open(approval("c"));
+  expect(f.written).toEqual([["s-1", ending]] as never);
+});
+
+test("only an ending of the same request is taken from a producer", () => {
+  const f = fixture();
+  f.decisions.open(approval("a"));
+  f.decisions.settle("s-1", "a", {
+    type: "approval_resolved",
+    requestId: "b",
+    decision: "approved",
+    decidedBy: { kind: "host" },
+  });
+  expect(f.written).toEqual([]);
+  expect(f.owed()).toEqual([]);
+});
+
 test("an unreadable ledger is never written over", () => {
   let writes = 0;
   const decisions = new SessionLiveDecisions({

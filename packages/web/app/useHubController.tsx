@@ -36,6 +36,7 @@ import {
   type UploadedFile,
 } from "./auth.js";
 import { reduceApprovals, type ApprovalState } from "./approvals.js";
+import { useHubDecisions } from "./useHubDecisions.js";
 import { readConfiguration, type HubConfiguration } from "./configuration.js";
 import { useSessionCompaction } from "./useSessionCompaction.js";
 import { HubSessionContext, unreadHistoryNote } from "./hub-session-context.js";
@@ -123,7 +124,7 @@ export function useHubController({
   const [chat, setChat] = React.useState<ChatState>(initialChatState());
   const [loadingSession, setLoadingSession] = React.useState<string | null>(null);
   const [approvalState, dispatchApprovals] = React.useReducer(reduceApprovals, {} as ApprovalState);
-  const [pendingDecisions, setPendingDecisions] = React.useState<Record<string, boolean>>({});
+  const { pending: pendingDecisions, locks: decisionLocks } = useHubDecisions();
   const [draft, setDraft] = React.useState("");
   const [files, setFiles] = React.useState<UploadedFile[]>([]);
   const draftStore = React.useRef(new SessionDrafts());
@@ -168,7 +169,7 @@ export function useHubController({
   /** Latest Host run status per Session on the current connection. */
   const [runAuthority] = React.useState(() => new HubRunAuthority());
   const reconcileRuns = React.useRef<(sessionIds: Iterable<string>) => void>(noop);
-  const decisionPending = React.useRef(new Set<string>());
+  const askApprovals = React.useRef<() => void>();
   const approvalRevision = React.useRef(0);
   const mounted = React.useRef(false);
   const uploadController = React.useRef<AbortController | null>(null);
@@ -634,6 +635,7 @@ export function useHubController({
       if (!hub || approvalRefresh) return;
       const generation = client.connectionGeneration;
       const revision = approvalRevision.current;
+      let again = false;
       const current = () =>
         mounted.current &&
         clientRef.current === client &&
@@ -641,7 +643,13 @@ export function useHubController({
       const pending = client
         .approvalSnapshot()
         .then((snapshot) => {
-          if (!current() || approvalRevision.current !== revision) return;
+          if (!current()) return;
+          // Something changed meanwhile, so this list is old. A locked card needs a new one.
+          if (approvalRevision.current !== revision) {
+            again = decisionLocks.unconfirmed;
+            return;
+          }
+          decisionLocks.listed();
           if (
             !snapshot ||
             !Array.isArray(snapshot.approvals) ||
@@ -673,9 +681,11 @@ export function useHubController({
         })
         .finally(() => {
           if (approvalRefresh === pending) approvalRefresh = undefined;
+          if (again) refreshApprovals();
         });
       approvalRefresh = pending;
     };
+    askApprovals.current = hub ? refreshApprovals : undefined;
     const applyRunStatus = (sessionId: string, running: boolean) => {
       if (loadingTranscript.current?.sessionId === sessionId)
         loadingTranscript.current.running = running;
@@ -932,6 +942,8 @@ export function useHubController({
         method === "serve/approvalLease"
       ) {
         approvalRevision.current++;
+        if (method === "serve/approvalSnapshot") decisionLocks.listed();
+        else if (method === "agent/approvalResolved") decisionLocks.end(String(params.requestId));
         dispatchApprovals({ method, params });
         return;
       }
@@ -1220,11 +1232,9 @@ export function useHubController({
 
   const decide = (payload: ApprovalRequestPayload, approved: boolean, answer?: string): void => {
     const client = clientRef.current;
-    if (!client || connection !== "open" || decisionPending.current.has(payload.requestId)) return;
+    if (!client || connection !== "open" || !decisionLocks.begin(payload.requestId)) return;
     const sessionId = payload.sessionId ?? activeIdRef.current;
     approvalRevision.current++;
-    decisionPending.current.add(payload.requestId);
-    setPendingDecisions((prev) => ({ ...prev, [payload.requestId]: true }));
     setError("");
     void client
       .approve(
@@ -1232,20 +1242,18 @@ export function useHubController({
         approved,
         answer,
       )
-      .then(() =>
+      .then(() => {
+        decisionLocks.end(payload.requestId);
         dispatchApprovals({
           method: "agent/approvalResolved",
           params: { requestId: payload.requestId },
-        }),
-      )
-      .catch((cause) => reportError(cause, sessionId))
-      .finally(() => {
-        decisionPending.current.delete(payload.requestId);
-        setPendingDecisions((prev) => {
-          const next = { ...prev };
-          delete next[payload.requestId];
-          return next;
         });
+      })
+      .catch((cause) => {
+        reportError(cause, sessionId);
+        if (!decisionLocks.failed(payload.requestId, cause)) return;
+        if (askApprovals.current) askApprovals.current();
+        else decisionLocks.end(payload.requestId);
       });
   };
 

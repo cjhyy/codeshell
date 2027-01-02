@@ -22,6 +22,7 @@ export { teamMessagePreview } from "./chat-preview.js";
 import { Directory, type DirectoryOptions, type DirectoryView } from "./directory.js";
 import { Session, readSessionRow, type SessionView } from "./session.js";
 import { Inputs } from "./inputs.js";
+import { readDecision, type DecisionState } from "./decisions.js";
 import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import { address, type History, turnOrder } from "./history.js";
 import type { QueueAction, QueueSnapshot } from "./queue.js";
@@ -79,6 +80,7 @@ export { SessionLifecycle } from "./lifecycle.js";
 export { SessionInputFeatures } from "./input-features.js";
 export { RevokedSessions } from "./revoked.js";
 export type { OptimisticInput } from "./inputs.js";
+export { decisionUnconfirmed, type DecisionState } from "./decisions.js";
 export type { ClientOptions, Receiver, SessionTransport, Notice, Hello } from "./protocol.js";
 
 type Write = "session-v2/sessions/updateSettings" | "session-v2/sessions/updateMeta";
@@ -684,6 +686,19 @@ export class SessionClient {
         "Unexpected append turn",
       );
     return reply;
+  }
+
+  /** What became of an answer that got no reply, or of a request that disappeared. */
+  async decision(
+    sessionId: string,
+    request: Parameters<typeof readDecision>[1],
+  ): Promise<DecisionState> {
+    const c = this.connection();
+    const view = this.sessions.get(sessionId);
+    check(view && !this.blocked.has(sessionId), "Session is not open");
+    const result = await readDecision(view, request);
+    check(c === this.link && this.sessions.get(sessionId) === view, "Session binding changed");
+    return result;
   }
 
   /** Stop the turn on screen, or the one this window's accepted input started. */

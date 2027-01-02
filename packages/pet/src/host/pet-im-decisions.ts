@@ -1157,7 +1157,7 @@ export function imDecisionWorkerActions(
       const { request, expiresAt: _expiresAt, ...route } = entry.envelope;
       await send(
         "agent/approve",
-        { ...route, decision: log.delivered(decision) },
+        { ...route, decision: log.delivered(decision), decidedOn: via ? "im" : "host" },
         "pet-im-decision",
       );
       // Only a person's answer is kept, and only once the worker accepted it.

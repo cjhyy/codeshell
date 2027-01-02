@@ -30,6 +30,7 @@ import {
   isResponse,
   isNotification,
   type ApprovalRequestNotification,
+  type ApproveParams,
   type ApprovalResolvedNotification,
   ErrorCodes,
 } from "./types.js";
@@ -118,6 +119,7 @@ interface ClientToolRunBinding {
 
 export class AgentClient {
   private transport: Transport;
+  private readonly surface?: ApproveParams["decidedOn"];
   private readonly clientToolPeer?: ClientToolPeer;
   private emitter = new EventEmitter();
   private pendingRequests = new Map<
@@ -145,8 +147,14 @@ export class AgentClient {
     (envelope: AgentStreamEventNotification) => void
   >();
 
-  constructor(options: { transport: Transport; handleClientTool?: ClientToolHandler }) {
+  constructor(options: {
+    transport: Transport;
+    handleClientTool?: ClientToolHandler;
+    /** Where the person using this client answers; recorded with each decision. */
+    surface?: ApproveParams["decidedOn"];
+  }) {
     this.transport = options.transport;
+    this.surface = options.surface;
     if (options.handleClientTool)
       this.clientToolPeer = new ClientToolPeer(this.transport, options.handleClientTool, (call) => {
         const binding = this.pendingRequests.get(call.runRequestId)?.clientTools;
@@ -235,6 +243,7 @@ export class AgentClient {
       ...(sessionId !== undefined ? { sessionId } : {}),
       requestId,
       decision,
+      ...(this.surface && { decidedOn: this.surface }),
     } as unknown as Record<string, unknown>).then(() => {
       // A failed answer can be corrected. A late success must not erase a new route.
       if (route && this.approvalRoutes.get(requestId) === route) this.approvalRoutes.delete(requestId);

@@ -87,6 +87,7 @@ export function decisionItem(input: {
 export class DecisionJournal {
   private readonly open = new Map<string, { sessionId: string; runId?: string }>();
   private readonly surfaces = new Map<string, DecisionSurface>();
+  private readonly unwritten = new Map<string, DecisionEvent>();
 
   constructor(private readonly publish: (sessionId: string, event: DecisionEvent) => void) {}
 
@@ -127,7 +128,7 @@ export class DecisionJournal {
     const surface = this.surfaces.get(requestId) ?? "other";
     this.surfaces.delete(requestId);
     const outcome = settled(decision, surface);
-    const written = this.write(request.sessionId, {
+    const written = this.end(request.sessionId, {
       type: "approval_resolved",
       requestId,
       ...outcome,
@@ -141,7 +142,7 @@ export class DecisionJournal {
     const result = decision as ApprovalResult | null;
     const failure: Failure =
       result && typeof result === "object" && !result.approved ? result.failure : undefined;
-    this.write(sessionId, {
+    this.end(sessionId, {
       type: "question_closed",
       requestId,
       outcome:
@@ -152,6 +153,22 @@ export class DecisionJournal {
             : "withdrawn",
       ...(runId ? { runId } : {}),
     });
+  }
+
+  /**
+   * An ending that could not be written, once. The notification that ends the
+   * request carries it, so whoever keeps the record can still write it.
+   */
+  takeUnwritten(requestId: string): DecisionEvent | undefined {
+    const event = this.unwritten.get(requestId);
+    this.unwritten.delete(requestId);
+    return event;
+  }
+
+  private end(sessionId: string, event: DecisionEvent): boolean {
+    if (this.write(sessionId, event)) return true;
+    this.unwritten.set(event.requestId, event);
+    return false;
   }
 
   private write(sessionId: string, event: DecisionEvent): boolean {

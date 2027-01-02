@@ -63,7 +63,7 @@ export interface CloudRequestError {
   status?: number;
   reason?: "auth-required" | "project-stopped" | "identity-mismatch" | "invalid-input";
   /** The Hub proved that it registered nothing for this request. */
-  delivery?: "not_sent";
+  delivery?: "not_sent" | "unknown";
 }
 /** IPC preserves error certainty; Electron's default Error serialization does not. */
 export type CloudIpcResult<T> = { ok: true; value: T } | { ok: false; error: CloudRequestError };

@@ -245,6 +245,51 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     runtime.disconnect();
   });
 
+  test("an answer without a reply is not offered again until the Hub says it still waits", async () => {
+    const hub = cloudHub({ "session-alpha": [] });
+    hub.rows([row("session-alpha")]);
+    const runtime = await connected(hub);
+    runtime.selectSession(ui("session-alpha"));
+    await settle();
+    const approval = {
+      sessionId: "session-alpha",
+      requestId: "a",
+      request: { toolName: "Bash", args: { command: "pwd" } },
+    };
+    hub.event("agent/approvalRequest", approval);
+    const request = hub.api.request;
+    let answers = 0;
+    hub.api.request = (input) => {
+      if (input.method !== "agent/approve") return request(input);
+      answers++;
+      return Promise.reject(rejected("transport"));
+    };
+    const version = runtime.getSnapshot().approvalVersion;
+    let ended: unknown;
+    void runtime.approve("a", true).then(
+      () => (ended = "handled"),
+      () => (ended = "offered"),
+    );
+    await settle();
+    // Gone from the Hub's list without a record yet: on its way, so stay locked.
+    expect(ended).toBeUndefined();
+    expect(runtime.getSnapshot().approvalVersion).toBe(version);
+    hub.event("serve/approvalSnapshot", { approvals: [approval] });
+    await settle();
+    expect(ended).toBe("offered");
+    expect(runtime.getSnapshot().approvalVersion).toBe(version + 1);
+
+    ended = undefined;
+    void runtime.approve("a", true).then(() => (ended = "handled"));
+    await settle();
+    hub.event("agent/approvalResolved", { sessionId: "session-alpha", requestId: "a" });
+    await settle();
+    expect(ended).toBe("handled");
+    expect(runtime.getSnapshot()).toMatchObject({ pendingApproval: null, error: "" });
+    expect(answers).toBe(2);
+    runtime.disconnect();
+  });
+
   test("a failed v3 read blocks send until a successful reload", async () => {
     const hub = cloudHub({ "session-alpha": [user("Saved", "s1")] });
     hub.fail("session-v2/sessions/open", "session-alpha", rejected("response", -32603));
