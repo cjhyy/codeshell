@@ -43,7 +43,7 @@ import {
   writeSessionSettings,
 } from "./session-directory-writes.js";
 import type { SessionSettingDefaults } from "./session-settings.js";
-import { readTeamRun, type TeamRunQuery } from "./team-run-read.js";
+import { hasAcceptedOrder, readTeamRun, type TeamRunQuery } from "./team-run-read.js";
 
 type Registration = {
   sessionId: string;
@@ -100,7 +100,8 @@ export type DirectoryChanged = { projectId: string; sessionId: string };
 /** A run still recorded as active although its output failed. Only the Host knows if it is over. */
 export type UnsettledRun = { sessionId: string; runId: string };
 export type DirectoryCommand =
-  | { kind: "botGroup"; projectId: string; sessionId: string; forRecord?: true }
+  /** Without `use`: for a user's message, an invitation or a wake, which address members. */
+  | { kind: "botGroup"; projectId: string; sessionId: string; use?: "record" | "relay" }
   /** For a lead and members that the caller has just authorized. */
   | ({ kind: "teamRun" } & TeamRunQuery)
   | { kind: "dispatchHeads" }
@@ -621,7 +622,7 @@ export class SessionDirectoryQuery {
 
   /** A bounded, explicit roster lookup. The caller still has to authorize the
    * lead and every materialized peer. Never put peer addresses in a list. */
-  botGroupInTransaction({ projectId, sessionId, forRecord }: Extract<DirectoryCommand, { kind: "botGroup" }>): DirectoryAnswer {
+  botGroupInTransaction({ projectId, sessionId, use }: Extract<DirectoryCommand, { kind: "botGroup" }>): DirectoryAnswer {
     const empty = { kind: "botGroup" as const };
     const read = (id: string, role: "lead" | "member") => {
       const registration = this.registration(id);
@@ -664,13 +665,15 @@ export class SessionDirectoryQuery {
           peer.teamId !== teamId || identity(peer.state) !== group.roster[index + 1]!.profileName)
         return missing;
       // A desktop member may start in its private chat before the lead runs.
-      // Its first input then had no host-message binding. A read of the team's
-      // record can show its orders after the same registration, metadata,
-      // profile and caller visibility checks. Never use this for a dispatch,
-      // a wake or a decision relay.
-      if (peer.state.sessionMessageTeamId !== teamId &&
-          !(forRecord && peer.state.sessionMessageTeamId === undefined &&
-            !peer.state.sessionMessagePlan)) return missing;
+      // Its first input then had no host-message binding, and no later one
+      // writes it. Clients can write the metadata checked above, but not the
+      // reserved address with its first incarnation. With both, and no other
+      // binding, a read of the team's record can show its orders. To address
+      // it, this Host must also have accepted an order for it from this lead.
+      // A decision relay still needs the binding itself.
+      const { sessionMessageTeamId: bound, sessionMessagePlan: own } = peer.state;
+      if (bound !== teamId && (bound !== undefined || own || use === "relay" ||
+          (use !== "record" && !hasAcceptedOrder(this.db, { ...lead, teamId }, id)))) return missing;
       registered.push(peer.candidate);
       return { id, available: true };
     });
