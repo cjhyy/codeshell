@@ -19,6 +19,8 @@ import {
   type QuickChatSessionRef,
 } from "../quickChatSession";
 import { browserPartitionForBucket } from "./appUtils";
+import { LatestRuns } from "./latestRuns";
+import { workbenchClient } from "../session-connection";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { findNotificationSession } from "./notificationSessionNavigation";
 import {
@@ -171,21 +173,7 @@ export function useHostSubscriptions({
     // Top-level runs whose terminal already arrived, by Session and input
     // identity. An announcement that arrives after its run ended stays idle.
     const finishedRuns = new Set<string>();
-    // The latest top-level run each main-chat Session started. A late terminal
-    // of a stopped run must not end its successor.
-    const latestRuns = new Map<string, string>();
-    const ownsLatestRun = (env: StreamEventEnvelope): boolean => {
-      const event = env.event;
-      if (!env.sessionId || !event.runId || ("agentId" in event && event.agentId)) return true;
-      if (event.type === "session_started") {
-        latestRuns.delete(env.sessionId);
-        latestRuns.set(env.sessionId, event.runId);
-        if (latestRuns.size > 256) latestRuns.delete(latestRuns.keys().next().value!);
-        return true;
-      }
-      const latest = latestRuns.get(env.sessionId);
-      return !latest || latest === event.runId;
-    };
+    const latestRuns = new LatestRuns();
     const handleStreamEvent = (env: StreamEventEnvelope): void => {
       const event = env.event;
       if (
@@ -292,7 +280,7 @@ export function useHostSubscriptions({
       }
       // Every Session's history has one source, the Session client. The
       // stream only drives the command lifecycle and queue acknowledgments.
-      const ownsCurrentTurn = ownsLatestRun(env);
+      const ownsCurrentTurn = latestRuns.owns(env);
 
       if (
         (ownsCurrentTurn &&
@@ -380,6 +368,9 @@ export function useHostSubscriptions({
       }
     };
     const offStream = window.codeshell.onStreamEvent(handleStreamEvent);
+    const client = workbenchClient();
+    const offViews =
+      client && latestRuns.follow(client, (id) => engineToBucketRef.current.get(id), setBusyForKey);
     const offAutomationSession = window.codeshell.onAutomationSession((meta) => {
       void announceHostSession(meta, "automation");
     });
@@ -917,6 +908,7 @@ export function useHostSubscriptions({
       for (const timer of approvalDeadlines.values()) clearTimeout(timer);
       approvalDeadlines.clear();
       offStream();
+      offViews?.();
       offAutomationSession();
       offMobileSession();
       offPetDelegationSession();

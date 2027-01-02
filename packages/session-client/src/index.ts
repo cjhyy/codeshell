@@ -154,6 +154,10 @@ export class SessionClient {
   get current(): SessionView | undefined {
     return this.selected ? this.sessions.get(this.selected) : undefined;
   }
+  /** Every Session with a live view: the selected one and those shown beside it. */
+  get watched(): Iterable<SessionView> {
+    return this.sessions.values();
+  }
   /** Opaque identity for local UI state. Survives transport loss, never
    * a new Host, access binding or explicit unbind. It grants no access. */
   get authorityEpoch(): symbol {

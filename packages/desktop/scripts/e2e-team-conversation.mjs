@@ -906,6 +906,8 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   assert.equal(await composer.inputValue(), draft);
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
   await progress(assignments.length).waitFor();
+  // The member's private run and its assignment both ended while it was on show.
+  if (queued) await running.waitFor({ state: "hidden" });
   await shot("completed");
   await verifyOther?.();
   await win
