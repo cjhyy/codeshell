@@ -271,7 +271,7 @@ export class SessionWorkOrders {
       if (
         request.invitedProfile &&
         request.allowed.includes(targetSessionId) &&
-        this.admitInvitation(current, targetSessionId, request.invitedProfile)
+        this.admitInvitation(current, targetSessionId, request.invitedProfile, request.allowed)
       ) {
         const updated = this.teamRow(row.teamId)!;
         current = this.team(updated);
@@ -326,8 +326,10 @@ export class SessionWorkOrders {
 
   /** Re-read the registered lead after its explicit invitation decision.
    * An existing, narrowed roster cannot grow by passing an arbitrary id or
-   * restoring a transcript. The directory must prove the reserved next slot. */
-  private admitInvitation(team: Team, id: string, name: string) {
+   * restoring a transcript. The directory must prove the reserved slot.
+   * An earlier invitation whose first order never arrived joins before it, so
+   * that positions match the lead's plan. Only `addressed` ones may get orders. */
+  private admitInvitation(team: Team, id: string, name: string, addressed: readonly string[]) {
     const { row, roster, members } = team;
     if (
       !team.leadOnly ||
@@ -345,15 +347,14 @@ export class SessionWorkOrders {
     if (result.kind !== "botGroup" || !result.conversation || result.teamId !== row.teamId)
       return false;
     const { group, peers } = result.conversation;
-    const position = members.length + 1;
-    const peer = peers[position - 1];
+    const position = peers.findIndex((peer) => peer.id === id) + 1;
+    const joining = peers.slice(members.length, position);
     const previous = JSON.parse(row.groupJson);
     if (
       !group.leadOnly ||
       group.steps ||
-      peers.length !== position ||
-      peer?.id !== id ||
-      !peer.available ||
+      !joining.length ||
+      joining.some((peer) => !peer.available) ||
       group.roster[position]?.profileName !== name ||
       group.roster[0]?.profileName !== previous.roster[0]?.profileName ||
       roster.some(
@@ -364,10 +365,17 @@ export class SessionWorkOrders {
       return false;
     const prior = allowedMembers(team) ?? members;
     const allowed = members.flatMap((member, i) => (prior.includes(member) ? [i + 1] : []));
-    this.db.run("INSERT INTO team_run_members VALUES (?,?,?,?)", [row.teamId, position, id, name]);
+    for (const [index, peer] of joining.entries()) {
+      const at = members.length + index + 1;
+      this.db.run("INSERT INTO team_run_members VALUES (?,?,?,?)", [
+        ...[row.teamId, at, peer.id],
+        group.roster[at]!.profileName,
+      ]);
+      if (addressed.includes(peer.id)) allowed.push(at);
+    }
     this.touch(row.teamId, "groupJson=?, allowedJson=?,", [
-      JSON.stringify(group),
-      JSON.stringify([...allowed, position]),
+      JSON.stringify({ ...group, roster: group.roster.slice(0, position + 1) }),
+      JSON.stringify(allowed),
     ]);
     return true;
   }

@@ -23,7 +23,12 @@ const members = ["member-web", "member-qa", "member-ops"];
 const epoch = newWorkerEpoch(1);
 
 const slot = "s-bot-00000000-0000-4000-8000-000000000001";
-function fixture({ steps = true, register = true, leadOnly = false, reserve = false } = {}) {
+function fixture({
+  steps = true,
+  register = true,
+  leadOnly = false,
+  reserve = [] as string[],
+} = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "work-orders-")));
   const sessions = join(root, "sessions");
   const path = join(root, "v2");
@@ -59,7 +64,7 @@ function fixture({ steps = true, register = true, leadOnly = false, reserve = fa
   };
   const plan = {
     teamId: "team.example",
-    ...(reserve && { inviteSlots: [slot] }),
+    ...(reserve.length && { inviteSlots: reserve }),
     members,
     group: {
       name: "Release",
@@ -131,7 +136,7 @@ function fixture({ steps = true, register = true, leadOnly = false, reserve = fa
 }
 
 test("only a confirmed, reserved member of the current free team can take the next order", () => {
-  const f = fixture({ steps: false, leadOnly: true, reserve: true });
+  const f = fixture({ steps: false, leadOnly: true, reserve: [slot] });
   saveWorkspaceProfile({ name: "audit", label: "Audit", basePreset: "general" });
   const fields = { invitedProfile: "audit", allowed: [...members, slot] };
   expect(f.decide(f.request(slot, fields))).toMatchObject({ status: "refused" });
@@ -159,6 +164,76 @@ test("only a confirmed, reserved member of the current free team can take the ne
   f.reopen();
   expect(f.decide(asked)).toMatchObject({ status: "accepted" });
   expect(f.count("team_run_members")).toBe(5);
+});
+
+test("a confirmed member whose first order never reached the Host joins on a later turn", () => {
+  const second = "s-bot-00000000-0000-4000-8000-000000000002";
+  const f = fixture({ steps: false, leadOnly: true, reserve: [slot, second] });
+  for (const name of ["audit", "legal"])
+    saveWorkspaceProfile({ name, label: name, basePreset: "general" });
+  const everyone = [...members, slot, second];
+  const invited = (names: string[], ids = everyone.slice(0, members.length + names.length)) =>
+    expect(
+      f.manager.saveStateOrUpdateFields(f.manager.readSessionState("lead")!, {
+        sessionMessagePlan: {
+          ...f.plan,
+          members: ids,
+          inviteSlots: everyone.slice(ids.length),
+          group: {
+            ...f.plan.group,
+            roster: [
+              ...f.plan.group.roster,
+              ...names.map((name) => ({ profileName: name, label: name })),
+            ],
+          },
+        },
+      }),
+    ).toBe(true);
+  const ask = (target: string, invitedProfile: string, fields = {}) =>
+    f.decide(
+      f.request(target, { sourceRunId: "run-2", allowed: everyone, invitedProfile, ...fields }),
+    );
+
+  // The turn is stopped while its question is out, so the order is buried first.
+  invited(["audit"]);
+  const lost = f.request(slot, { allowed: [...members, slot], invitedProfile: "audit" });
+  f.say(lost, { kind: "finished", status: "cancelled", reason: "source_cancelled" });
+  expect(f.decide(lost)).toBeUndefined();
+  expect(f.count("team_run_members")).toBe(4);
+
+  // Nor does the first order of a second one. Both wait in the plan.
+  invited(["audit", "legal"]);
+  for (const [target, profile, fields] of [
+    [slot, "legal", {}],
+    [second, "audit", {}],
+    ["stranger", "audit", { allowed: [...everyone, "stranger"] }],
+    [second, "legal", { allowed: everyone.slice(0, -1) }],
+  ] as const)
+    expect(ask(target, profile, fields)).toMatchObject({ status: "refused" });
+  // The plan alone admits nobody. The lead has to say whom it means.
+  expect(f.decide(f.request(slot, { sourceRunId: "run-2", allowed: everyone }))).toMatchObject({
+    reason: "outside_team",
+  });
+  // A plan cannot name an address that was never reserved for this lead.
+  invited(["audit", "legal"], [...members, "stranger", second]);
+  expect(ask(second, "legal")).toMatchObject({ reason: "outside_team" });
+  expect(f.count("team_run_members")).toBe(4);
+
+  invited(["audit", "legal"]);
+  // This input names only the later one. The other one joins its place, unaddressed.
+  const allowed = [...members, second];
+  expect(ask(second, "legal", { allowed })).toMatchObject({ status: "accepted" });
+  expect(
+    f.db.all(
+      "SELECT position, memberId, profileName FROM team_run_members WHERE position>3 ORDER BY position",
+    ),
+  ).toEqual([
+    { position: 4, memberId: slot, profileName: "audit" },
+    { position: 5, memberId: second, profileName: "legal" },
+  ] as never);
+  expect(ask(slot, "audit", { trigger: "wake" })).toMatchObject({ reason: "not_allowed" });
+  expect(ask(slot, "audit")).toMatchObject({ status: "accepted" });
+  expect(f.count("team_run_members")).toBe(6);
 });
 
 test("the lead's first registration records its team, and nothing else does", () => {
