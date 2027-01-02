@@ -2834,3 +2834,39 @@ test("lost guide acknowledgement refreshes the queue without cancelling or posti
   queue.close();
   client.dispose();
 });
+
+test("a summary shows a browser still waiting for somebody, and reads nothing else for it", async () => {
+  const w = new Wire(),
+    c = await setup(w, true);
+  const place = { ordinal: 1, ordinalInFrame: 0 };
+  const index = (open?: string[]) => ({
+    through: 3,
+    groups: [{ itemId: "a", ...place, count: 2, byType: { toolCall: 2 }, ...(open && { open }) }],
+  });
+  w.handlers["sessions/open"] = () => ({
+    ...opened,
+    turns: [
+      { ...turn, status: "completed", itemsView: "summary", steps: index(["hand"]) },
+      { ...turn, turnId: "u", status: "completed", itemsView: "summary", steps: index() },
+      { ...turn, turnId: "v", status: "inProgress", itemsView: "summary", steps: index(["ls"]) },
+    ],
+  });
+  const takeover = { id: "h", reason: "login", state: "waiting" };
+  w.handlers["items/read"] = () => ({
+    data: [
+      {
+        ...item,
+        type: "toolCall",
+        itemId: "hand",
+        ordinal: 2,
+        status: "completed",
+        browser: { operation: "request_takeover", milestone: true, takeover },
+      },
+    ],
+    missing: [],
+  });
+  const s = await c.open("s");
+  await tick();
+  expect(s.state.visibleItems).toMatchObject([{ itemId: "hand", browser: { takeover } }]);
+  expect(w.requests("items/read")).toMatchObject([{ turnId: "t", itemIds: ["hand"] }]);
+});

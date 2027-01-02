@@ -5,6 +5,7 @@
  * whether its turn was read as a summary or in full.
  */
 import type { SessionItem, SessionStepGroup, TurnSteps } from "../../protocol/session-v2.js";
+import { browserHandoff } from "./browser.js";
 import { sessionItemLimits, type SessionItemType } from "./limits.js";
 
 /**
@@ -38,7 +39,8 @@ export function stepFact(item: SessionItem): string | undefined {
     case "webSearch":
     case "mcpToolCall":
     case "toolCall":
-      return item.cancelled ? "cancelled" : undefined;
+      if (item.cancelled) return "cancelled";
+      return browserHandoff(item)?.state === "waiting" ? "waiting" : undefined;
     default:
       return undefined;
   }
@@ -105,7 +107,8 @@ export function stepGroups<T extends StepRow>(
     // Work somebody stopped did not fail.
     if (row.status === "failed" && row.fact !== "cancelled") group.failed = (group.failed ?? 0) + 1;
     if (row.status === "declined") group.declined = (group.declined ?? 0) + 1;
-    if (row.status === "inProgress" || row.status === "waiting")
+    // The call that hands a browser over returns at once; the step ends when it is given back.
+    if (row.status === "inProgress" || row.status === "waiting" || row.fact === "waiting")
       group.open = [...(group.open ?? []), itemId].slice(-sessionItemLimits.stepOpenItems);
     if (row.completedAt) group.completedAt = Math.max(group.completedAt ?? 0, row.completedAt);
   }

@@ -687,3 +687,32 @@ test("a turn's pages sit behind one icon below its answer and open as a list", a
     [sources[1]!.url, "noopener noreferrer", "Ddocs.example.orgdocs.example.org"],
   ]);
 });
+
+test("a browser handed over stays in sight, read-only, with how it ended", async () => {
+  const handoff = (state: string, failed = false) =>
+    item({
+      ...base("first-turn", "browser", 2),
+      type: "toolCall",
+      toolCallId: "browser",
+      toolName: "browser_act",
+      uiVisibility: "milestones",
+      browser: {
+        operation: "request_takeover",
+        milestone: true,
+        ...(failed && { failed: true }),
+        takeover: { id: "hand", reason: "login", state },
+      },
+    });
+  for (const [state, failed, label] of [
+    ["waiting", false, "需要登录 · 请在电脑上处理"],
+    ["returned", false, "需要登录 · 已交还"],
+    ["cancelled", false, "需要登录 · 已取消"],
+    ["cancelled", true, "需要登录 · 已失效"],
+  ] as const) {
+    const items = [user("first-turn", 1, "问题"), handoff(state, failed)];
+    await render(controller(feed({ items })));
+    const card = nodes(container).find((node) => props(node)["data-browser-handoff"]);
+    expect(text(card)).toBe(label);
+    expect(nodes(card).some((node) => node.tagName === "BUTTON")).toBe(false);
+  }
+});

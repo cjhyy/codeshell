@@ -11,7 +11,11 @@ function known(c: FoldContext, work: BrowserWork) {
   return c.state.browserSettlements?.find((s) => s.kind === work.kind && s.id === work.id)?.status;
 }
 
-const handoffState = (status: Terminal) => (status === "completed" ? "returned" : "cancelled");
+/** A wait that was lost, not given up, is a failed cancellation: older clients know both words. */
+const settleHandoff = (b: BrowserActivity, status: Terminal) => {
+  b.takeover!.state = status === "completed" ? "returned" : "cancelled";
+  if (status === "failed") b.failed = true;
+};
 const pendingDownload = (d: { state: string }) => d.state === "pending" || d.state === "running";
 const pending = (b: BrowserActivity) =>
   b.takeover?.state === "waiting" || b.downloads?.some(pendingDownload);
@@ -34,10 +38,8 @@ function settle(c: FoldContext, work: BrowserWork, status: Terminal) {
       browser.takeover?.id === work.id &&
       browser.takeover.state === "waiting"
     ) {
-      update = {
-        ...browser,
-        takeover: { ...browser.takeover, state: handoffState(status) },
-      };
+      update = { ...browser, takeover: { ...browser.takeover } };
+      settleHandoff(update, status);
     } else if (
       work.kind === "download" &&
       browser.downloads?.some((d) => d.id === work.id && pendingDownload(d))
@@ -86,8 +88,12 @@ export function trackBrowser(c: FoldContext, owner: BrowserOwner) {
     const status =
       hand.state === "waiting"
         ? known(c, work)
-        : settle(c, work, hand.state === "returned" ? "completed" : "cancelled");
-    if (status) hand.state = handoffState(status);
+        : settle(
+            c,
+            work,
+            hand.state === "returned" ? "completed" : browser.failed ? "failed" : "cancelled",
+          );
+    if (status) settleHandoff(browser, status);
   }
   for (const d of browser.downloads ?? []) {
     const work = { kind: "download", id: d.id } as const;

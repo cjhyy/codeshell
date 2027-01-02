@@ -186,3 +186,19 @@ test("conversation search only indexes visible top-level messages and operations
   expect(searchResults(entries, "searchRequests", "cat")).toHaveLength(0);
   expect(searchResults(entries, "searchActions", "report").map((r) => r.id)).toEqual(["cmd"]);
 });
+
+test("a browser handed over is not folded into the steps around it", () => {
+  const stats = { operations: 2, subAgents: 0, backgroundRunning: 0, byType: { toolCall: 2 } };
+  const turn = { turnId: "t1", ordinal: 0, updatedOrdinal: 3, status: "completed", stats };
+  const takeover = { id: "h", reason: "login", state: "waiting" };
+  const items = [
+    item("commandExecution", { itemId: "ls", ordinal: 1 }),
+    item("toolCall", { itemId: "hand", ordinal: 2, browser: { takeover } }),
+  ];
+  const state = { turns: [turn], visibleItems: items, expanded: [] };
+  const [view] = workTurns(state as unknown as Parameters<typeof workTurns>[0]);
+  expect(view!.parts.map((part) => [part.kind, part.id])).toEqual([
+    ["steps", "ls"],
+    ["item", "hand"],
+  ]);
+});

@@ -97,3 +97,41 @@ test("what the user adds during a turn stays in the summary and parts the steps 
   ]);
   expect(turn!.steps!.groups.map((group) => group.itemId)).toEqual(["c0", "c1"]);
 });
+
+test("a finished turn names the browser that still waits for somebody, until it is given back", () => {
+  const h = home();
+  const s = session(h, "handoff");
+  const takeover = { id: "hand", reason: "login", state: "waiting" };
+  s.write([
+    started(R),
+    user(R, "ask"),
+    ...commands(0, 1),
+    {
+      type: "tool_result",
+      runId: R,
+      result: {
+        id: "browser",
+        toolName: "browser_act",
+        uiVisibility: "milestones",
+        browser: { operation: "request_takeover", milestone: true, takeover },
+      },
+    },
+    done(R, "waiting for you"),
+  ]);
+  const open = () => openPage(reader(h).pages, s.id).turns[0]!;
+  expect(open().steps!.groups).toMatchObject([{ itemId: "c0", count: 2, open: ["browser"] }]);
+  // Nothing an older client would refuse: the summary still holds only what it always did.
+  expect(open().items!.map((item) => item.type)).toEqual(["userMessage", "agentMessage"]);
+  expect(plain(open())).toEqual(expectedTurns(reference(h, s.id), "summary")[0]!);
+  s.write([
+    {
+      type: "background_agent_completed",
+      agentId: "browser-handoff-hand",
+      browserWork: { kind: "handoff", id: "hand" },
+      description: "",
+      status: "failed",
+      enqueuedAt: 1,
+    },
+  ]);
+  expect(open().steps!.groups[0]!.open).toBeUndefined();
+});
