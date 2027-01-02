@@ -17,6 +17,8 @@ export interface SessionMessageOutcome {
 
 /** Assignment-local observations. No action, command, answer or reusable grant. */
 export interface TeamDecisions {
+  /** The team whose lead gave the assignment. */
+  readonly teamId: string;
   answered: number;
   unanswered: number;
   approved: number;
@@ -116,7 +118,7 @@ export function trackSessionMessage(
   let acknowledged = false;
   const decisions =
     input.teamId && !input.nativePlugin
-      ? { answered: 0, unanswered: 0, approved: 0, denied: 0 }
+      ? { teamId: input.teamId, answered: 0, unanswered: 0, approved: 0, denied: 0 }
       : undefined;
   let shownError: string | undefined;
   let outcome: SessionMessageOutcome | undefined;

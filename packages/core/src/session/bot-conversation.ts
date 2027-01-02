@@ -149,8 +149,10 @@ export function botDirectoryMethod(id: z.ZodString, sessionId: z.ZodString) {
         kind: z.literal("group"),
         sessionId,
         // A paired viewer can request a replay of an already listed peer's
-        // pending cards without making that peer its selected Session.
-        relayFor: z.strictObject({ teamId: id, sessionId }).optional(),
+        // pending cards without making that peer its selected Session. With a
+        // `requestId`, the answer is refused unless the run that raised this
+        // request carries out an assignment of this lead.
+        relayFor: z.strictObject({ teamId: id, sessionId, requestId: id.optional() }).optional(),
       }),
       z.strictObject({
         ...scope,
@@ -175,15 +177,6 @@ export function botDirectoryMethod(id: z.ZodString, sessionId: z.ZodString) {
         teamId: z.string().min(1).max(128),
         group: botGroup.nullable(),
         unavailable: z.array(profile).max(DIGITAL_HUMAN_TEAM_MEMBER_MAX - 1),
-        /** Available members of a lead-only team whose requests `relayFor` would
-         * refuse: show those in the member's own chat, never the lead's. Sent
-         * only when there is one, because shipped clients refuse unknown fields.
-         * Absent, every available member can be relayed: a Host from before the
-         * field calls the others unavailable. */
-        unrelayable: z
-          .array(profile)
-          .max(DIGITAL_HUMAN_TEAM_MEMBER_MAX - 1)
-          .optional(),
       }),
       z.strictObject({
         ...scope,

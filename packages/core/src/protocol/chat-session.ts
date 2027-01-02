@@ -12,7 +12,12 @@ import type { PermissionMode, SessionKind } from "../types.js";
 import { isAbortError } from "../llm/client-base.js";
 import { logger } from "../logging/logger.js";
 import { withRunTrigger } from "../engine/turn-outcome.js";
-import type { InputAttachmentMeta, PendingApprovalMetadata, QueuedInputRange } from "./types.js";
+import type {
+  InputAttachmentMeta,
+  PendingApprovalMetadata,
+  QueuedInputRange,
+  RequestAssignment,
+} from "./types.js";
 import type { ApprovalRouter } from "../tool-system/permission.js";
 import type { EngineRunOptions, RunBehaviorMode } from "../engine/run-types.js";
 import type { SessionMessageTarget } from "../session/session-message.js";
@@ -544,6 +549,12 @@ export class ChatSession {
   /** Only the live member run that raised the request may count its outcome. */
   get activeTeamAssignment() {
     return this.active?.opts.teamAssignment;
+  }
+
+  /** What a request raised by this run says about it. Only the live run is known. */
+  assignmentOf(runId: string | undefined): RequestAssignment | undefined {
+    const teamId = runId && runId === this.activeRunId && this.activeTeamAssignment?.teamId;
+    return teamId ? { teamId } : undefined;
   }
 
   /** Check the queue's actual owner, rather than a persisted previous run. */

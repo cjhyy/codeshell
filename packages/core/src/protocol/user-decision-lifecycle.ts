@@ -18,6 +18,7 @@ import {
   createResponse,
   type ApprovalKeepWaitingParams,
   type PendingApprovalMetadata,
+  type RequestAssignment,
   type RpcRequest,
   type RpcResponse,
 } from "./types.js";
@@ -53,6 +54,7 @@ export class UserDecisionLifecycle {
     sourceSessionId?: string,
     agentId?: string,
     runId?: string,
+    assignment?: RequestAssignment,
   ): Promise<string> {
     if (opts?.signal?.aborted) return Promise.reject(opts.signal.reason);
     return new Promise((resolve, reject) => {
@@ -175,6 +177,7 @@ export class UserDecisionLifecycle {
           ...(sourceSessionId ? { sourceSessionId } : {}),
           ...(agentId && { agentId }),
           ...(runId && { runId }),
+          ...(assignment && { assignment }),
           request: {
             toolName: "__ask_user__",
             // Model questions stay skippable after the user chose to keep waiting.

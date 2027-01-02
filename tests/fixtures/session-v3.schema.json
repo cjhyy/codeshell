@@ -159,6 +159,9 @@
                         },
                         "sessionId": {
                           "$ref": "#/$defs/__schema4"
+                        },
+                        "requestId": {
+                          "$ref": "#/$defs/__schema1"
                         }
                       },
                       "required": ["teamId", "sessionId"],
@@ -291,13 +294,6 @@
                       ]
                     },
                     "unavailable": {
-                      "maxItems": 7,
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/$defs/__schema7"
-                      }
-                    },
-                    "unrelayable": {
                       "maxItems": 7,
                       "type": "array",
                       "items": {
