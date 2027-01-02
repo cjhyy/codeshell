@@ -53,16 +53,63 @@ function mergedGuide(group: Entry[]): Entry | undefined {
   return merged;
 }
 
-function combineGuides(entries: Entry[]) {
+type Merge = { from: Entry; targetId: string };
+
+/** Follow an input that was combined into another to the one that carries its
+ * text. Undefined: it was never combined, or what carried it was removed. */
+export function mergedInput(
+  db: StorageDatabase, session: [sessionId: string, incarnation: string], inputId: string, principal: string,
+) {
+  const next = (id: string) =>
+    db.get<{ principal: string; targetId: string }>(
+      "SELECT principal, targetId FROM session_queue_merges WHERE sessionId=? AND incarnation=? AND inputId=?",
+      [...session, id],
+    );
+  let merge = next(inputId);
+  if (!merge) return;
+  if (merge.principal !== principal) return { kind: "conflict" as const };
+  let { targetId } = merge;
+  // A queue holds at most 20 entries, but successive guides can extend the chain.
+  const seen = new Set([inputId]);
+  while (!seen.has(targetId) && (merge = next(targetId))) {
+    seen.add(targetId);
+    ({ targetId } = merge);
+  }
+  const receipt = db.get<{
+    operationId: string; inputId: string; token: string; turnId: string | null; rejection: string | null;
+  }>(
+    "SELECT operationId, inputId, token, turnId, rejection FROM session_inputs WHERE sessionId=? AND incarnation=? AND inputId=? AND principal=?",
+    [...session, targetId, principal],
+  );
+  if (receipt) {
+    const { operationId, inputId: carrier, ...outcome } = receipt;
+    return { kind: "existing" as const, ...outcome, carrier: { operationId, inputId: carrier } };
+  }
+  const row = db.get<{ entries: string }>(
+    "SELECT entries FROM session_turn_queue WHERE sessionId=? AND incarnation=?",
+    session,
+  );
+  // Still waiting: unknown, so its sender keeps asking instead of sending again.
+  if ((JSON.parse(row?.entries ?? "[]") as Entry[]).some((e) => e.inputId === targetId))
+    return { kind: "existing" as const, token: "", turnId: null, rejection: null };
+}
+
+function saveMerges(db: StorageDatabase, session: string[], merges: readonly Merge[]) {
+  for (const { from, targetId } of merges)
+    db.run("INSERT OR REPLACE INTO session_queue_merges VALUES (?, ?, ?, ?, ?)",
+      [...session, from.inputId, from.principal, targetId]);
+}
+
+function combineGuides(entries: Entry[]): Merge[] {
   const run = entries.find(e => e.guideRunId)?.guideRunId;
-  if (!run) return false;
+  if (!run) return [];
   const group = entries.filter(e => e.guideRunId === run);
-  if (group.length < 2 || group.some(e => e.status !== "queued" || e.held || e.token)) return false;
+  if (group.length < 2 || group.some(e => e.status !== "queued" || e.held || e.token)) return [];
   const merged = mergedGuide(group);
-  if (!merged) return false;
+  if (!merged) return [];
   entries.splice(entries.indexOf(group[0]!), 1, merged);
   for (const e of group.slice(1)) entries.splice(entries.indexOf(e), 1);
-  return true;
+  return group.slice(1).map((from) => ({ from, targetId: merged.inputId }));
 }
 
 // The directory writer owns the transaction. Only the original authenticated
@@ -188,9 +235,10 @@ export function sessionQueue(
     return true;
   };
   const save = (changed = true) => {
-    const merged = combineGuides(entries);
+    const merges = combineGuides(entries);
+    saveMerges(db, key, merges);
     const reordered = order();
-    if (!changed && !merged && !reordered) return;
+    if (!changed && !merges.length && !reordered) return;
     // An explicit pause can precede an enqueue. Only draining a queue
     // clears the pause that belonged to its previous contents.
     if (action.kind !== "pause" && !hasPending(entries)) paused = false;
@@ -201,6 +249,11 @@ export function sessionQueue(
       JSON.stringify(entries),
     ]);
   };
+  // Older clients deliver several entries as the input of the first one.
+  const relayed = (e: Entry) => {
+    if (e.relayInput && e.relayInput !== e.inputId)
+      saveMerges(db, key, [{ from: e, targetId: e.relayInput }]);
+  };
   const reconcile = () => {
     let changed = false;
     for (let i = entries.length - 1; i >= 0; --i) {
@@ -208,8 +261,10 @@ export function sessionQueue(
       if (e.status === "rejected") continue;
       const proof = receipt(e.relayInput ?? e.inputId);
       if (proof?.principal === e.principal && (proof.turnId || proof.rejection !== null)) {
-        if (proof.turnId) entries.splice(i, 1);
-        else {
+        if (proof.turnId) {
+          relayed(e);
+          entries.splice(i, 1);
+        } else {
           e.status = "rejected";
           delete e.token;
           delete e.holder;
@@ -260,6 +315,7 @@ export function sessionQueue(
   const current = entries[index];
   let issued: string | undefined;
   const newKeys: Entry[] = [];
+  const renewed: [inputId: string, retired: string][] = [];
   const guideRunId = action.kind === "guide" ? action.expectedRunId :
     action.kind === "enqueue" ? action.guideRunId : undefined;
   if (guideRunId && (!("expected" in action) || action.expected !== version || paused ||
@@ -356,7 +412,9 @@ export function sessionQueue(
         )
           return { kind: "conflict" };
         for (const e of group) {
+          const retired = e.inputId;
           e.id = e.inputId = randomUUID();
+          renewed.push([e.inputId, retired]);
           e.status = "queued";
           delete e.relayInput;
           delete e.guideRunId;
@@ -466,8 +524,10 @@ export function sessionQueue(
       for (let i = entries.length - 1; i >= 0; --i) {
         const e = entries[i]!;
         if (e.token !== action.token) continue;
-        if (action.outcome === "delivered" || action.outcome === "withdrawn") entries.splice(i, 1);
-        else {
+        if (action.outcome === "delivered" || action.outcome === "withdrawn") {
+          relayed(e);
+          entries.splice(i, 1);
+        } else {
           e.status = action.outcome;
           delete e.token;
           delete e.holder;
@@ -479,6 +539,12 @@ export function sessionQueue(
   if (permit && Atomics.compareExchange(permit, 0, 0, 1) !== 0) return { kind: "denied" };
   for (const entry of newKeys)
     db.run("INSERT INTO session_queue_keys VALUES (?, ?, ?, ?)", [...key, entry.id, entry.inputId]);
+  // What was combined into a rejected message is sent again with it.
+  for (const [inputId, retired] of renewed)
+    db.run(
+      "UPDATE session_queue_merges SET targetId=? WHERE sessionId=? AND incarnation=? AND targetId=?",
+      [inputId, ...key, retired],
+    );
   save();
   return result(issued);
 }
@@ -530,7 +596,7 @@ export function decideQueue(
     delete e.token;
     delete e.holder;
   }
-  combineGuides(entries);
+  saveMerges(db, key, combineGuides(entries));
   db.run("UPDATE session_turn_queue SET paused=?,entries=?,version=version+1 WHERE sessionId=? AND incarnation=?",
     [Number(hold || !!row?.paused), JSON.stringify(entries), ...key]);
   return true;
@@ -555,7 +621,7 @@ export function reconcileQueueInjections(
     return !found;
   });
   if (remaining.length !== entries.length) {
-    combineGuides(remaining);
+    saveMerges(db, [sessionId, incarnation], combineGuides(remaining));
     db.run(`UPDATE session_turn_queue SET entries=?,version=version+1,
       paused=CASE WHEN ?=0 THEN 0 ELSE paused END WHERE sessionId=? AND incarnation=?`,
       [JSON.stringify(remaining), Number(hasPending(remaining)), sessionId, incarnation]);

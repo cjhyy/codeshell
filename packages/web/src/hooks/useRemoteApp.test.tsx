@@ -7957,6 +7957,49 @@ describe("versioned remote Goal controls", () => {
     }
   });
 
+  test("an unanswered extension is asked for again under the same operation", async () => {
+    const { hook, ws, sent, progress } = await goalFixture(true);
+    const operations = () =>
+      sent().flatMap((e) => (e.type === "goal.extend" ? [e.operationId] : []));
+    const extend = () =>
+      act(async () => {
+        hook.result.current.app.extendGoal("goal-session");
+        await flushMicrotasks();
+      });
+    const answer = (ok: boolean) =>
+      act(async () => {
+        const { requestId } = sent().findLast((e) => e.type === "goal.extend")!;
+        ws.message({ type: "goal.extended", sessionId: "goal-session", requestId, ok });
+        await flushMicrotasks();
+      });
+    const snapshot = () =>
+      act(async () => {
+        const read = sent().findLast((e) => e.type === "goal.get")!;
+        ws.message({
+          type: "goal.state", sessionId: "goal-session", requestId: read.requestId, ok: true,
+          goal: { objective: "goal", goalId: "goal", revision: 1, paused: false },
+        });
+        await flushMicrotasks();
+      });
+    try {
+      await progress(1, "running");
+      await snapshot();
+      await extend();
+      // The Host answers a control it lost track of with a failure.
+      await answer(false);
+      await snapshot();
+      await extend();
+      await answer(true);
+      await extend();
+      const [first, again, next] = operations();
+      expect(first).toBeString();
+      expect(again).toBe(first);
+      expect(next).not.toBe(first);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("old peer rejects idle resume clearly but keeps running extension and clear acknowledgments usable", async () => {
     const { hook, ws, sent, progress } = await goalFixture(false);
     try {

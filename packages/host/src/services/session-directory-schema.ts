@@ -47,6 +47,13 @@ const TABLES = `
     sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, id TEXT NOT NULL, inputId TEXT NOT NULL,
     PRIMARY KEY(sessionId, incarnation, id), UNIQUE(sessionId, incarnation, inputId)
   );
+  -- Where the text of a queued input went when it was combined into another.
+  -- Its own key never runs, so its receipt is the receipt of targetId.
+  CREATE TABLE IF NOT EXISTS session_queue_merges (
+    sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, inputId TEXT NOT NULL,
+    principal TEXT NOT NULL, targetId TEXT NOT NULL,
+    PRIMARY KEY(sessionId, incarnation, inputId)
+  );
   CREATE TABLE IF NOT EXISTS session_inputs (
     sessionId TEXT NOT NULL, operationId TEXT NOT NULL, inputId TEXT NOT NULL,
     principal TEXT NOT NULL, digest TEXT NOT NULL, token TEXT NOT NULL,

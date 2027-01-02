@@ -276,6 +276,9 @@ export function runInputError(params: RunParams): string | null {
 
 export function goalExtensionInputError(params: Record<string, unknown>): string | null {
   const fields = ["addTurns", "addTokenBudget", "addTimeBudgetMs", "addStopBlocks"] as const;
+  const { operationId } = params;
+  if (operationId !== undefined && (typeof operationId !== "string" || !operationId || operationId.length > 256))
+    return "operationId must be a short string";
   let supplied = false;
   for (const field of fields) {
     const value = params[field];

@@ -1199,6 +1199,12 @@ test("a picked model becomes the Session's own only while nobody changed it to a
     const failed = await reads.saveModel(scope, "fourth", "third").catch((e) => e);
     expect(failed).toBeInstanceOf(MobileInputNotSent);
     expect(failed.key).toBe("mobile.notice.modelNotSaved");
+    // The write arrived and only its answer was lost: the row proves it.
+    host.answers[write] = (p) => {
+      model = p.model;
+      return fail(-32603);
+    };
+    await reads.saveModel(scope, "fourth", "third");
   } finally {
     reads.disconnect(true);
   }

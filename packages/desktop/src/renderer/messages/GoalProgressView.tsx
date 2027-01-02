@@ -1,4 +1,4 @@
-import React, { lazy, memo, Suspense, useEffect, useState } from "react";
+import React, { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import {
   CircleDot,
   CheckCircle2,
@@ -31,6 +31,7 @@ export interface GoalExtendOpts {
   addStopBlocks?: number;
   addTokenBudget?: number;
   addTimeBudgetMs?: number;
+  operationId?: string;
 }
 
 /** How often an open background-wait marker refreshes its "已等" time. */
@@ -72,14 +73,16 @@ function GoalProgressViewImpl({
   sessionId?: string | null;
   message: GoalProgressMessage;
   /** Extend the running goal (TODO 3.1). opts target the nearest ceiling. */
-  onExtend?: (opts: GoalExtendOpts) => void;
+  onExtend?: (opts: GoalExtendOpts) => void | Promise<void>;
 }) {
   const { t } = useT();
   const { status, round, gaps } = message;
   // One-shot disable after clicking. Each marker is a fresh component (fresh
   // id), and the reducer replaces/prunes this marker once the run advances, so
   // no persistent "already extended" state is needed.
-  const [clicked, setClicked] = useState(false);
+  const [extension, setExtension] = useState<"sending" | "extended">();
+  // Clicking again after a failure asks for the same extension, never a second one.
+  const operationId = useRef<string>(undefined);
   const [selectedTask, setSelectedTask] = useState<{
     sessionId: string;
     task: WaitingTask & { id: string };
@@ -220,16 +223,20 @@ function GoalProgressViewImpl({
           {remainingText}
         </span>
         {onExtend &&
-          (clicked ? (
+          (extension === "extended" ? (
             <span className="text-muted-foreground">{t("msg.goal.extended", { label })}</span>
           ) : (
             <Button
               variant="outline"
               size="sm"
               className="h-5 px-1.5 py-0 text-[11px]"
+              disabled={extension === "sending"}
               onClick={() => {
-                setClicked(true);
-                onExtend(opts);
+                setExtension("sending");
+                void Promise.resolve(onExtend({ ...opts, operationId: (operationId.current ??= crypto.randomUUID()) })).then(
+                  () => setExtension("extended"),
+                  () => setExtension(undefined),
+                );
               }}
             >
               {label}

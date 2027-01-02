@@ -187,6 +187,7 @@ export function createExternalGoalRpcHandler(deps: {
               addTokenBudget?: number;
               addTimeBudgetMs?: number;
               addStopBlocks?: number;
+              operationId?: string;
             } = {};
             for (const key of [
               "addTurns",
@@ -198,6 +199,7 @@ export function createExternalGoalRpcHandler(deps: {
             }
             if (Object.keys(limits).length === 0)
               throw new Error("at least one goal extension is required");
+            if (typeof params.operationId === "string") limits.operationId = params.operationId;
             result = await service.extendGoal(sessionId, limits, callerWebContentsId);
             break;
           }

@@ -869,7 +869,8 @@ export class MobileSessionReads {
     } catch (error) {
       if (errorCode(error) === sessionDirectoryChanged)
         throw new MobileModelMoved(await read().then((row) => row.model, () => null));
-      throw new MobileInputNotSent("mobile.notice.modelNotSaved");
+      // A lost answer says nothing about the write: the Session's own row does.
+      if ((await read().catch(() => undefined))?.setting !== model) throw new MobileInputNotSent("mobile.notice.modelNotSaved");
     }
     this.assertInputScope(scope);
   }

@@ -2319,6 +2319,9 @@
                         },
                         "addStopBlocks": {
                           "$ref": "#/$defs/__schema0"
+                        },
+                        "operationId": {
+                          "$ref": "#/$defs/__schema18"
                         }
                       },
                       "required": ["kind"],

@@ -94,7 +94,7 @@ export {
   createRuntimeLaunchResolver,
   prepareExternalRuntimeProvider,
 } from "./external-runtime-launch.js";
-export { ExternalRuntimeLifecycle } from "./external-runtime-lifecycle.js";
+export { ExternalRuntimeLifecycle, ExternalStopUnconfirmed } from "./external-runtime-lifecycle.js";
 export {
   ExternalRuntimeMainCallbacks,
   type ExternalRuntimeMainCallbackPort,

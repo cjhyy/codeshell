@@ -31,6 +31,7 @@ export interface GoalControlApi {
       addTokenBudget?: number;
       addTimeBudgetMs?: number;
       addStopBlocks?: number;
+      operationId?: string;
     },
   ): Promise<{
     ok: boolean;

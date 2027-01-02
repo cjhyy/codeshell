@@ -2,7 +2,8 @@ import { useHeldRecoveryInputs, type RecoveryHeldInput } from "./useHeldRecovery
 import { DecisionHandledError, decisionError } from "../approvals/decisionHandled";
 import { isSessionOperationUnsupported } from "@cjhyy/code-shell-session-client";
 import { useWorkQueue } from "./useWorkQueue";
-import { goalControls, guideTarget, offerWork, stopWork, withdrawWork } from "./sessionControls";
+import type { GoalExtendOpts } from "../messages/GoalProgressView";
+import { extendGoalRun, guideTarget, offerWork, stopWork, withdrawWork } from "./sessionControls";
 import { acceptedTurn, followAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -1859,17 +1860,7 @@ export function useRunController({
   // Extend the running goal (TODO 3.1). Fired by the "approaching limit" extend
   // button; opts target whichever ceiling is closest (turns or stop-blocks).
   const extendGoal = useCallback(
-    (opts: {
-      addTurns?: number;
-      addStopBlocks?: number;
-      addTokenBudget?: number;
-      addTimeBudgetMs?: number;
-    }): void => {
-      const engineSessionId = resolveEngineSessionIdForBucket(activeBucket);
-      if (!engineSessionId) return;
-      void goalControls.goalExtend(engineSessionId, opts)
-        .catch((e) => window.codeshell.log("goal.extend.failed", { error: String(e) }));
-    },
+    (opts: GoalExtendOpts) => extendGoalRun(resolveEngineSessionIdForBucket(activeBucket), opts),
     [activeBucket, resolveEngineSessionIdForBucket],
   );
 
