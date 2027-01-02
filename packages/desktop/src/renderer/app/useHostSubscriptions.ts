@@ -369,8 +369,10 @@ export function useHostSubscriptions({
     };
     const offStream = window.codeshell.onStreamEvent(handleStreamEvent);
     const client = workbenchClient();
-    const offViews =
-      client && latestRuns.follow(client, (id) => engineToBucketRef.current.get(id), setBusyForKey);
+    // A Session opened after a reload can have no stream event here yet.
+    const viewBucket = (id: string) =>
+      resolveBucket(id, engineToBucketRef.current, sessionIndicesRef.current, null);
+    const offViews = client && latestRuns.follow(client, viewBucket, setBusyForKey);
     const offAutomationSession = window.codeshell.onAutomationSession((meta) => {
       void announceHostSession(meta, "automation");
     });

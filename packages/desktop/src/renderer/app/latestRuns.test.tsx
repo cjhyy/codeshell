@@ -3,9 +3,10 @@ import { act } from "react";
 import { delta, done, user, type Frame } from "../../../scripts/session-items-fixture";
 import { desktopSessions } from "../test-utils/desktopSessions.fixture";
 import { renderHook } from "../test-utils/renderHook";
-import { exchange, turnOf } from "../test-utils/v3Host.fixture";
+import { cleanup, exchange, turnOf } from "../test-utils/v3Host.fixture";
 import { bucketKey } from "../transcripts";
 import { useHostSubscriptions } from "./useHostSubscriptions";
+import { useWorkbenchFeed } from "./useWorkbenchFeed";
 
 // The Host withholds a Session's stream events from a window while that window
 // watches the Session. Its view then is the only news of how a run ended.
@@ -19,7 +20,8 @@ const begin = (runId: string, text: string): Frame[] =>
 const end = (runId: string): Frame[] => turnOf([done("done")], runId);
 const bucket = (sessionId: string) => bucketKey("p", sessionId);
 
-async function workbench(sessions: Record<string, Frame[]>) {
+/** `reloaded`: this page had no stream event yet, so only the directory names a Session's bucket. */
+async function workbench(sessions: Record<string, Frame[]>, reloaded = false) {
   const listeners = new Map<string, (value: unknown) => void>();
   const on = Object.fromEntries(
     [
@@ -52,9 +54,11 @@ async function workbench(sessions: Record<string, Frame[]>) {
     services: { toast: ignore, t: (key: string) => key, dispatchQuestion: ignore },
     routing: {
       engineToBucketRef: {
-        current: new Map(Object.keys(sessions).map((id) => [id, bucket(id)])),
+        current: new Map(reloaded ? [] : Object.keys(sessions).map((id) => [id, bucket(id)])),
       },
-      sessionIndicesRef: { current: {} },
+      sessionIndicesRef: {
+        current: { p: { sessions: Object.keys(sessions).map((id) => ({ id })) } },
+      },
       runningBucketRef: { current: null },
       injectedSteerIdsRef: { current: new Set() },
       steeredIdsRef: { current: new Set() },
@@ -89,10 +93,35 @@ async function workbench(sessions: Record<string, Frame[]>) {
         event: { type, sessionId, runId, ...(type === "turn_complete" && { reason: "completed" }) },
       }),
     );
+  // The main chat, whose feed keeps the busy state of the selected Session.
+  let chat = "lead";
+  let feed: Awaited<ReturnType<typeof renderHook<unknown, unknown>>> | undefined;
+  const controls = {
+    ...{ projectId: "p", pending: false, queuedInputs: {} },
+    ...{ setQueuedInputs: ignore, dispatchMain: ignore },
+    steeredIdsRef: { current: new Set<string>() },
+    injectedSteerIdsRef: { current: new Set<string>() },
+    setBusyForKey: params.activity.setBusyForKey,
+  };
+  const select = async (sessionId: string) => {
+    chat = sessionId;
+    if (feed) await act(async () => void (await feed!.rerender()));
+    else {
+      feed = await renderHook(() =>
+        useWorkbenchFeed({ ...controls, sessionId: chat, bucket: bucket(chat) }),
+      );
+      // Before the connection that it observes is disposed.
+      cleanup.push(() => void feed!.unmount());
+    }
+    await act(async () => new Promise<void>((resolve) => setImmediate(resolve)));
+  };
   return {
     ...s,
+    select,
     stream,
     busy: (sessionId: string) => busy.has(bucket(sessionId)),
+    setBusy: (sessionId: string, value: boolean) =>
+      params.activity.setBusyForKey(bucket(sessionId), value),
     act: (run: () => unknown) => act(async () => void (await run())),
   };
 }
@@ -162,4 +191,62 @@ test("watching a Session whose stream this window never had does not make it bus
   await w.act(() => w.client.watch("qa"));
   await w.append("qa", turnOf([delta("more")], "assigned"));
   expect(w.busy("qa")).toBe(false);
+});
+
+test("a run first seen in the open chat ends in a view beside another chat", async () => {
+  // After a reload, and the Host withholds the run's events from the first one.
+  const w = await workbench({ lead: [], web: begin("private", "draft") }, true);
+  await w.select("web");
+  await w.append("web", end("private"));
+  await w.append("web", begin("assigned", "task"));
+  expect(w.busy("web")).toBe(true);
+  await w.select("lead");
+  await w.act(() => w.client.watch("web"));
+  expect(w.busy("web")).toBe(true);
+  await w.append("web", end("assigned"));
+  expect(w.busy("web")).toBe(false);
+  expect(w.busy("lead")).toBe(false);
+});
+
+test("a run first seen in the open chat ends in the stream once that chat is left", async () => {
+  const w = await workbench({ lead: [], web: begin("assigned", "task") }, true);
+  await w.select("web");
+  await w.select("lead");
+  await w.stream("web", "turn_complete", "older");
+  expect(w.busy("web")).toBe(true);
+  await w.stream("web", "turn_complete", "assigned");
+  expect(w.busy("web")).toBe(false);
+});
+
+test("a run that ends while its chat is still opening is over", async () => {
+  const w = await workbench({ lead: [], web: begin("private", "draft") });
+  await w.select("lead");
+  await w.stream("web", "session_started", "private");
+  expect(w.busy("web")).toBe(true);
+  // The Host withholds the end: this window's subscription is already pending.
+  w.h.streams.web!.frames.push(...end("private"));
+  await w.select("web");
+  expect(w.busy("web")).toBe(false);
+});
+
+test("opening a chat whose run ended as the next one began keeps it busy", async () => {
+  const w = await workbench({ lead: [], web: begin("private", "draft") });
+  await w.select("lead");
+  await w.stream("web", "session_started", "private");
+  w.h.streams.web!.frames.push(...end("private"), ...begin("assigned", "task"));
+  await w.select("web");
+  expect(w.busy("web")).toBe(true);
+  await w.append("web", end("assigned"));
+  expect(w.busy("web")).toBe(false);
+});
+
+test("a run already over in the stream does not end a send that starts while the chat opens", async () => {
+  const w = await workbench({ lead: [], web: exchange("private", "hi", "hello") });
+  await w.select("lead");
+  await w.stream("web", "session_started", "private");
+  await w.stream("web", "turn_complete", "private");
+  // The send sets this before the Host accepts it.
+  w.setBusy("web", true);
+  await w.select("web");
+  expect(w.busy("web")).toBe(true);
 });
