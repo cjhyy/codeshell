@@ -4,7 +4,12 @@ import type { SessionSummary, TeamView } from "../../shared/workbench-session";
 import { useT } from "../i18n";
 import type { SessionStatus } from "../sessionStatus";
 import { TeamChatContext, type TeamChat, type TeamComposer, type TeamPanelPage } from "./teamChat";
-import { teamPresentation, type TeamPresentation } from "./teamPresentation";
+import {
+  relayedByLead,
+  teamPresentation,
+  waitingForUser,
+  type TeamPresentation,
+} from "./teamPresentation";
 import { BotChatContext } from "./botChatContext";
 import { TeamSessionBar } from "./TeamSessionBar";
 import { TeamPanel } from "./TeamPanel";
@@ -140,8 +145,11 @@ function Conversation({
       if (split) focusOpener();
     },
     select(id) {
-      if (bot && data.team.leadOnly && data.active.lead && id !== data.lead.sessionId) return;
-      if (id !== data.lead.sessionId && !data.members.some((m) => m.sessionId === id)) return;
+      const member = data.members.find((m) => m.sessionId === id);
+      if (id !== data.lead.sessionId && !member) return;
+      // The lead speaks for its members here, except for requests it cannot relay.
+      const own = member && waitingForUser(member) && !relayedByLead(data.team, member);
+      if (bot && data.team.leadOnly && data.active.lead && member && !own) return;
       setSelected(undefined);
       if (id !== data.active.sessionId) onSelect(id);
     },

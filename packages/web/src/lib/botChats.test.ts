@@ -12,6 +12,7 @@ import {
   botMemberChat,
   botWaiting,
   relayMember,
+  botOwnRequests,
   chatMentions,
   groupChoice,
   groupInfo,
@@ -97,6 +98,30 @@ test("only an active lead can relay a confirmed member, and never shows a mentio
   expect(groupChoice("小组", ["lead", "web"], "lead", catalog.contacts, true)).toMatchObject({
     leadOnly: true,
   });
+});
+
+test("a member the lead cannot relay for keeps its request in its own chat", () => {
+  const waiting = { ...member, pendingApprovals: 1 };
+  const open = (rows: SessionDirectoryEntry[], unrelayable?: string[]) =>
+    projectChats({
+      ...source,
+      rows,
+      activeId: "group",
+      group: { ...group, leadOnly: true },
+      unrelayable,
+    }).find((chat) => chat.active)!;
+  const own = open([lead, waiting], ["web"]);
+  expect(relayMember(own, "member")).toBeUndefined();
+  // It is still a member, its request still counts, and the chat leads to it.
+  expect(own.tasks?.map((task) => task.name)).toEqual(["web"]);
+  expect(botTeamStatus(own, (zh) => zh)?.pending).toBe(1);
+  expect(botOwnRequests(own).map((task) => task.row.sessionId)).toEqual(["member"]);
+  // Without the field, as from an older Host, every available member is relayed.
+  const relayed = open([lead, waiting]);
+  expect(relayMember(relayed, "member")?.name).toBe("web");
+  expect(botOwnRequests(relayed)).toEqual([]);
+  // A group without a relay has always led to each waiting member.
+  expect(botOwnRequests({ ...relayed, leadOnly: undefined })).toHaveLength(1);
 });
 
 test("a private chat never opens a delegate, a child, a different host or another project", () => {

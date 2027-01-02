@@ -199,6 +199,7 @@ export function useBotChats({
           draft,
           group: group ?? undefined,
           unavailable: detail?.value?.unavailable,
+          unrelayable: detail?.value?.unrelayable,
           excerpt: (row) => client.cachedReplyExcerpt(row),
           // On the list entry itself: the draft list rebuilds the open chat from it.
         }).map((chat) => (chat.active && chat.row?.team ? { ...chat, run } : chat))

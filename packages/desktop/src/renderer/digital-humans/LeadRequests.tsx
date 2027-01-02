@@ -9,6 +9,7 @@ import { AskUserMessageView } from "../messages/AskUserMessageView";
 import { bucketKey } from "../transcripts";
 import type { AskUserAnswerHandler } from "../types";
 import { useTeamChat } from "./teamChat";
+import { relayedByLead } from "./teamPresentation";
 import { TeamAvatar } from "./TeamAvatar";
 
 type Props = {
@@ -53,7 +54,8 @@ export function LeadRequests({
       row.projectId !== lead.projectId ||
       row.team?.role !== "member" ||
       row.team.id !== lead.team.id ||
-      row.sessionId !== member.sessionId
+      row.sessionId !== member.sessionId ||
+      !relayedByLead(chat.team, member)
     )
       continue;
     const id = row.sessionId;

@@ -7,7 +7,7 @@ import {
   botSize,
   botListInfo,
   botTeamStatus,
-  botWaiting,
+  botOwnRequests,
   botStamp,
   botTone,
   botSpeaker,
@@ -452,8 +452,8 @@ export function RelayHeader({ chat, sessionId }: { chat?: BotChat; sessionId?: s
 export function BotTaskBar({ bots, open }: Go) {
   const t = useCopy();
   const chat = bots.current;
-  if (!chat || chat.parentGroup || chat.toggleActivity) return null;
-  const waiting = botWaiting(chat);
+  if (!chat || chat.parentGroup) return null;
+  const waiting = botOwnRequests(chat);
   if (!waiting.length) return null;
   return (
     <div className="bc-waiting" role="group" aria-label={t("群内待处理", "Group requests")}>

@@ -10,7 +10,10 @@ export interface TeamView {
   directoryGroup?: {
     group: import("@cjhyy/code-shell-core/session-v2").BotGroup;
     unavailable: string[];
+    unrelayable?: string[];
   };
+  /** Profiles whose requests the lead cannot relay. They stay in the member's own chat. */
+  unrelayable?: string[];
   /** A visible Session can identify its profile even if its catalog is unavailable here. */
   usingProfileIds?: boolean;
   unavailable?: number;

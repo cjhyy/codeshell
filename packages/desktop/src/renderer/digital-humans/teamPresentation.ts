@@ -35,6 +35,11 @@ export function waitingForUser(member: TeamParticipant) {
   return ["waiting", "question", "approval"].includes(member.activity);
 }
 
+/** The lead's chat shows this member's approvals and questions. */
+export function relayedByLead(team: TeamView, member: TeamMemberSlot) {
+  return !!team.leadOnly && !team.unrelayable?.includes(member.profileName);
+}
+
 export function teamPresentation(
   team: TeamView,
   activeId: string,

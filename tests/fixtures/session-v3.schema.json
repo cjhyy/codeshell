@@ -296,6 +296,13 @@
                       "items": {
                         "$ref": "#/$defs/__schema7"
                       }
+                    },
+                    "unrelayable": {
+                      "maxItems": 7,
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/__schema7"
+                      }
                     }
                   },
                   "required": [

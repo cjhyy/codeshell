@@ -2320,6 +2320,8 @@ test.each([true, false])("group projection is scoped to the lead and never reviv
   await f.refresh("member-one");
   f.reopen();
   expect((await read())).toMatchObject({ unavailable: [] });
+  // Bound: nothing is said, as by a Host from before the field.
+  expect(await read()).not.toHaveProperty("unrelayable");
   if (leadOnly) expect(await relay()).toEqual(visible);
   else await expect(relay()).rejects.toThrow();
   await expect(relay("member-one","another")).rejects.toThrow();
@@ -2378,11 +2380,16 @@ test("a private-first member counts in its team for authorized readers, but rela
   expect(await read()).toMatchObject({ run: { members: [{ state: "idle" }] } });
   const group = (fields = {}) =>
     f.service.read(methods.bots, { ...base, kind: "group", ...fields }, f.auth);
-  expect(await group()).toMatchObject({ unavailable: [] });
+  // A client shows a member's requests to the lead only where the relay would pass.
+  expect(sessionV3[methods.bots].result.parse(await group())).toMatchObject({
+    unavailable: [], unrelayable: ["writer"],
+  });
   await expect(group({ relayFor: { sessionId: "writer", teamId } })).rejects.toThrow();
   f.hidden.add("writer");
   expect(await read()).toMatchObject({ run: { members: [{ state: "unavailable" }] } });
-  expect(await group()).toMatchObject({ unavailable: ["writer"] });
+  const hidden = await group();
+  expect(hidden).toMatchObject({ unavailable: ["writer"] });
+  expect(hidden).not.toHaveProperty("unrelayable");
   f.hidden.clear();
   await f.meta("writer", { team: null });
   expect(await read()).toMatchObject({ run: { members: [{ state: "unavailable" }] } });

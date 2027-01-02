@@ -18,6 +18,8 @@ import { teamRunLine } from "./teamWords.js";
 export type BotPerson = { name: string; label: string; tone?: number };
 export type BotTask = BotPerson & {
   row: SessionDirectoryEntry;
+  /** The lead cannot relay this member's requests. They stay in its own chat. */
+  ownRequests?: true;
 };
 export type PendingBotChat = { start: BotStart; key: string; at: number; preview: string };
 export type BotChat = {
@@ -102,6 +104,12 @@ export function botWaiting(chat: BotChat) {
   return chat.tasks?.filter((task) => botPending(task.row) > 0) ?? [];
 }
 
+/** Waiting members whose requests this chat never shows, so it has to lead to
+ * their own chats. With a lead that relays, only those it cannot relay for. */
+export function botOwnRequests(chat: BotChat) {
+  return botWaiting(chat).filter((task) => !chat.leadOnly || task.ownRequests);
+}
+
 /** A team name or profile match cannot route a prompt. Use only the
  * validated open group and its registered, authorized member Sessions. */
 export function relayMember(chat: BotChat | undefined, sessionId?: string) {
@@ -116,7 +124,8 @@ export function relayMember(chat: BotChat | undefined, sessionId?: string) {
   )
     return;
   return chat.tasks?.find(
-    ({ row }) =>
+    ({ row, ownRequests }) =>
+      !ownRequests &&
       row.sessionId === sessionId &&
       row.team?.role === "member" &&
       row.team.id === lead.team?.id &&
@@ -314,6 +323,7 @@ export function projectChats({
   draft,
   group,
   unavailable,
+  unrelayable,
   excerpt,
 }: {
   catalog: BotCatalog;
@@ -324,6 +334,7 @@ export function projectChats({
   draft?: BotDraft;
   group?: BotGroup;
   unavailable?: readonly string[];
+  unrelayable?: readonly string[];
   excerpt?: (row: SessionDirectoryEntry) => string | undefined;
 }): BotChat[] {
   const visible = rows.filter(
@@ -404,15 +415,19 @@ export function projectChats({
     const lead = profile(row);
     const active = row.sessionId === activeId;
     const peers = participants.get(row.team.id) ?? [];
-    const tasks = peers.filter(
-      (peer) =>
-        peer.name !== lead &&
-        peers.filter((p) => p.name === peer.name).length === 1 &&
-        (!active ||
-          !group ||
-          (!unavailable?.includes(peer.name) &&
-            group.roster.slice(1).some((p) => p.profileName === peer.name))),
-    );
+    const tasks = peers
+      .filter(
+        (peer) =>
+          peer.name !== lead &&
+          peers.filter((p) => p.name === peer.name).length === 1 &&
+          (!active ||
+            !group ||
+            (!unavailable?.includes(peer.name) &&
+              group.roster.slice(1).some((p) => p.profileName === peer.name))),
+      )
+      .map((peer) =>
+        active && unrelayable?.includes(peer.name) ? { ...peer, ownRequests: true as const } : peer,
+      );
     const roster =
       active && group
         ? group.roster.map(({ profileName, label }) => ({ ...person(profileName), label }))

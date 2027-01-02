@@ -175,6 +175,15 @@ export function botDirectoryMethod(id: z.ZodString, sessionId: z.ZodString) {
         teamId: z.string().min(1).max(128),
         group: botGroup.nullable(),
         unavailable: z.array(profile).max(DIGITAL_HUMAN_TEAM_MEMBER_MAX - 1),
+        /** Available members of a lead-only team whose requests `relayFor` would
+         * refuse: show those in the member's own chat, never the lead's. Sent
+         * only when there is one, because shipped clients refuse unknown fields.
+         * Absent, every available member can be relayed: a Host from before the
+         * field calls the others unavailable. */
+        unrelayable: z
+          .array(profile)
+          .max(DIGITAL_HUMAN_TEAM_MEMBER_MAX - 1)
+          .optional(),
       }),
       z.strictObject({
         ...scope,

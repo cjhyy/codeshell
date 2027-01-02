@@ -453,10 +453,14 @@ export class SessionDirectoryService {
         !registered?.some((row) => row.sessionId === target.sessionId && row.projectId === projectId) ||
         !conversation.peers.some((peer) => peer.id === target.sessionId && peer.available)
       )) throw denied();
+      const profiles = (pick: (peer: BotParticipants["peers"][number]) => boolean | undefined) =>
+        conversation?.peers.flatMap((p, i) =>
+          pick(p) ? [conversation.group.roster[i + 1]!.profileName] : []) ?? [];
+      const unrelayable = profiles((p) => conversation?.group.leadOnly && p.available && p.unbound);
       return {
         kind: "group", sessionId: input.sessionId, hostId, projectId, teamId, group: conversation?.group ?? null,
-        unavailable: conversation?.peers.flatMap((p, i) =>
-          p.available ? [] : [conversation.group.roster[i + 1]!.profileName]) ?? [],
+        unavailable: profiles((p) => !p.available),
+        ...(unrelayable.length && { unrelayable }),
       };
     }
     if (input.kind === "run") {

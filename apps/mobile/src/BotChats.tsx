@@ -8,7 +8,7 @@ import { type BotChats, type BotStartAction } from "@codeshell/web/hooks/useBotC
 import {
   botListInfo,
   botTeamStatus,
-  botWaiting,
+  botOwnRequests,
   relayMember,
   botStamp,
   botSpeaker,
@@ -543,33 +543,8 @@ export function BotTaskBar({ chat, open }: { chat: BotChat; open(id: string): vo
         </Text>
       </Pressable>
     );
-  const status = botTeamStatus(chat, t);
-  if (chat.toggleActivity)
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: !chat.activityHidden }}
-        style={[ui.row, styles.taskBar]}
-        onPress={chat.toggleActivity}
-      >
-        <Feather name="layers" size={16} color={colors.ok} />
-        <Text numberOfLines={1} style={[ui.muted, { flex: 1 }]}>
-          {t("团长 · ", "Lead · ")}
-          {chat.people[0]?.label}
-          {status && (
-            <Text style={{ color: status.pending ? colors.warn : colors.ok }}>
-              {" · " + status.text}
-            </Text>
-          )}
-        </Text>
-        <Text style={{ color: colors.ok }}>
-          {chat.activityHidden ? t("协作记录", "Team activity") : t("收起记录", "Hide activity")}
-        </Text>
-      </Pressable>
-    );
-  const waiting = botWaiting(chat);
-  if (!waiting.length) return null;
-  return (
+  const waiting = botOwnRequests(chat);
+  const requests = waiting.length > 0 && (
     <ScrollView
       horizontal
       style={{ flexGrow: 0, flexShrink: 0 }}
@@ -598,6 +573,33 @@ export function BotTaskBar({ chat, open }: { chat: BotChat; open(id: string): vo
         </Pressable>
       ))}
     </ScrollView>
+  );
+  const status = botTeamStatus(chat, t);
+  if (!chat.toggleActivity) return requests || null;
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: !chat.activityHidden }}
+        style={[ui.row, styles.taskBar]}
+        onPress={chat.toggleActivity}
+      >
+        <Feather name="layers" size={16} color={colors.ok} />
+        <Text numberOfLines={1} style={[ui.muted, { flex: 1 }]}>
+          {t("团长 · ", "Lead · ")}
+          {chat.people[0]?.label}
+          {status && (
+            <Text style={{ color: status.pending ? colors.warn : colors.ok }}>
+              {" · " + status.text}
+            </Text>
+          )}
+        </Text>
+        <Text style={{ color: colors.ok }}>
+          {chat.activityHidden ? t("协作记录", "Team activity") : t("收起记录", "Hide activity")}
+        </Text>
+      </Pressable>
+      {requests}
+    </>
   );
 }
 

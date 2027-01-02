@@ -675,7 +675,7 @@ export class SessionDirectoryQuery {
       const { sessionMessageTeamId: bound, sessionMessagePlan: own } = peer.state;
       if (bound !== teamId && (bound !== undefined || own || use === "relay")) return missing;
       registered.push(peer.candidate);
-      return { id, available: true };
+      return { id, available: true, ...(bound !== teamId && { unbound: true as const }) };
     });
     return { ...empty, lead, teamId, registered, conversation: { sessionId, teamId, group, peers } };
   }
