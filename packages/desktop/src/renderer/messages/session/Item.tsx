@@ -222,10 +222,8 @@ function Decision({ item }: { item: Question | SessionItemOf<"approval"> }) {
           <Field item={item} field="action" value={item.action}>
             {(text) => <p>{text}</p>}
           </Field>
-          {item.decidedBy && (
-            <small>
-              {item.decidedBy.kind === "user" ? item.decidedBy.surface : item.decidedBy.kind}
-            </small>
+          {item.decidedBy?.kind === "user" && (
+            <small>{t(`sessionItems.decidedOn.${item.decidedBy.surface}`)}</small>
           )}
         </>
       ) : (

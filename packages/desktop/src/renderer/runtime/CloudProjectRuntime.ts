@@ -1,6 +1,7 @@
 import {
   inputNotSent,
   sessionApproval,
+  decisionUnconfirmed,
   type Hello,
   type SessionClient,
   type SessionState,
@@ -95,6 +96,8 @@ interface Submission {
 }
 interface PendingApproval extends ApprovalRequestEnvelope {
   sessionId: string;
+  /** Where the Hub records it, when it said so. */
+  item?: { turnId: string; itemId: string };
 }
 interface SessionMemory {
   draft: string;
@@ -141,6 +144,8 @@ export class CloudProjectRuntime {
   private submissions = new Map<string, Submission>();
   private failedSubmissions = new Map<string, CloudFailedSubmission[]>();
   private approvals = new Map<string, PendingApproval>();
+  /** Answers without a reply. Each ends when the Hub offers the card again or drops it. */
+  private unconfirmed = new Map<string, (offered: boolean) => void>();
   /** Sessions this window created that the Hub has not listed yet. */
   private created = new Set<string>();
   private remoteIds = new Map<string, string>();
@@ -764,6 +769,8 @@ export class CloudProjectRuntime {
       this.approvals.clear();
       for (const value of Array.isArray(params.approvals) ? params.approvals : [])
         this.addApproval(record(value));
+      for (const [requestId, settle] of this.unconfirmed)
+        if (this.approvals.has(requestId)) settle(true);
       this.projectApprovals();
       return;
     }
@@ -791,10 +798,31 @@ export class CloudProjectRuntime {
       sessionId: payload.sessionId,
       request: payload.request,
       ...(typeof payload.expiresAt === "number" ? { expiresAt: payload.expiresAt } : {}),
+      ...(typeof payload.item?.turnId === "string" && typeof payload.item.itemId === "string"
+        ? { item: { turnId: payload.item.turnId, itemId: payload.item.itemId } }
+        : {}),
     });
+  }
+  /** Whether the Hub offers this request again. Its answer is never sent twice. */
+  private async offeredAgain(approval: PendingApproval): Promise<boolean> {
+    const { requestId, item } = approval;
+    const settled = new Promise<boolean>((resolve) => this.unconfirmed.set(requestId, resolve));
+    try {
+      // A failed read leaves it to the Hub's next notice or list.
+      const { state } = await this.sessions.client
+        .decision(approval.sessionId, { requestId, item })
+        .catch(() => ({ state: "unknown" as const }));
+      if (state === "waiting") return true;
+      if (state === "resolved") return false;
+      return await settled;
+    } finally {
+      this.unconfirmed.delete(requestId);
+    }
   }
   /** Approval-channel cards for the selected Session; history shows answered ones. */
   private projectApprovals(): void {
+    for (const [requestId, settle] of this.unconfirmed)
+      if (!this.approvals.has(requestId)) settle(false);
     const questions: AskUserMessage[] = [];
     let pendingApproval: PendingApproval | null = null;
     for (const approval of this.approvals.values()) {
@@ -958,11 +986,24 @@ export class CloudProjectRuntime {
     )
       throw new Error("Cloud approval is no longer available on this connection");
     try {
-      await this.api.request({
-        connectionId: connection.connectionId,
-        method: "agent/approve",
-        params: sessionApproval(approval, { approved, answer, reason }).worker(),
-      });
+      try {
+        await this.api.request({
+          connectionId: connection.connectionId,
+          method: "agent/approve",
+          params: sessionApproval(approval, { approved, answer, reason }).worker(),
+        });
+      } catch (cause) {
+        if (
+          !decisionUnconfirmed(cause) ||
+          !this.current(connection) ||
+          selection !== this.selectionGeneration
+        )
+          throw cause;
+        this.publish({ error: errorText(cause) });
+        if (await this.offeredAgain(approval)) throw cause;
+        if (this.current(connection) && selection === this.selectionGeneration)
+          this.publish({ error: "" });
+      }
       if (
         !this.current(connection) ||
         selection !== this.selectionGeneration ||

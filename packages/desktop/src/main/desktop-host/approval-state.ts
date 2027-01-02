@@ -68,13 +68,13 @@ export class HostApprovalState {
   }
 
   /** The native queue verifies the producer route, including legacy unrouted endings. */
-  private endNative(sessionId: string, requestId: string) {
+  private endNative(sessionId: string, requestId: string, unwritten?: unknown) {
     if (this.pending.find(sessionId, requestId)) return;
     const seen = this.seen.get(seenKey(sessionId, requestId));
     if (seen) seen.settledAt ??= this.now();
     const decisions = this.live?.decisions;
     if (decisions?.find(sessionId, requestId)?.generation === this.generation)
-      decisions.settle(sessionId, requestId);
+      decisions.settle(sessionId, requestId, unwritten);
   }
 
   observe({ message, line }: ParsedWorkerLine): void | "stale" {
@@ -90,7 +90,7 @@ export class HostApprovalState {
       if (typeof sessionId === "string") {
         const key = seenKey(sessionId, requestId);
         const seen = this.seen.get(key);
-        this.endNative(sessionId, requestId);
+        this.endNative(sessionId, requestId, params?.unwritten);
         if (seen && isHostQuickChatId(sessionId) && seen.settledAt !== undefined)
           this.quick?.publish(sessionId, method, params!, () => this.seen.get(key) === seen);
       } else
@@ -185,8 +185,7 @@ export class HostApprovalState {
       return;
     if (known.recorded) {
       const { decision, surface } = change;
-      try {
-        live.publish(sessionId, {
+      const ending = {
           type: "approval_resolved",
           ...(known.runId && { runId: known.runId }),
           requestId,
@@ -197,10 +196,11 @@ export class HostApprovalState {
               : decision === "cancelled"
                 ? { kind: "host" }
                 : { kind: "user", surface: surface ?? "other" },
-        });
+      };
+      try {
+        live.publish(sessionId, ending);
       } catch {
-        // It no longer waits, and its ending stays owed until the next start.
-        return live.decisions.abandon(sessionId, requestId);
+        return live.decisions.settle(sessionId, requestId, ending);
       }
     }
     live.decisions.settle(sessionId, requestId);

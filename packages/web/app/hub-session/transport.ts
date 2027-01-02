@@ -13,7 +13,7 @@ export class HubSessionError extends Error {
   constructor(
     message: string,
     readonly code: number,
-    readonly delivery?: "not_sent",
+    readonly delivery?: "not_sent" | "unknown",
   ) {
     super(message);
   }

@@ -9,6 +9,8 @@ export {
   type WriterCheck,
   sessionStopTarget,
   inputNotSent,
+  decisionUnconfirmed,
+  type DecisionState,
   sessionApproval,
   approvalRouteKey,
   approvalMatchesRoute,

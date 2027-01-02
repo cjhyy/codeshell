@@ -1548,6 +1548,7 @@ describe("IM decisions in the approval log", () => {
         sessionId: "session-1",
         requestId: "request-1",
         connectionId: "worker",
+        decidedOn: "im",
         generation: 3,
         decision: {
           approved: false,

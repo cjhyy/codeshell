@@ -169,12 +169,12 @@ export class ApprovalLeases {
     )
       return false;
     if (!this.entries.resolve(approval)) return false;
-    this.ended(approval);
+    this.ended(approval, route.unwritten);
     return true;
   }
 
-  private ended({ sessionId, requestId }: HubApproval) {
-    if (sessionId) this.live?.settle(sessionId, requestId);
+  private ended({ sessionId, requestId }: HubApproval, unwritten?: unknown) {
+    if (sessionId) this.live?.settle(sessionId, requestId, unwritten);
     this.onChange({ requestId, holderId: null, expiresAt: null });
   }
 

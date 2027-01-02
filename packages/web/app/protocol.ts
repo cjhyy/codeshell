@@ -82,8 +82,8 @@ export class ProtocolRequestError extends Error {
     message: string,
     readonly kind: "response" | "transport" | "timeout" | "not-sent",
     readonly code?: number,
-    /** The Host proved that it registered nothing for this request. */
-    readonly delivery?: "not_sent",
+    /** The Host proved that it registered nothing for this request, or cannot tell. */
+    readonly delivery?: "not_sent" | "unknown",
   ) {
     super(message);
     this.name = "ProtocolRequestError";
@@ -204,7 +204,9 @@ export class ProtocolClient {
               msg.error.message ?? "request failed",
               "response",
               msg.error.code,
-              msg.error.data?.delivery === "not_sent" ? "not_sent" : undefined,
+              ["not_sent", "unknown"].includes(msg.error.data?.delivery as string)
+                ? (msg.error.data!.delivery as "not_sent" | "unknown")
+                : undefined,
             ),
           );
         else pending.resolve(msg.result);

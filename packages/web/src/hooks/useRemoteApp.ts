@@ -106,6 +106,7 @@ export type {
   MobileSessionCreateTarget,
 } from "./remoteAppTypes.js";
 import type { PendingApproval } from "./pendingApproval.js";
+import { noticeMissedDecision, requestItem } from "./missedDecision.js";
 import type {
   CcCliKind,
   RemoteApp,
@@ -1564,6 +1565,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
             connectionId: typeof params.connectionId === "string" ? params.connectionId : undefined,
             generation: typeof params.generation === "number" ? params.generation : undefined,
+            item: requestItem(params.item),
             expiresAt:
               typeof params.expiresAt === "number"
                 ? localDeadline(params.expiresAt, obj.serverTime)
@@ -1669,6 +1671,15 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     if (socket.status !== "online") return;
     const ids =
       waiting && new Set([...waiting.approvals, ...waiting.questions].map((p) => p.requestId));
+    const client = sessionReads.queueClient;
+    if (ids && openSession)
+      for (const a of approvalsRef.current)
+        if (a.offline && a.sessionId === openSession && !a.relayedBy && !ids.has(a.requestId))
+          noticeMissedDecision(
+            setNotice,
+            client.decision(openSession, a),
+            () => sessionReads.isBound(openSession),
+          );
     setApprovals((prev) =>
       prev.some((a) => a.offline)
         ? prev.flatMap((a) => {

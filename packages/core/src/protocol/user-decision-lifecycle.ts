@@ -35,6 +35,8 @@ interface UserDecisionHost {
   take(session: ChatSession, requestId: string, status: string): PendingApprovalEntry | undefined;
   observeCreated(metadata: PendingApprovalMetadata): PendingApprovalMetadata;
   notify(method: string, params: Record<string, unknown>): void;
+  /** The ending this request's history lacks because writing it failed. */
+  unwritten(requestId: string): object | undefined;
 }
 
 export class UserDecisionLifecycle {
@@ -344,6 +346,7 @@ export class UserDecisionLifecycle {
     decision: unknown,
     status?: string,
   ): void {
+    const unwritten = this.host.unwritten(route.requestId);
     // The lifecycle projection is still retired on ownership loss, but a dead
     // connection cannot receive a resolution (or own a replacement request).
     if (this.host.disconnected()) return;
@@ -371,6 +374,7 @@ export class UserDecisionLifecycle {
       ...(result?.answer !== undefined ? { answer: result.answer } : {}),
       ...(result?.reason !== undefined ? { reason: result.reason } : {}),
       ...(result?.failure !== undefined ? { failure: result.failure } : {}),
+      ...(unwritten && { unwritten }),
     });
   }
 

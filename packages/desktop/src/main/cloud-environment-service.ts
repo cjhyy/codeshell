@@ -733,8 +733,10 @@ export class CloudEnvironmentService {
                 undefined,
                 typeof message.error.code === "number" ? message.error.code : undefined,
                 undefined,
-                object(message.error.data) && message.error.data.delivery === "not_sent"
-                  ? "not_sent"
+                object(message.error.data) &&
+                  (message.error.data.delivery === "not_sent" ||
+                    message.error.data.delivery === "unknown")
+                  ? message.error.data.delivery
                   : undefined,
               ),
             );

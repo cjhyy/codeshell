@@ -756,6 +756,8 @@ export interface ApprovalResolvedNotification {
   answer?: string;
   reason?: string;
   failure?: Extract<ApprovalResult, { approved: false }>["failure"];
+  /** The ending event the Session's history lacks: writing it failed. */
+  unwritten?: object;
 }
 
 /** Server status changed. */

@@ -49,7 +49,7 @@ export function roomApprovalBridge(options: {
         waiter.runId &&
         waiter.promptToken === waiter.runId
       ) {
-        const saved = options.journal?.(roomId).resolveApproval({
+        const ending = {
           type: "approval_resolved",
           runId: waiter.runId,
           requestId,
@@ -64,10 +64,10 @@ export function roomApprovalBridge(options: {
           decidedBy:
             source === "timeout" || source === "host"
               ? { kind: source }
-              : { kind: "user", surface: source },
-        });
-        if (saved) decisions.settle(sessionId, requestId);
-        else decisions.abandon(sessionId, requestId);
+              : { kind: "user" as const, surface: source },
+        } as const;
+        const saved = options.journal?.(roomId).resolveApproval(ending);
+        decisions.settle(sessionId, requestId, saved ? undefined : ending);
       }
       emit({ type: "session-v2/rooms/cli/approvalResolved", roomId, requestId, decision });
     },

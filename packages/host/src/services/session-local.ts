@@ -32,7 +32,7 @@ export function openLocalSession({
 }: LocalSessionOptions) {
   const [serverTransport, clientTransport] = createInProcessTransport();
   const server = new AgentServer({ ...options, transport: serverTransport });
-  const client = new AgentClient({ transport: clientTransport });
+  const client = new AgentClient({ transport: clientTransport, surface: "tui" });
   const port = localSessionPort(client);
   const manager = options.chatManager;
   let shown: string[] = [];
