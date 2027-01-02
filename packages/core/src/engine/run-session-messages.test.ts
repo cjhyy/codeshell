@@ -65,7 +65,7 @@ test("a confirmed invitation outlives the turn whose first order never reached t
             }),
           ),
         } as EngineRunOptions;
-        const service = messages.forTurn(manager, router, state, options, () => {})!;
+        const service = messages.forTurn(manager, router, state, options, undefined)!;
         const control = messages.control(manager, router, state, options, service, (next) =>
           manager.saveStateOrUpdateFields(state, { sessionMessagePlan: next }),
         );

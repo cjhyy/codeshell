@@ -119,7 +119,7 @@ export class RunSessionMessages {
     router: SessionMessageRouter | undefined,
     state: SessionState,
     options: EngineRunOptions | undefined,
-    waitForReports: () => void,
+    runYield: ToolRunYieldController | undefined,
     runId: string = state.runId ?? randomUUID(),
   ) {
     let rawTargets = options?.sessionMessageTargets;
@@ -158,7 +158,10 @@ export class RunSessionMessages {
           trigger: wake ? "wake" : "user",
           received,
           notesOnly: wake && !!internal?.length && internal.length === delivery?.results.length,
-          waitForReports: state.sessionMessagePlan.group?.leadOnly ? waitForReports : undefined,
+          ...(state.sessionMessagePlan.group?.leadOnly && {
+            waitForReports: () => runYield?.request("background_notification"),
+            keepGoing: () => runYield?.consume("background_notification"),
+          }),
         },
         channel,
       );

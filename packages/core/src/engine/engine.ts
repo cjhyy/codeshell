@@ -2411,7 +2411,7 @@ export class Engine {
     ) {
       toolCtx.sessionMessages = this.runMessages.forTurn(
         this.sessionManager, this.sessionMessageRouter, session.state, options,
-        () => toolCtx.runYield?.request("background_notification"), this.runIds.get(session.state),
+        toolCtx.runYield, this.runIds.get(session.state),
       );
       toolCtx.teamControl = this.runMessages.control(
         this.sessionManager, this.sessionMessageRouter, session.state, options, toolCtx.sessionMessages,

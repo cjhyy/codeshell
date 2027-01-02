@@ -49,6 +49,7 @@ async function team(steps?: string[][]) {
       group: {
         name: "Release",
         leadOnly: true,
+        ...(steps && { steps }),
         roster: ["lead", "web", "api"].map((name) => ({ profileName: name, label: name })),
       },
     },
@@ -58,8 +59,14 @@ async function team(steps?: string[][]) {
     string,
     { ask: MemberContact; finish(): void; input: RouteSessionMessageInput }
   >();
+  let inline: (() => void) | undefined;
   const router: SessionMessageRouter = async (input) => {
     const { messageId } = input.workOrder!.order;
+    if (inline) {
+      inline();
+      input.workOrder!.finished({ status: "completed" }, true);
+      return { messageId, status: "completed", result: { text: "done", reason: "completed" } };
+    }
     const line = input.teamPort!({
       messageId,
       queue: { snapshot: () => undefined, change: () => false },
@@ -101,9 +108,7 @@ async function team(steps?: string[][]) {
             peek: (reason: ToolRunYieldReason) => pending.has(reason),
             consume: (reason: ToolRunYieldReason) => pending.delete(reason),
           };
-          const service = messages.forTurn(store, router, state, options, () =>
-            runYield.request("background_notification"),
-          );
+          const service = messages.forTurn(store, router, state, options, runYield);
           const control = messages.control(store, router, state, options, service, () => true);
           await act({
             messages,
@@ -146,6 +151,8 @@ async function team(steps?: string[][]) {
     host,
     member: (id: string) => assigned.get(id)!,
     engines: () => engines,
+    /** From now on members finish inside the dispatch, unless `run` throws. */
+    answerInline: (run: () => void) => void (inline = run),
     async user(script: typeof act) {
       act = script;
       await lead.enqueueTurn("user", { sessionMessageTargets: targets });
@@ -260,3 +267,64 @@ test("the Host hears when a member asks over the lead's own dispatch, and once w
   expect(await closed).toContain("Request closed");
   expect(heard()).toEqual([asked, answered, asked, answered, asked, answered]);
 });
+
+test.each([
+  ["refused", "web", undefined, "Wait for this member's reply"],
+  ["not offered in this turn", "stranger", undefined, "not in the host-authorized project list"],
+  [
+    "failed",
+    "api",
+    () => {
+      throw Error("member is gone");
+    },
+    "member is gone",
+  ],
+  ["answered inline", "api", () => {}, undefined],
+] as const)(
+  "a dispatch that is %s after the reply keeps the woken turn going",
+  async (_how, target, inline, error) => {
+    const t = await team();
+    await t.user((turn) => turn.send("web"));
+    const answer = t.member("web").ask("ask", "which?");
+    if (inline) t.answerInline(inline);
+    await t.wake(async (turn) => {
+      await turn.reply();
+      expect(turn.parked()).toBe(true);
+      const sent = turn.send(target);
+      if (error) await expect(sent).rejects.toThrow(error);
+      else await sent;
+      expect(turn.parked()).toBe(false);
+    });
+    await answer;
+  },
+);
+
+test("a dispatch that is on its way after the reply still lets the turn end", async () => {
+  const t = await team();
+  await t.user((turn) => turn.send("web"));
+  const answer = t.member("web").ask("ask", "which?");
+  await t.wake(async (turn) => {
+    await turn.reply();
+    await turn.send("api");
+    expect(turn.parked()).toBe(true);
+  });
+  await answer;
+});
+
+test.each(["before", "after"] as const)(
+  "a turn that waits for a full step %s the reply keeps waiting after a refused dispatch",
+  async (order) => {
+    const t = await team([["web", "api"]]);
+    await t.user((turn) => turn.send("web"));
+    const answer = t.member("web").ask("ask", "which?");
+    await t.wake(async (turn) => {
+      if (order === "before") await turn.send("api");
+      await turn.reply();
+      if (order === "after") await turn.send("api");
+      // Every member of the step has its order, so this refusal changes nothing.
+      await expect(turn.send("stranger")).rejects.toThrow("not in the host-authorized");
+      expect(turn.parked()).toBe(true);
+    });
+    await answer;
+  },
+);

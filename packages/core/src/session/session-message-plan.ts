@@ -17,6 +17,8 @@ export interface SessionMessageTurn {
   received: readonly WorkOrderReport[];
   /** Ends the turn of a lead-only group while its members work. */
   waitForReports?: () => void;
+  /** Takes that back while the turn still runs. */
+  keepGoing?: () => void;
   /** This wake delivered members' private notes and nothing else. */
   notesOnly?: boolean;
 }
@@ -53,8 +55,10 @@ export class SessionMessagePlan {
   private cameBack = false;
   /** The user joined this turn and still needs an answer from it. */
   private userJoined = false;
-  /** Only a reply to a member asked to end this turn. */
+  /** A reply to a member asked to end this turn. */
   private parkedByReply = false;
+  /** So did a step whose every member has its order. Nothing takes that back. */
+  private parkedByStep = false;
   /** Completed inside its own tool call, so nothing will wake the lead for it. */
   private readonly answered = new Map<string, WorkOrderReport>();
   private latest?: { version: number; progress?: RoundProgress };
@@ -106,6 +110,14 @@ export class SessionMessagePlan {
     return parked;
   }
 
+  /** The lead's model has to see this, also when a reply already asked to end the turn. */
+  private dispatchCameBack() {
+    this.cameBack = true;
+    if (!this.parkedByReply || this.parkedByStep) return;
+    this.parkedByReply = false;
+    this.turn.keepGoing?.();
+  }
+
   /** Filter before the catalog limit so an older team in a large project still works. */
   select(candidates: readonly SessionMessageTarget[]) {
     return candidates.filter((row) => this.peers.has(row?.sessionId));
@@ -113,6 +125,7 @@ export class SessionMessagePlan {
 
   /** The target is not offered in this turn, so it never reaches the router. */
   async refuse(targetSessionId: string, allowed: readonly string[], toolCallId?: string) {
+    this.dispatchCameBack();
     await this.orders
       ?.decide(this.state.sessionId, this.request(this.order(targetSessionId, toolCallId), allowed))
       // Recorded when possible. The refusal itself does not depend on it.
@@ -158,12 +171,12 @@ export class SessionMessagePlan {
         this.sent = true;
         const { messageId, targetSessionId } = order;
         if (receipt.status === "completed") {
-          this.cameBack = true;
+          this.dispatchCameBack();
           this.answered.set(messageId, { messageId, targetSessionId, status: "completed" });
         }
         return receipt;
       } catch (error) {
-        this.cameBack = true;
+        this.dispatchCameBack();
         if (!refused) {
           this.failed = true;
           dispatch.dropped(error, input.signal);
@@ -232,7 +245,9 @@ export class SessionMessagePlan {
       !progress.blocked &&
       !progress.unassigned &&
       progress.pending.some((id) => !this.answered.has(id))
-    )
+    ) {
+      this.parkedByStep = true;
       this.turn.waitForReports();
+    }
   }
 }
