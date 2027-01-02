@@ -4,6 +4,7 @@ import type {
   ResultEnvelopeDraft,
 } from "../tool-system/builtin/agent-notifications.js";
 import type { RouteSessionMessageInput, SessionMessageTarget } from "./session-message.js";
+import type { WorkOrderDispatch } from "./work-order-dispatch.js";
 
 /** The originating lead removed its own unstarted assignment. No result will be due. */
 export class TeamWithdrawal extends Error {
@@ -45,7 +46,12 @@ export class TeamCoordination {
   private questions = new Map<string, Question>();
   private notices = new Map<string, string>();
 
-  bind(input: RouteSessionMessageInput): TeamAssignmentPort {
+  /** `order` tells the Host while a question is open. It is no part of `input`, which a
+   * router can copy, so that no caller can leave it out without noticing. */
+  bind(
+    input: Pick<RouteSessionMessageInput, "sourceSessionId" | "target">,
+    order: Pick<WorkOrderDispatch, "asked" | "answered">,
+  ): TeamAssignmentPort {
     return ({ messageId, queue, publish, current }) => {
       const peer = input.target.sessionId;
       const entry: Entry = {
@@ -108,7 +114,7 @@ export class TeamCoordination {
         return new Promise<string>((resolve, reject) => {
           const done = (answer?: string, error?: unknown) => {
             if (!this.questions.delete(id)) return;
-            input.workOrder?.answered();
+            order.answered();
             clearTimeout(timer);
             signal?.removeEventListener("abort", abort);
             if (error) reject(error);
@@ -122,7 +128,7 @@ export class TeamCoordination {
           );
           timer.unref?.();
           this.questions.set(id, { entry, resolve: done });
-          input.workOrder?.asked();
+          order.asked();
           signal?.addEventListener("abort", abort, { once: true });
           try {
             send();

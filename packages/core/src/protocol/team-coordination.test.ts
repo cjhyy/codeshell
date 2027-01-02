@@ -9,6 +9,9 @@ import { resolveModelToolCall } from "../tool-system/resolve-model-tool-call.js"
 import type { RunToolSurface } from "../tool-system/run-tool-surface.js";
 import type { ToolContext } from "../tool-system/context.js";
 
+/** What the Host is told is tested over a real dispatch, in team-lead-turns.test.ts. */
+const unrecorded = { asked() {}, answered() {} };
+
 function setup() {
   const gate = Promise.withResolvers<void>();
   const received: string[] = [];
@@ -36,7 +39,10 @@ function setup() {
       catalog: [],
       target: { sessionId: "peer", title: "Peer", workspaceRoot: "/project" },
     };
-    const line = lead.bind(input)({
+    const line = lead.bind(
+      input,
+      unrecorded,
+    )({
       messageId: id,
       current: () => current,
       publish: (note) => mailbox.enqueue(note),
@@ -163,12 +169,13 @@ test.each(["session", "turn"] as const)(
     const turn = session.enqueueTurn("coordinate", { clientMessageId: "input" });
     await started.promise;
     const epoch = session.cancellationEpoch;
-    const line = channel!.bind({
-      sourceSessionId: "lead",
-      message: "draft",
-      catalog: [],
-      target: { sessionId: "peer", title: "Peer", workspaceRoot: "/project" },
-    })({
+    const line = channel!.bind(
+      {
+        sourceSessionId: "lead",
+        target: { sessionId: "peer", title: "Peer", workspaceRoot: "/project" },
+      },
+      unrecorded,
+    )({
       messageId: "order",
       queue: { snapshot: () => undefined, change: () => false },
       current: () => session.cancellationEpoch === epoch,

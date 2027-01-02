@@ -43,23 +43,26 @@ function setup() {
   const events: WorkOrderEvent[] = [];
   let orders = 0;
   const deliver = (message: string) => {
+    const workOrder = new WorkOrderDispatch(
+      {
+        messageId: `order-${++orders}`,
+        sourceSessionId: "lead",
+        targetSessionId: "peer",
+        sourceRunId: "run",
+      },
+      (event) => events.push(event),
+    );
+    const target = { sessionId: "peer", title: "Peer", workspaceRoot: "/project" };
     const input: RouteSessionMessageInput = {
       sourceSessionId: "lead",
       message,
       catalog: [],
       teamId: "team.example",
-      workOrder: new WorkOrderDispatch(
-        {
-          messageId: `order-${++orders}`,
-          sourceSessionId: "lead",
-          targetSessionId: "peer",
-          sourceRunId: "run",
-        },
-        (event) => events.push(event),
-      ),
-      target: { sessionId: "peer", title: "Peer", workspaceRoot: "/project" },
+      workOrder,
+      target,
+      // As SessionMessagePlan.wrap does, whose own wiring team-lead-turns.test.ts covers.
+      teamPort: channel.bind({ sourceSessionId: "lead", target }, workOrder),
     };
-    input.teamPort = channel.bind(input);
     return deliverSessionMessage({
       input,
       manager,

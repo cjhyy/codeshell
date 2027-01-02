@@ -149,7 +149,7 @@ export class SessionMessagePlan {
           catalog: [],
           teamId: this.teamId,
           workOrder: dispatch,
-          teamPort: this.coordination?.bind(input),
+          teamPort: this.coordination?.bind(input, dispatch),
         });
         if (!receipt) {
           dispatch.unacknowledged();

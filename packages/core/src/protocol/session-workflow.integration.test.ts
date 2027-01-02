@@ -332,7 +332,11 @@ test.each(["flexible", "ordered", "lead", "parallel", "internal"] as const)(
             ? [[event.kind, event.toolCallId]]
             : [],
         ),
-      ).toEqual(["queued", "started", "finished"].map((kind) => [kind, "send-1"]));
+      ).toEqual(
+        ["queued", "started", ...(internal ? ["asked", "answered"] : []), "finished"].map(
+          (kind) => [kind, "send-1"],
+        ),
+      );
       expect(host.events.at(-1)).toEqual({ kind: "replied", sourceSessionId: "lead" });
       expect(sessions.readSessionState("lead")?.sessionBrief).toBe(
         "Coordinate using SendMessageToSession.",
