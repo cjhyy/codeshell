@@ -596,13 +596,11 @@ const externalLegacyChannels = {
   "external/start": "externalRuntime:start",
   "external/send": "externalRuntime:send",
   "external/interrupt": "externalRuntime:interrupt",
-  "external/answerRunningGoal": "externalRuntime:answerRunningGoal",
-  "external/yieldGoal": "externalRuntime:yieldGoal",
   "external/stop": "externalRuntime:stop",
-} satisfies Record<ExternalWorkbenchMethod, string>;
+} satisfies Partial<Record<ExternalWorkbenchMethod, string>>;
 
 function externalRequest<T>(
-  method: ExternalWorkbenchMethod,
+  method: keyof typeof externalLegacyChannels,
   params: Record<string, unknown>,
   ...legacyArgs: unknown[]
 ): Promise<T> {
@@ -805,32 +803,12 @@ contextBridge.exposeInMainWorld("codeshell", {
     );
   },
   /**
-   * Steer an in-flight run: queue a user message that the running turn loop
-   * splices into its NEXT step — 不打断 (vs cancel, which aborts). For 引导 (gentle
-   * guidance mid-run). No-op-ish if the session has no active run (message waits
-   * for its next run).
-   */
-  steer: (
-    sessionId: string,
-    text: string,
-    id?: string,
-    clientMessageId?: string,
-    attachments?: InputAttachmentMeta[],
-  ) =>
-    rpc("agent/steer", {
-      sessionId,
-      text,
-      id,
-      clientMessageId,
-      ...(attachments && attachments.length > 0 ? { attachments } : {}),
-    }),
-  /**
    * Revoke a still-pending steer entry by id (撤回). Returns { removed } —
    * false means the turn loop already consumed it (can't take it back; it will
    * arrive as a user bubble). For the queue panel's per-item delete button.
    */
   unsteer: (sessionId: string, id: string) => rpc("agent/unsteer", { sessionId, id }),
-  /** Persistent Goal controls (extend/clear/update/delete/get). */
+  /** Persistent Goal controls (update/get). */
   ...createGoalControlApi(rpc),
   /** List a session's background shells for the dock panel (TODO 3.2). */
   listBackgroundShells: (sessionId: string) =>
@@ -1751,24 +1729,6 @@ contextBridge.exposeInMainWorld("codeshell", {
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
     }): Promise<ExternalSendResult> => submitExternal(payload),
-    interrupt: (sessionId: string): Promise<void> =>
-      externalRequest("external/interrupt", { sessionId }, sessionId),
-    answerRunningGoal: (
-      sessionId: string,
-      key: string,
-      answer: string,
-      clientMessageId?: string,
-    ): Promise<boolean> =>
-      externalRequest(
-        "external/answerRunningGoal",
-        { sessionId, key, answer, clientMessageId },
-        sessionId,
-        key,
-        answer,
-        clientMessageId,
-      ),
-    yieldGoal: (sessionId: string): Promise<boolean> =>
-      externalRequest("external/yieldGoal", { sessionId }, sessionId),
     stop: (sessionId: string): Promise<void> => {
       externalRuntimeSessions.delete(sessionId);
       return externalRequest("external/stop", { sessionId }, sessionId);

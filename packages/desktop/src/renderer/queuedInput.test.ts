@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import {
   enqueueQueuedInput,
   dequeueQueuedInput,
-  drainQueuedInput,
   clearQueuedInput,
   removeQueuedInputAt,
   removeQueuedInputById,
@@ -103,25 +102,7 @@ describe("queued input", () => {
     ]);
   });
 
-  it("drains the whole queue as one merged message + ids, and clears the slot", () => {
-    const state = {
-      "repo:s1": [
-        { id: "1", text: "one", clientMessageId: "c1" },
-        { id: "2", text: "two", clientMessageId: "c2" },
-        { id: "3", text: "three", clientMessageId: "c3" },
-      ],
-      "repo:s2": [{ id: "k", text: "keep", clientMessageId: "ck" }],
-    };
-    const drained = drainQueuedInput(state, "repo:s1");
-
-    expect(drained.text).toBe("one\n\ntwo\n\nthree");
-    expect(drained.ids).toEqual(["1", "2", "3"]);
-    expect(drained.state["repo:s1"]).toBeUndefined();
-    expect(drained.state["repo:s2"]).toEqual([{ id: "k", text: "keep", clientMessageId: "ck" }]);
-    expect(state["repo:s1"]).toHaveLength(3);
-  });
-
-  it("preserves display text and structured attachments through queue drain", () => {
+  it("preserves display text and structured attachments through the queue", () => {
     const attachment = {
       id: "att-1",
       sessionId: "s1",
@@ -144,11 +125,6 @@ describe("queued input", () => {
     expect(first.item?.displayText).toBe("inspect @src");
     expect(first.item?.attachments).toEqual([attachment]);
     expect(canSteerQueuedItem(first.item!)).toBe(true);
-
-    const drained = drainQueuedInput(state, "repo:s1");
-    expect(drained.text).toBe("inspect it");
-    expect(drained.displayText).toBe("inspect @src");
-    expect(drained.attachments).toEqual([attachment]);
   });
 
   it("keeps image-only queued drafts with display text and attachments", () => {
@@ -169,20 +145,12 @@ describe("queued input", () => {
       displayText: "<codeshell-image />",
       attachments: [attachment],
     });
-    const drained = drainQueuedInput(state, "repo:s1");
+    const item = dequeueQueuedInput(state, "repo:s1").item!;
 
-    expect(drained.text).toBe("");
-    expect(drained.displayText).toBe("<codeshell-image />");
-    expect(drained.attachments).toEqual([attachment]);
-    expect(canSteerQueuedItem(dequeueQueuedInput(state, "repo:s1").item!)).toBe(false);
-  });
-
-  it("drain on an empty bucket returns null without touching state", () => {
-    const state = { "repo:s1": [{ id: "x", text: "x", clientMessageId: "cx" }] };
-    const drained = drainQueuedInput(state, "repo:empty");
-    expect(drained.text).toBeNull();
-    expect(drained.ids).toEqual([]);
-    expect(drained.state).toBe(state);
+    expect(item.text).toBe("");
+    expect(item.displayText).toBe("<codeshell-image />");
+    expect(item.attachments).toEqual([attachment]);
+    expect(canSteerQueuedItem(item)).toBe(false);
   });
 
   it("runs queued async tasks serially", async () => {

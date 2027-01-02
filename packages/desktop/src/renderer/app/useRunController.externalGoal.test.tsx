@@ -6,10 +6,14 @@ import type { ActiveGoal } from "../types";
 import { NO_REPO_KEY } from "../transcripts";
 import { goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import { useRunController } from "./useRunController";
-import { installDesktopSessions } from "../session-connection";
-import { host, turnOf } from "../test-utils/v3Host.fixture";
-import { delta, done, user, type Frame } from "../../../scripts/session-items-fixture";
+import type { SessionControl, SessionControlResult } from "@cjhyy/code-shell-core/session-v2";
+import { connectDesktopSessions, hostAnswers } from "../test-utils/connectSessions.fixture";
+import { endAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
+import { delta, done, user } from "../../../scripts/session-items-fixture";
 import { mainChatReducer } from "./mainChatLocal";
+
+const A = `${NO_REPO_KEY}::A`;
+const B = `${NO_REPO_KEY}::B`;
 
 let cleanup: (() => Promise<void>) | undefined;
 let originalStorage: PropertyDescriptor | undefined;
@@ -17,13 +21,11 @@ let originalBridge: PropertyDescriptor | undefined;
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
+  endAcceptedTurn(A);
   if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
   else Reflect.deleteProperty(globalThis, "localStorage");
   if (originalBridge) Object.defineProperty(window, "codeshell", originalBridge);
 });
-
-const A = `${NO_REPO_KEY}::A`;
-const B = `${NO_REPO_KEY}::B`;
 
 /** Show a Goal for one conversation, as the Goal control read would. */
 function showGoal(
@@ -46,8 +48,21 @@ const runningGoal: ActiveGoal = {
   paused: false,
 };
 
-/** One busy external-runtime conversation, optionally with a queued follow-up. */
-async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
+type Answer = SessionControlResult | Promise<SessionControlResult>;
+const STOPPED: SessionControlResult = { kind: "completed", value: { ok: true, stopped: true } };
+
+/**
+ * A conversation on another engine with `turn` accepted and running, or none.
+ * Every command reaches `view.answer` through the real Session Client.
+ */
+async function mountBusy(
+  goal: ActiveGoal | null,
+  {
+    queued = false,
+    turn = "run-1" as string | null,
+    shown = undefined as "running" | "finished" | undefined,
+  } = {},
+) {
   ensureMiniDom();
   originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   originalBridge = Object.getOwnPropertyDescriptor(window, "codeshell");
@@ -60,9 +75,13 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
       removeItem: (key: string) => storage.delete(key),
     },
   });
-  const yields: string[] = [];
-  const nativeSteers: string[] = [];
-  const cancels: Array<{ sessionId?: string; options?: { keepGoal?: boolean } }> = [];
+  const controls: Array<{ sessionId: string } & SessionControl> = [];
+  const runs: Array<Record<string, unknown> & { text: string }> = [];
+  const view = {
+    answer: (action: SessionControl): Answer =>
+      action.kind === "append" ? { kind: "queued", turnId: action.expectedRunId } : STOPPED,
+    run: (): Promise<unknown> => new Promise(() => undefined),
+  };
   const noop = () => {};
   const actions: unknown[] = [];
   const toasts: unknown[] = [];
@@ -70,19 +89,10 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
   Object.assign(window, {
     codeshell: {
       log: noop,
-      steer: async (sessionId: string) => {
-        nativeSteers.push(sessionId);
-        return { result: { accepted: true } };
-      },
       registerBrowserSessionBucket: noop,
-      cancel: async (sessionId?: string, options?: { keepGoal?: boolean }) => {
-        cancels.push({ sessionId, options });
-      },
-      externalRuntime: {
-        yieldGoal: async (sessionId: string) => {
-          yields.push(sessionId);
-          return true;
-        },
+      run: (text: string, options: Record<string, unknown>) => {
+        runs.push({ text, ...options });
+        return view.run();
       },
     },
   });
@@ -136,14 +146,8 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
       },
       busy: true,
       busyKeys: new Set([A]),
-      relayingBuckets: new Set(),
-      setRelayingBuckets: (update) => {
-        params.runtime.relayingBuckets =
-          typeof update === "function" ? update(params.runtime.relayingBuckets) : update;
-      },
       steeredIdsRef: { current: new Set() },
       injectedSteerIdsRef: { current: new Set() },
-      downgradeRunQueueRef: { current: Promise.resolve() } as any,
       queuedSeqRef: { current: 0 },
       busySinceRef: { current: new Map() },
       compactingBucketsRef: { current: new Set() },
@@ -168,282 +172,223 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
       approvalBucketsRef: { current: new Map() },
     },
   };
-  const hook = await renderHook(() => useRunController(params));
-  cleanup = hook.unmount;
-  await act(async () => {
-    await flushMicrotasks();
+  const sessions = await connectDesktopSessions({
+    rows: () => index.sessions.map(({ id }) => ({ id, updatedAt: 1 })),
+    control: async ({ sessionId, action }) => {
+      controls.push({ sessionId, ...action });
+      return view.answer(action);
+    },
   });
-  return { hook, params, yields, cancels, nativeSteers, actions, toasts, busyChanges };
+  sessions.list();
+  if (shown)
+    sessions.show([
+      user("ask"),
+      delta("partial"),
+      ...(shown === "finished" ? [done("partial")] : []),
+    ]);
+  if (turn) void untilTurnEnds(A, turn);
+  const hook = await renderHook(() => useRunController(params));
+  cleanup = async () => {
+    await hook.unmount();
+    sessions.dispose();
+  };
+  const render = () =>
+    act(async () => {
+      await hook.rerender();
+      await hostAnswers();
+    });
+  await render();
+  /** The Session itself says the turn is over. */
+  const endTurn = async () => {
+    endAcceptedTurn(A);
+    params.runtime.busy = false;
+    params.runtime.busyKeys = new Set();
+    await render();
+    await render();
+  };
+  const local = () =>
+    sessions.client
+      .localInputs("A", sessions.bridge.unassignedProject)
+      .map((row) => [(row.input as { text: string }).text, row.status]);
+  return Object.assign(view, {
+    hook,
+    params,
+    sessions,
+    controls,
+    runs,
+    actions,
+    toasts,
+    busyChanges,
+    render,
+    endTurn,
+    local,
+  });
 }
 
-test("a follow-up behind a running external Goal stays queued and never steers the native engine", async () => {
-  const { hook, params, yields, nativeSteers } = await mountBusyExternal(runningGoal, true);
-  expect(yields).toEqual(["A"]);
-  await act(async () => {
-    await hook.rerender();
-    await flushMicrotasks();
-  });
-  expect(yields).toEqual(["A"]);
-  expect(params.runtime.queuedInputs[A]?.map((item) => item.id)).toEqual(["q1"]);
-  expect(nativeSteers).toEqual([]);
-});
+test.each([
+  ["running", runningGoal],
+  ["paused", { ...runningGoal, paused: true }],
+  ["none", null],
+] as const)(
+  "a follow-up is offered once to the running turn and waits for the next one (Goal: %s)",
+  async (_goal, goal) => {
+    const { render, params, controls, runs } = await mountBusy(goal, { queued: true });
+    await render();
+    // The Host decides what the offer means to the engine and its Goal.
+    expect(controls).toMatchObject([
+      { sessionId: "A", kind: "append", expectedRunId: "run-1", inputId: "m1" },
+    ]);
+    expect(params.runtime.queuedInputs[A]?.map((item) => item.id)).toEqual(["q1"]);
+    expect(runs).toEqual([]);
+  },
+);
 
-// Main decides what the request means: a live Goal ends its run after the
-// turn, and any provider that only lingers after its reply lets the message in.
-test("a queued message asks a busy external turn to yield, with or without a live Goal", async () => {
-  const paused = await mountBusyExternal({ ...runningGoal, paused: true }, true);
-  expect(paused.yields).toEqual(["A"]);
-  await cleanup?.();
-  cleanup = undefined;
-  const plain = await mountBusyExternal(null, true);
-  expect(plain.yields).toEqual(["A"]);
-});
-
-test("interrupt-and-send keeps the Goal while Stop does not", async () => {
-  const { hook, cancels } = await mountBusyExternal(runningGoal, false);
-  await act(async () => {
-    hook.result.current.forceSend("换个方向");
-    await flushMicrotasks();
-  });
-  await act(async () => {
-    hook.result.current.stop();
-    await flushMicrotasks();
-  });
-  expect(cancels).toEqual([
-    { sessionId: "A", options: { keepGoal: true } },
-    { sessionId: "A", options: undefined },
-  ]);
-});
-
-test("an active choice is sent straight to the question before the turn finishes", async () => {
-  const goal = { ...runningGoal, openQuestion: "apply?" };
-  const { hook, params, yields } = await mountBusyExternal(goal, false);
-  const key = goalReplyKey(goal, goal.openQuestion)!;
-  const answers: string[][] = [];
-  // A stale renderer model or busy indicator must not decide if a question is live.
-  params.preferences.modelOverrides = {};
-  params.runtime.busyKeys = new Set();
-  await hook.rerender();
-  window.codeshell.externalRuntime!.answerRunningGoal = async (sessionId, replyKey, answer) => {
-    answers.push([sessionId, replyKey, answer]);
-    return true;
-  };
-  await act(async () =>
-    hook.result.current.send("不同意", { bucket: A, continueGoal: true, goalReplyKey: key }),
-  );
-  expect(answers).toEqual([["A", key, "不同意"]]);
-  expect(params.runtime.queuedInputs[A] ?? []).toEqual([]);
-  expect(yields).toEqual([]);
-});
-
+// Only a message whose transfer to the Host's queue failed is still held here.
 test.each(["parked", "background", "changed", "paused"] as const)(
-  "a queued Goal answer is bound to its question (%s)",
+  "a held Goal answer is bound to its question (%s)",
   async (next) => {
     const goal = { ...runningGoal, openQuestion: "允许测试输入吗？" };
-    const { hook, params, yields } = await mountBusyExternal(goal, false);
+    const { params, render, endTurn, runs } = await mountBusy(goal);
     const key = goalReplyKey(goal, goal.openQuestion)!;
-    const requests: Array<Record<string, unknown>> = [];
-    window.codeshell.externalRuntime!.start = async () => ({ ok: true }) as never;
-    window.codeshell.externalRuntime!.send = async (request) => {
-      requests.push(request);
-      return { ok: true } as never;
-    };
     params.preferences.goalOverrides = { [A]: true };
-    await act(async () => {
-      hook.result.current.queueInput("稍后整理记录", { bucket: A });
-      for (let i = 0; i < 3; i++)
-        hook.result.current.queueInput("同意", { bucket: A, goalReplyKey: key });
-      if (next === "background") {
-        params.session.activeBucket = B;
-        params.session.activeSessionId = "B";
-        params.runtime.busy = false;
-        showGoal(params, A, goal);
-      }
-      await hook.rerender();
-    });
-    expect(params.runtime.queuedInputs[A]?.map((item) => item.text)).toEqual([
-      "同意",
-      "稍后整理记录",
-    ]);
-    expect(yields).toEqual(["A"]);
-    expect(requests).toHaveLength(0);
-    // Clearing ordinary follow-ups leaves the separate answer receipt intact.
-    window.codeshell.unsteer = (async () => ({})) as typeof window.codeshell.unsteer;
-    hook.result.current.clearActiveQueuedInput();
-    const otherMessages = next === "background" ? ["稍后整理记录"] : [];
-    expect(params.runtime.queuedInputs[A]?.map((item) => item.text)).toEqual([
-      "同意",
-      ...otherMessages,
-    ]);
-    const parked = {
+    params.runtime.queuedInputs = {
+      [A]: [
+        { id: "q1", clientMessageId: "m1", text: "同意", goalReplyKey: key },
+        { id: "q2", clientMessageId: "m2", text: "稍后整理记录" },
+      ],
+    };
+    if (next === "background") {
+      params.session.activeBucket = B;
+      params.session.activeSessionId = "B";
+      params.runtime.busy = false;
+    }
+    await render();
+    expect(runs).toEqual([]);
+    showGoal(params, A, {
       ...runningGoal,
       round: 3,
       waitingForUser: next === "changed" ? "允许安装吗？" : goal.openQuestion,
       paused: next === "paused",
-    };
-    showGoal(params, A, parked);
-    params.runtime.busy = false;
-    params.runtime.busyKeys = new Set();
-    await act(async () => {
-      await hook.rerender();
-      await flushMicrotasks();
     });
-    expect((params.runtime.queuedInputs[A] ?? []).map((item) => item.text)).toEqual(otherMessages);
+    await endTurn();
+    expect(params.runtime.queuedInputs[A]?.map((item) => item.text) ?? []).not.toContain("同意");
+    const answers = runs.filter(({ text }) => text === "同意");
     if (next === "parked" || next === "background") {
-      expect(requests).toHaveLength(1);
-      expect(requests[0]).toMatchObject({ sessionId: "A", text: "同意", goalReplyKey: key });
-      expect(requests[0]!.goal).toBeUndefined();
-    } else expect(requests).toHaveLength(0);
+      expect(answers).toMatchObject([
+        { sessionId: "A", goalContinuation: { goalId: "g1", revision: 1, questionKey: key } },
+      ]);
+      expect(answers[0]!.goal).toBeUndefined();
+    } else expect(answers).toEqual([]);
   },
 );
 
-test.each(["native", "external"] as const)(
+test.each(["fixture-native", "codex/gpt-test"])(
   "a goal reply inherits its objective and preserves the next-message goal toggle (%s)",
-  async (runtime) => {
-    const { hook, params } = await mountBusyExternal(
-      { ...runningGoal, waitingForUser: "这处可以接受吗？" },
-      false,
-    );
-    const requests: Array<Record<string, unknown>> = [];
+  async (model) => {
+    const view = await mountBusy({ ...runningGoal, waitingForUser: "这处可以接受吗？" });
+    const { hook, params, runs } = view;
+    view.run = async () => ({ ok: true });
     const goalUpdates: unknown[] = [];
+    params.preferences.modelOverrides = { [A]: model };
     params.preferences.goalOverrides = { [A]: true };
     params.preferences.setGoalOverrides = (update) => goalUpdates.push(update);
-    params.runtime.busy = false;
-    params.runtime.busyKeys = new Set();
-    if (runtime === "native") {
-      params.preferences.modelOverrides = {};
-      window.codeshell.run = (async (_text, opts) => {
-        requests.push(opts!);
-        return {};
-      }) as typeof window.codeshell.run;
-    } else {
-      window.codeshell.externalRuntime!.start = async () => ({ ok: true }) as never;
-      window.codeshell.externalRuntime!.send = async (request) => {
-        requests.push(request);
-        return { ok: true } as never;
-      };
-    }
-    await act(async () => {
-      await hook.rerender();
-    });
+    await view.endTurn();
     await act(async () => {
       await hook.result.current.send("这处可接受", { bucket: A, continueGoal: true });
-      await flushMicrotasks();
     });
-    expect(requests).toHaveLength(1);
-    expect(requests[0]!.goal).toBeUndefined();
-    expect(requests[0]!.disableGoal).toBeUndefined();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.goal).toBeUndefined();
+    expect(runs[0]!.disableGoal).toBeUndefined();
     expect(goalUpdates).toEqual([]);
 
     await act(async () => {
       await hook.result.current.send("普通输入框准备的下一个目标", { bucket: A });
-      await flushMicrotasks();
     });
-    expect(requests[1]!.goal).toBe("普通输入框准备的下一个目标");
+    expect(runs[1]!.goal).toBe("普通输入框准备的下一个目标");
     expect(goalUpdates).toHaveLength(1);
   },
 );
 
-test.each(["rejected", "early-error"] as const)(
-  "a failed goal reply leaves the Goal's question shown (%s)",
-  async (outcome) => {
-    const goal = { ...runningGoal, waitingForUser: "这处可以接受吗？", activeMs: 5_000 };
-    const { hook, params } = await mountBusyExternal(goal, false);
-    params.preferences.modelOverrides = {};
-    params.runtime.busy = false;
-    params.runtime.busyKeys = new Set();
-    window.codeshell.run = (async () =>
-      outcome === "early-error"
-        ? { reason: "model_error", text: "cannot start" }
-        : Promise.reject(new Error("cannot start"))) as typeof window.codeshell.run;
-    await act(async () => {
-      await hook.rerender();
-    });
-    let result!: "resolved" | "rejected";
-    await act(async () => {
-      result = await hook.result.current.send("这处可接受", { bucket: A, continueGoal: true }).then(
-        () => "resolved" as const,
-        () => "rejected" as const,
-      );
-      await flushMicrotasks();
-    });
-    // The question is the Host's until the Goal control read says otherwise.
-    expect(result).toBe("rejected");
-    const current = params.transcript.mainChatRef.current[A]!.activeGoal!;
-    expect(current.waitingForUser).toBe(goal.waitingForUser);
-    expect(current.activeMs).toBe(5_000);
-  },
-);
-
-test("a confirmed Stop retires the launch and warns when the marker was not saved", async () => {
-  const { hook, toasts, busyChanges } = await mountBusyExternal(runningGoal, false);
-  const message = "已停止，停止标记尚未保存。重启前请检查存储空间和写入权限。";
-  window.codeshell.cancel = async () => ({
-    jsonrpc: "2.0",
-    id: "stop",
-    result: { ok: true, stopped: true, stopSaved: false, message },
-  });
+test("a goal reply that got no answer leaves the Goal's question shown and is not sent again", async () => {
+  const goal = { ...runningGoal, waitingForUser: "这处可以接受吗？", activeMs: 5_000 };
+  const view = await mountBusy(goal);
+  view.run = async () => {
+    throw new Error("cannot start");
+  };
+  await view.endTurn();
   await act(async () => {
-    hook.result.current.stop();
-    await flushMicrotasks();
+    await view.hook.result.current.send("这处可接受", { bucket: A, continueGoal: true });
+    await hostAnswers();
   });
-  expect(busyChanges).toEqual([[A, false]]);
-  expect(toasts).toMatchObject([{ variant: "error", message }]);
+  // The question is the Host's until the Goal control read says otherwise.
+  const current = view.params.transcript.mainChatRef.current[A]!.activeGoal!;
+  expect(current.waitingForUser).toBe(goal.waitingForUser);
+  expect(current.activeMs).toBe(5_000);
+  expect(view.local()).toEqual([["这处可接受", "unknown"]]);
+  expect(view.runs).toHaveLength(1);
 });
 
-test.each(["rejected", "rpc-error", "not-stopped", "invalid"] as const)(
+test("a confirmed Stop warns when its marker was not saved and leaves busy to the Session", async () => {
+  const view = await mountBusy(runningGoal);
+  const message = "已停止，停止标记尚未保存。重启前请检查存储空间和写入权限。";
+  view.answer = () => ({
+    kind: "completed",
+    value: { ok: true, stopped: true, stopSaved: false, message },
+  });
+  await act(async () => {
+    view.hook.result.current.stop();
+    await hostAnswers();
+  });
+  expect(view.controls).toEqual([{ sessionId: "A", kind: "stop", expectedRunId: "run-1" }]);
+  expect(view.busyChanges).toEqual([]);
+  expect(view.toasts).toMatchObject([{ variant: "error", message }]);
+});
+
+test.each(["lost", "unknown", "not-stopped", "invalid"] as const)(
   "Stop keeps the launch live when cancellation is unconfirmed (%s)",
   async (failure) => {
-    const { hook, params, actions, busyChanges, toasts } = await mountBusyExternal(
-      runningGoal,
-      false,
-    );
+    const view = await mountBusy(runningGoal);
+    const { hook, params, controls } = view;
     const startedAt = Date.now() - 4000;
     params.runtime.busySinceRef.current.set(A, startedAt);
-    const cancel = Promise.withResolvers<Awaited<ReturnType<typeof window.codeshell.cancel>>>();
-    let calls = 0;
-    window.codeshell.cancel = () => {
-      calls++;
-      return cancel.promise;
-    };
+    const reply = Promise.withResolvers<SessionControlResult>();
+    view.answer = () => reply.promise;
     await act(async () => {
       hook.result.current.stop();
       hook.result.current.stop();
       await flushMicrotasks();
-      const rpc = { jsonrpc: "2.0", id: "stop" } as const;
-      if (failure === "rejected") cancel.reject(new Error("revoked"));
-      else if (failure === "rpc-error")
-        cancel.resolve({ ...rpc, error: { code: -32001, message: "worker offline" } });
+      if (failure === "lost") reply.reject(new Error("connection closed"));
+      else if (failure === "unknown") reply.resolve({ kind: "unknown" });
       else if (failure === "not-stopped")
-        cancel.resolve({ ...rpc, result: { ok: true, stopped: false } });
-      else cancel.resolve({ ...rpc, result: {} });
-      await flushMicrotasks();
+        reply.resolve({ kind: "completed", value: { ok: true, stopped: false } });
+      else reply.resolve({ kind: "completed", value: {} });
+      await hostAnswers();
     });
-    expect(calls).toBe(1);
-    expect(busyChanges).toEqual([]);
-    expect(actions).toEqual([]);
+    expect(controls).toHaveLength(1);
+    expect(view.busyChanges).toEqual([]);
+    expect(view.actions).toEqual([]);
     expect(params.runtime.runningBucketRef.current).toBe(A);
     expect(params.runtime.busySinceRef.current.get(A)).toBe(startedAt);
-    expect(toasts).toMatchObject([{ variant: "error" }]);
-    window.codeshell.cancel = async () => ({ jsonrpc: "2.0", id: "retry", result: { ok: true } });
+    expect(view.toasts).toMatchObject([{ variant: "error" }]);
+    // The person may press it again; nothing repeats it for them.
+    view.answer = () => STOPPED;
     await act(async () => {
       hook.result.current.stop();
-      await flushMicrotasks();
+      await hostAnswers();
     });
-    expect(busyChanges).toEqual([[A, false]]);
+    expect(controls).toHaveLength(2);
+    expect(view.toasts).toHaveLength(1);
     // The main chat shows the Host's interrupted turn; nothing is folded locally.
-    expect(actions).toEqual([]);
+    expect(view.actions).toEqual([]);
   },
 );
 
-test("Stop waits for the external Host and only settles the clicked Session after switching", async () => {
-  const { hook, params, actions, busyChanges } = await mountBusyExternal(runningGoal, false);
-  const cancel = Promise.withResolvers<undefined>();
-  const targets: Array<string | undefined> = [];
-  window.codeshell.cancel = (id) => {
-    targets.push(id);
-    return cancel.promise;
-  };
+test("Stop reaches the Session it was pressed for after switching away", async () => {
+  const view = await mountBusy(runningGoal);
+  const { hook, params } = view;
+  const reply = Promise.withResolvers<SessionControlResult>();
+  view.answer = () => reply.promise;
+  // A provider's own thread id is never used to address a Session.
   params.session.sessionIndices[NO_REPO_KEY]!.sessions[0]!.engineSessionId = "provider-thread";
   await act(async () => {
     hook.result.current.stop();
@@ -451,259 +396,134 @@ test("Stop waits for the external Host and only settles the clicked Session afte
     params.session.activeSessionId = "B";
     params.runtime.runningBucketRef.current = B;
     await hook.rerender();
+    reply.resolve(STOPPED as never);
+    await hostAnswers();
   });
-  expect(actions).toEqual([]);
-  expect(busyChanges).toEqual([]);
-  expect(targets).toEqual(["A"]);
-  await act(async () => {
-    cancel.resolve(undefined);
-    await flushMicrotasks();
-  });
-  expect(busyChanges).toEqual([[A, false]]);
+  expect(view.controls).toEqual([{ sessionId: "A", kind: "stop", expectedRunId: "run-1" }]);
   expect(params.runtime.runningBucketRef.current).toBe(B);
-  expect(actions).toEqual([]);
+  expect(view.busyChanges).toEqual([]);
+  expect(view.toasts).toEqual([]);
 });
 
-test.each(["external", "native", "already-stopping"])(
-  "failed interrupt-and-send retains the queued draft without steering (%s)",
-  async (mode) => {
-    const { hook, params, actions, busyChanges, toasts, yields, nativeSteers } =
-      await mountBusyExternal(runningGoal, false);
-    if (mode === "native") params.preferences.modelOverrides = {};
-    window.codeshell.cancel = async () => {
-      throw new Error("unavailable");
-    };
-    await act(async () => {
-      if (mode === "already-stopping") hook.result.current.stop();
-      hook.result.current.forceSend("keep this draft");
-      await flushMicrotasks();
-      await hook.rerender();
-    });
-    expect(busyChanges).toEqual([]);
-    expect(actions).toEqual([]);
-    expect(params.runtime.queuedInputs[A]?.map((item) => item.text)).toEqual(["keep this draft"]);
-    expect(params.runtime.relayingBuckets.has(A)).toBe(false);
-    expect(toasts).toHaveLength(1);
-    expect(yields).toEqual([]);
-    expect(nativeSteers).toEqual([]);
-    params.runtime.queuedInputs = {};
-    await hook.rerender();
-    params.runtime.queuedInputs = { [A]: [{ id: "fresh", clientMessageId: "new", text: "new" }] };
-    await hook.rerender();
-    expect(mode === "native" ? nativeSteers : yields).toEqual(["A"]);
-  },
-);
+test("interrupt-and-send without a known turn keeps the message and stops nothing", async () => {
+  const view = await mountBusy(runningGoal, { turn: null });
+  await act(async () => {
+    view.hook.result.current.forceSend("keep this draft");
+    await flushMicrotasks();
+  });
+  expect(view.controls).toEqual([]);
+  expect(view.runs).toEqual([]);
+  expect(view.toasts).toContainEqual({ message: "misc.app.stopUnconfirmed", variant: "error" });
+  await view.render();
+  const kept = [
+    ...(view.params.runtime.queuedInputs[A] ?? []),
+    ...view.hook.result.current.heldRecoveryInputs,
+  ];
+  expect(kept.map((item) => item.text)).toEqual(["keep this draft"]);
+});
 
-test.each(["native", "external", "native-complete"] as const)(
-  "a live %s turn keeps its submitted identity across a model and tab change",
-  async (runtime) => {
-    const { hook, params, cancels, yields } = await mountBusyExternal(null, false);
-    const native = runtime !== "external";
-    const external = "codex/gpt-test";
+test.each(["fixture-native", "codex/gpt-test"])(
+  "a live turn keeps its identity across a model and tab change (%s)",
+  async (model) => {
+    const view = await mountBusy(null);
+    const { hook, params, runs, controls } = view;
     params.runtime.setBusyForKey = (bucket, active) => {
       const starts = params.runtime.busySinceRef.current;
       if (active) starts.set(bucket, 123);
       else starts.delete(bucket);
     };
-    const sessions = params.session.sessionIndices[NO_REPO_KEY]!.sessions;
-    sessions[0]!.engineSessionId = native ? "engine-A" : "provider-thread";
-    sessions[1]!.engineSessionId = "engine-B";
-    params.preferences.modelOverrides = native ? {} : { [A]: external };
-    params.runtime.busy = false;
-    params.runtime.busyKeys = new Set();
-    const submitted: string[] = [];
-    const turn = Promise.withResolvers<void>();
-    window.codeshell.run = (async (_text, options) => {
-      submitted.push(options!.sessionId!);
-      await turn.promise;
-      return {};
-    }) as typeof window.codeshell.run;
-    window.codeshell.externalRuntime!.start = async () => ({ ok: true }) as never;
-    window.codeshell.externalRuntime!.send = async (request) => {
-      submitted.push(request.sessionId);
-      await turn.promise;
-      return { ok: true } as never;
-    };
-    await hook.rerender();
-    let sending!: Promise<void>;
+    for (const row of params.session.sessionIndices[NO_REPO_KEY]!.sessions)
+      row.engineSessionId = `provider-${row.id}`;
+    params.preferences.modelOverrides = { [A]: model };
+    await view.endTurn();
+    view.run = async () => ({ ok: true, accepted: true, turnId: "run-2" });
     await act(async () => {
-      sending = hook.result.current.send("first");
-      await flushMicrotasks();
+      void hook.result.current.send("first");
+      await hostAnswers();
     });
-    const owner = native ? "engine-A" : "A";
-    expect(submitted).toEqual([owner]);
+    expect(runs).toMatchObject([{ text: "first", sessionId: "A" }]);
 
-    params.preferences.modelOverrides = native ? { [A]: external } : {};
+    params.preferences.modelOverrides = { [A]: "other-model" };
     params.session.activeBucket = B;
     params.session.activeSessionId = "B";
     params.runtime.runningBucketRef.current = B;
     params.runtime.busyKeys = new Set([A, B]);
-    params.runtime.busy = true;
-    params.runtime.queuedInputs = { [A]: [{ id: "q", clientMessageId: "q", text: "later" }] };
     await hook.rerender();
-    expect(hook.result.current.resolveEngineSessionIdForBucket(B)).toBe("engine-B");
-    expect(hook.result.current.resolveEngineSessionIdForBucket(A)).toBe(owner);
-    expect(yields).toEqual(native ? [] : ["A"]);
-    if (runtime === "native-complete") {
-      params.runtime.engineToBucketRef.current.set(owner, B);
-      expect(hook.result.current.resolveEngineSessionIdForBucket(A)).toBeUndefined();
-      params.runtime.engineToBucketRef.current.set(owner, A);
-      // Host turn_complete can clear busy before the original send promise settles.
-      params.runtime.setBusyForKey(A, false);
-      expect(hook.result.current.resolveEngineSessionIdForBucket(A)).toBe("A");
-    } else {
-      await act(async () => {
-        hook.result.current.stop(A);
-        await flushMicrotasks();
-      });
-      expect(cancels.map((call) => call.sessionId)).toEqual([owner]);
-    }
+    expect(hook.result.current.resolveEngineSessionIdForBucket(B)).toBe("B");
+    expect(hook.result.current.resolveEngineSessionIdForBucket(A)).toBe("A");
     await act(async () => {
-      turn.resolve();
-      await sending;
+      hook.result.current.stop(A);
+      await hostAnswers();
     });
-    if (native) expect(hook.result.current.resolveEngineSessionIdForBucket(A)).toBe("A");
+    expect(controls).toEqual([{ sessionId: "A", kind: "stop", expectedRunId: "run-2" }]);
   },
 );
 
 test.each([
-  ["running", [user("ask"), delta("partial")], { expectedRunId: "run-shown" }],
-  ["finished", [user("ask"), delta("text"), done("text")], undefined],
-] as Array<[string, Frame[], object | undefined]>)(
-  "Stop names the run on screen (%s)",
-  async (_state, frames, expected) => {
-    const { hook, cancels } = await mountBusyExternal(null, false);
-    const h = await host({ A: turnOf(frames, "run-shown") });
-    const controls: unknown[] = [];
-    Object.assign(h.handlers, {
-      "session-v2/sessions/control": ({ sessionId, action }: any) => {
-        controls.push({ sessionId, action });
-        return { kind: "completed", value: { ok: true, stopped: true } };
-      },
-    });
-    h.client.dispose();
-    let emit!: (event: any) => void;
-    const bridge = {
-      listen(fn: (event: any) => void) {
-        emit = fn;
-        return () => {};
-      },
-    };
-    Object.assign(window.codeshell, { sessionV3: bridge });
-    const shell = installDesktopSessions(bridge as any, new EventTarget() as any);
-    try {
-      await act(async () => {
-        emit({
-          type: "ready",
-          frameGeneration: 1,
-          retireSession() {},
-          request: async (method: string, params: unknown) => ({
-            ok: true,
-            result: await (h.handlers as any)[method](params),
-          }),
-        });
-        await shell.ready();
-        await shell.client.open("A");
-      });
-      expect(shell.client.current?.state.turns.at(-1)?.turnId).toBe("run-shown");
-      const refresh = spyOn(shell.client.current!, "refresh");
-      try {
-        await act(async () => {
-          hook.result.current.stop();
-          await flushMicrotasks();
-        });
-        expect(cancels).toEqual([]);
-        expect(controls).toEqual(
-          expected ? [{ sessionId: "A", action: { kind: "stop", ...expected } }] : [],
-        );
-        // An already finished turn must refresh, never cancel the following turn.
-        if (!expected) expect(refresh).toHaveBeenCalledTimes(1);
-      } finally {
-        refresh.mockRestore();
-      }
-    } finally {
-      shell.dispose();
-    }
-  },
-);
-
-/** A busy native conversation whose steer reply is lost, then its turn ends. */
-async function loseSteerReply(error: string, removed: boolean) {
-  const view = await mountBusyExternal(null, false);
-  const { hook, params } = view;
-  params.preferences.modelOverrides = {};
-  const steers: string[] = [];
-  const revoked: string[] = [];
-  const runs: Array<{ text: string; clientMessageId?: string }> = [];
-  window.codeshell.steer = async (_session, _text, id) => {
-    steers.push(id!);
-    throw new Error(error);
-  };
-  window.codeshell.unsteer = async (_session, id) => {
-    revoked.push(id);
-    return { jsonrpc: "2.0", id: "unsteer", result: { ok: true, removed } };
-  };
-  window.codeshell.run = ((text: string, options: { clientMessageId?: string }) => {
-    runs.push({ text, clientMessageId: options.clientMessageId });
-    return new Promise(() => undefined);
-  }) as typeof window.codeshell.run;
-  const render = () =>
-    act(async () => {
-      await hook.rerender();
-      await flushMicrotasks();
-    });
-  params.runtime.queuedInputs = {
-    [A]: [{ id: "q1", clientMessageId: "m1", text: "also check the title" }],
-  };
-  await render();
-  await render();
-  const endTurn = async () => {
-    params.runtime.busy = false;
-    params.runtime.busyKeys = new Set();
-    await render();
-    await render();
-  };
-  return { ...view, steers, revoked, runs, render, endTurn };
-}
-
-const LOST = "agent/steer delivery is unknown; check the session before trying again: timed out";
-
-test("a steer whose outcome is unknown is kept as unconfirmed and never sent again by itself", async () => {
-  const view = await loseSteerReply(LOST, false);
-  expect(view.steers).toEqual(["q1"]);
-  expect(view.params.runtime.queuedInputs[A]).toMatchObject([{ id: "q1", unconfirmed: true }]);
-  await view.endTurn();
-  expect(view.revoked).toEqual(["q1"]);
-  expect(view.steers).toEqual(["q1"]);
-  expect(view.runs).toEqual([]);
-  expect(view.params.runtime.queuedInputs[A]).toMatchObject([{ id: "q1", unconfirmed: true }]);
-
-  // The user decides, and the message keeps its identity so Core can drop a repeat.
-  await act(async () => view.hook.result.current.resendUnconfirmedInput("q1"));
-  await view.render();
-  expect(view.runs).toEqual([{ text: "also check the title", clientMessageId: "m1" }]);
-});
-
-test("an unconfirmed steer the engine gives back was never delivered, so it is sent normally", async () => {
-  const view = await loseSteerReply(LOST, true);
-  await view.endTurn();
-  await view.render();
-  expect(view.revoked).toEqual(["q1"]);
-  expect(view.runs).toEqual([{ text: "also check the title", clientMessageId: "m1" }]);
-  expect(view.params.runtime.queuedInputs[A] ?? []).toEqual([]);
-});
-
-test("an unconfirmed message neither blocks later ones nor joins an interrupt-and-send", async () => {
-  const view = await loseSteerReply(LOST, false);
+  ["running", { expectedRunId: "run-shown" }],
+  ["finished", undefined],
+] as const)("Stop names the run on screen (%s)", async (state, expected) => {
+  const view = await mountBusy(null, { turn: null, shown: state });
+  const { client } = view.sessions;
   await act(async () => {
-    view.hook.result.current.forceSend("new direction");
-    await flushMicrotasks();
+    await client.open("A");
   });
+  expect(client.current?.state.turns.at(-1)?.turnId).toBe("run-shown");
+  const refresh = spyOn(client.current!, "refresh");
+  try {
+    await act(async () => {
+      view.hook.result.current.stop();
+      await hostAnswers();
+    });
+    expect(view.controls).toEqual(expected ? [{ sessionId: "A", kind: "stop", ...expected }] : []);
+    // An already finished turn must refresh, never cancel the following turn.
+    if (!expected) expect(refresh).toHaveBeenCalledTimes(1);
+  } finally {
+    refresh.mockRestore();
+  }
+});
+
+test("an offer whose outcome is unknown is kept as unconfirmed and never sent again by itself", async () => {
+  const view = await mountBusy(null);
+  const { hook, params, runs } = view;
+  view.answer = () => Promise.reject(new Error("connection closed"));
+  const text = "also check the title";
+  params.runtime.queuedInputs = { [A]: [{ id: "q1", clientMessageId: "m1", text }] };
+  await view.render();
+  await view.render();
+  expect(view.controls.map(({ kind }) => kind)).toEqual(["append"]);
+  expect(params.runtime.queuedInputs[A]).toMatchObject([{ id: "q1", unconfirmed: true }]);
+  await view.endTurn();
+  expect(view.controls).toHaveLength(1);
+  expect(runs).toEqual([]);
+  expect(params.runtime.queuedInputs[A]).toMatchObject([{ id: "q1", unconfirmed: true }]);
+
+  // The user decides, and the message keeps its identity so the Host can drop a repeat.
+  await act(async () => hook.result.current.resendUnconfirmedInput("q1"));
+  await view.render();
+  expect(runs).toMatchObject([{ text, clientMessageId: "m1" }]);
+});
+
+test("a message the ended turn did not give back stays unconfirmed without holding up later ones", async () => {
+  const view = await mountBusy(null);
+  const { hook, params, runs, controls } = view;
+  view.answer = (action) =>
+    action.kind === "append"
+      ? { kind: action.id === "q1" ? "pending" : "queued", turnId: action.expectedRunId }
+      : { kind: "completed", value: { ok: true, removed: false } };
+  params.runtime.queuedInputs = {
+    [A]: [
+      { id: "q1", clientMessageId: "m1", text: "first" },
+      { id: "q2", clientMessageId: "m2", text: "second" },
+    ],
+  };
+  await view.render();
   await view.endTurn();
   await view.render();
-  expect(view.runs.map((run) => run.text)).toEqual(["new direction"]);
-  expect(view.params.runtime.queuedInputs[A]?.map((item) => item.id)).toEqual(["q1"]);
-  // Nothing is left in the engine to revoke, so the entry can simply be dismissed.
-  await act(async () => view.hook.result.current.removeActiveQueuedInput("q1"));
-  expect(view.params.runtime.queuedInputs[A] ?? []).toEqual([]);
+  expect(controls.map(({ kind }) => kind)).toEqual(["append", "append", "withdraw"]);
+  expect(runs.map((run) => run.text)).toEqual(["second"]);
+  expect(params.runtime.queuedInputs[A]).toMatchObject([{ id: "q1", unconfirmed: true }]);
+  // Nothing is left in the turn to take back, so the entry can simply be dismissed.
+  await act(async () => hook.result.current.removeActiveQueuedInput("q1"));
+  expect(params.runtime.queuedInputs[A] ?? []).toEqual([]);
 });

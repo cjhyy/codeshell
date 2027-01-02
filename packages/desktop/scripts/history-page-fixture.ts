@@ -15,6 +15,7 @@ import type {
 } from "../src/shared/session-transport";
 import { project, user, done } from "./session-items-fixture";
 
+type MaybePromise<T> = T | Promise<T>;
 export type HistorySeed = {
   id: string;
   title?: string;
@@ -41,6 +42,11 @@ export function historyBridge(options: {
   updateSettings?(
     request: SessionV3Params<"session-v2/sessions/updateSettings">,
   ): SessionV3Result<"session-v2/sessions/updateSettings">["settings"] | void;
+  /** What the engine behind a model supports, on top of the defaults below. */
+  capabilities?(
+    request: SessionV3Params<"session-v2/sessions/runtimeCapabilities">,
+  ): MaybePromise<Partial<SessionV3Result<"session-v2/sessions/runtimeCapabilities">["capabilities"]>>;
+  createDraftId?(): string;
   message?: string;
 }) {
   let receive: ((event: DesktopSessionEvent) => void) | undefined;
@@ -64,9 +70,10 @@ export function historyBridge(options: {
       ...(s.link && { link: s.link }),
     };
   }
+  let shown: Parameters<typeof project>[0] | undefined;
   const turns = (sessionId: string) =>
     project(
-      [
+      shown?.map((frame) => ({ ...frame, sessionId, runId: "run-shown" })) ?? [
         { ...user("Earlier question", "early"), sessionId, runId: "old" },
         { ...done("Earlier answer"), runId: "old" },
         { ...user(options.message ?? "Historical transcript from original storage"), sessionId },
@@ -83,7 +90,10 @@ export function historyBridge(options: {
       sessionV3.initialize.result.parse(
         sessionHostInitialize(3, hostId, p, sessionHistoryReadMethods, { push: true }, true),
       ),
-    "session-v2/sessions/runtimeCapabilities": ({ model, includeSessionMessages }) => ({
+    "session-v2/sessions/runtimeCapabilities": async (request) => {
+      const { model, includeSessionMessages } = request;
+      const own = await options.capabilities?.(request);
+      return {
       hostId,
       capabilities: {
         goal: true, permissionModes: ["default", "plan"],
@@ -91,8 +101,10 @@ export function historyBridge(options: {
         ...(includeSessionMessages && { sessionMessages: !model?.startsWith("codex/") }),
         answerRunningGoal: !!model?.startsWith("codex/"), compact: false,
         effort: false, quickChat: false,
+        ...own,
       },
-    }),
+      };
+    },
     "session-v2/sessions/control": (request) => options.control ? options.control(request)
       : request.action.kind === "append"
       ? { kind: "queued", turnId: request.action.expectedRunId }
@@ -195,6 +207,7 @@ export function historyBridge(options: {
       throw Error("Unexpected draft discard");
     },
     createDraftId() {
+      if (options.createDraftId) return options.createDraftId();
       throw Error("Unexpected draft");
     },
     listen(listener) {
@@ -212,6 +225,10 @@ export function historyBridge(options: {
     bridge,
     ready,
     row,
+    /** Replace every Session's transcript with one turn, `run-shown`. */
+    show(frames: Parameters<typeof project>[0]) {
+      shown = frames;
+    },
     send(event: DesktopSessionEvent) {
       receive?.(event);
     },

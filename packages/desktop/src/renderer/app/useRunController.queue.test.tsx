@@ -8,7 +8,7 @@ import { WorkbenchDirectoryGate } from "../WorkbenchDirectoryGate";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { captureWorkbenchPort } from "../session-connection";
 import { endAcceptedTurn, followAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
-import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
+import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { NO_REPO_KEY } from "../transcripts";
 import { useRunController } from "./useRunController";
 
@@ -125,11 +125,8 @@ test.each(scenarios)(
         },
         busy: false,
         busyKeys: new Set(busyKeys),
-        relayingBuckets: new Set(),
-        setRelayingBuckets: noop,
         steeredIdsRef: { current: new Set() },
         injectedSteerIdsRef: { current: new Set() },
-        downgradeRunQueueRef: { current: Promise.resolve() } as any,
         queuedSeqRef: { current: 0 },
         busySinceRef: { current: new Map() },
         compactingBucketsRef: { current: new Set(work === "compaction" ? [A] : []) },
@@ -239,9 +236,7 @@ test.each(scenarios)(
         },
       };
     };
-    const hook = reconnect
-      ? await mountWorkbench()
-      : await renderHook(() => useRunController(params));
+    const hook = await mountWorkbench();
     cleanup = hook.unmount;
     expect(runs).toEqual([]);
 

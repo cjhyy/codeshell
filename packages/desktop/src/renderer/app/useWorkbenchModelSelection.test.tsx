@@ -6,6 +6,7 @@ import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
 import { useSessionCapabilities } from "./useSessionCapabilities";
 import { installDesktopSessions } from "../session-connection";
 import { historyBridge } from "../../../scripts/history-page-fixture";
+import { connectDesktopSessions } from "../test-utils/connectSessions.fixture";
 import { useWorkbenchModelSelection } from "./useWorkbenchModelSelection";
 
 const row: ExternalRuntimeModelEntry = {
@@ -47,6 +48,7 @@ async function fixture() {
       },
     },
   });
+  const sessions = await connectDesktopSessions();
   const commit = mock((_option: { key: string }) => true);
   const unavailable = mock((_key: string) => {});
   let target: RendererConfigurationTarget = a;
@@ -74,6 +76,10 @@ async function fixture() {
     unavailable,
     defer,
     choice,
+    async close() {
+      await hook.unmount();
+      sessions.dispose();
+    },
     invalidate: () => invalidate(),
     async change(next: RendererConfigurationTarget, enabled = true) {
       target = next;
@@ -96,9 +102,9 @@ test("selection reads the current workspace and preserves the saved choice on ol
     expect(f.unavailable.mock.calls).toEqual([[row.key], [row.key], [row.key]]);
     expect(await f.choice()).toBe(true);
     expect(f.modelInfo).toHaveBeenLastCalledWith(row.key, a);
-    expect(f.commit.mock.calls).toEqual([[row]]);
+    expect(f.commit.mock.calls.map(([option]) => option)).toEqual([row]);
   } finally {
-    await f.hook.unmount();
+    await f.close();
   }
 });
 
@@ -133,12 +139,12 @@ test("a round trip, canceled menu, revoked observation and superseding intent di
     const older = f.choice();
     await act(async () => {});
     const native = { ...row, key: "a-configured-model" };
-    expect(f.choice(native)).toBe(true);
+    expect(await f.choice(native)).toBe(true);
     pending.resolve(row);
     expect(await older).toBe(false);
-    expect(f.commit.mock.calls).toEqual([[native]]);
+    expect(f.commit.mock.calls.map(([option]) => option)).toEqual([native]);
   } finally {
-    await f.hook.unmount();
+    await f.close();
   }
 });
 

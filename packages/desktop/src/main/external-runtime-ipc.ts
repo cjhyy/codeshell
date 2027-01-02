@@ -93,14 +93,6 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
       sessionId,
     }),
   );
-  ipcMain.handle(
-    "externalRuntime:answerRunningGoal",
-    (e, sessionId, key, answer, clientMessageId) =>
-      invoke(e, "external/answerRunningGoal", { sessionId, key, answer, clientMessageId }),
-  );
-  ipcMain.handle("externalRuntime:yieldGoal", (e, sessionId) =>
-    invoke(e, "external/yieldGoal", { sessionId }),
-  );
   ipcMain.handle("externalRuntime:stop", (e, sessionId) =>
     invoke(e, "external/stop", { sessionId }),
   );

@@ -5,10 +5,10 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ModelOption } from "./chat/ModelPill";
 import type { SessionIndex } from "./transcripts";
-import { resetExternalRuntimeSessions } from "./externalRuntimeRun";
 import { compactSidebarSessions, sortSidebarSessions } from "./sidebarSessionVisibility";
 import { externalRuntimeModelEntries } from "../../../coding/src/external-runtimes/host/__fixtures__/external-runtime-models.js";
 import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
+import { connectDesktopSessions, hostAnswers } from "./test-utils/connectSessions.fixture";
 import { stubPetSpriteAssets } from "./test-utils/stubPetSpriteAssets";
 
 interface ChatProps {
@@ -142,6 +142,8 @@ async function flushApp(): Promise<void> {
   });
 }
 
+let sessions: Awaited<ReturnType<typeof connectDesktopSessions>> | undefined;
+
 afterEach(async () => {
   if (root) {
     await act(async () => {
@@ -149,11 +151,12 @@ afterEach(async () => {
       await flushMicrotasks();
     });
   }
+  sessions?.dispose();
+  sessions = undefined;
   root = null;
   chatProps = null;
   sidebarProps = null;
   visibleSessionIds = [];
-  resetExternalRuntimeSessions();
   restoreWindowProperties?.();
   restoreWindowProperties = undefined;
   for (const [key, descriptor] of [
@@ -166,9 +169,7 @@ afterEach(async () => {
 });
 afterAll(() => mock.restore());
 
-// Keep the missing-start case: a renderer-originated send must create its row
-// even if an older provider omits session_started. The second case covers the
-// current Codex lifecycle contract without conflating it with row creation.
+// A send of its own creates the row with or without a session_started event.
 test.each([
   ["keeps a new Codex conversation visible without session_started", false, false, false],
   ["keeps a new Codex conversation visible with session_started", true, false, false],
@@ -201,11 +202,9 @@ test.each([
     status: "completed",
   };
   let stream: ((event: { sessionId: string; event: Record<string, unknown> }) => void) | undefined;
-  const starts: Array<{ sessionId: string; modelKey: string }> = [];
-  const sends: Array<{ sessionId: string; text: string }> = [];
-  const nativeRuns: unknown[] = [];
-  let finishTurn!: (result: { ok: boolean; reason: string; streamed: boolean }) => void;
-  const completion = new Promise<{ ok: boolean; reason: string; streamed: boolean }>((resolve) => {
+  const sends: Array<{ sessionId: string; text: string; model: string }> = [];
+  let finishTurn!: (result: { reason: string; text: string }) => void;
+  const completion = new Promise<{ reason: string; text: string }>((resolve) => {
     finishTurn = resolve;
   });
   const unsubscribe = () => undefined;
@@ -249,25 +248,6 @@ test.each([
     externalRuntime: {
       available: async () => ["codex"],
       models: async () => externalRuntimeModelEntries(["codex"]),
-      start: async (payload: { sessionId: string; modelKey: string }) => {
-        expect(
-          directoryProject("repoA").sessions.some(
-            (row) => row.id === payload.sessionId && row.pendingFirstRun,
-          ),
-        ).toBe(true);
-        starts.push(payload);
-        if (emitSessionStarted) {
-          stream?.({
-            sessionId: payload.sessionId,
-            event: { type: "session_started", sessionId: payload.sessionId },
-          });
-        }
-        return { kind: "codex", runtimeSessionId: "codex-provider-thread", tools: [] };
-      },
-      send: (payload: { sessionId: string; text: string }) => {
-        sends.push(payload);
-        return completion;
-      },
       stop: async () => undefined,
       onSessionState: () => unsubscribe,
     },
@@ -288,8 +268,17 @@ test.each([
     subscribeSession: async () => ({ events: [], nextSeq: 1 }),
     goalGet: async () => ({ ok: true, goal: null }),
     listRuns: async () => [],
-    run: async (...args: unknown[]) => {
-      nativeRuns.push(args);
+    run: (text: string, opts: { sessionId: string; model: string }) => {
+      const { sessionId, model } = opts;
+      expect(
+        directoryProject("repoA").sessions.some(
+          (row) => row.id === sessionId && row.pendingFirstRun,
+        ),
+      ).toBe(true);
+      sends.push({ sessionId, text, model });
+      if (emitSessionStarted)
+        stream?.({ sessionId, event: { type: "session_started", sessionId } });
+      return completion;
     },
     onStreamEvent: (listener: typeof stream) => {
       stream = listener;
@@ -317,10 +306,11 @@ test.each([
     setBadgeCount: async () => undefined,
     notify: async () => undefined,
   };
+  sessions = await connectDesktopSessions();
   root = createRoot(document.createElement("div"));
   await act(async () => {
     root?.render(<App />);
-    await flushMicrotasks();
+    await hostAnswers();
   });
   await flushApp();
   expect(sidebarProps?.activeSessionId).toBe("previous-session");
@@ -328,13 +318,13 @@ test.each([
     fillLocalStorage();
     await act(async () => {
       addFixtureRow("repoA", { ...diskSession, createdAt: 1 });
-      await flushMicrotasks();
+      await hostAnswers();
     });
     await flushApp();
     expect(visibleSessionIds).toContain(diskSession.id);
     await act(async () => {
       sidebarProps?.onSelectSession("repoA", diskSession.id);
-      await flushMicrotasks();
+      await hostAnswers();
     });
     await flushApp();
     expect(sidebarProps?.activeSessionId).toBe(diskSession.id);
@@ -344,43 +334,40 @@ test.each([
   }
   await act(async () => {
     sidebarProps?.onNewConversation();
-    await flushMicrotasks();
+    await hostAnswers();
   });
   expect(chatProps?.sendBucket).toBe("repoA::_none_");
   expect(chatProps?.modelOptions.some((option) => option.key.startsWith("codex/"))).toBe(false);
   await act(async () => {
     chatProps?.onModelPickerOpenChange?.(true);
-    await flushMicrotasks();
+    await hostAnswers();
   });
   const codex = chatProps?.modelOptions.find((option) => option.key === "codex/gpt-6-astra");
   if (!codex) throw new Error("Codex model option is missing");
   await act(async () => {
     await chatProps?.onModelChange(codex, new AbortController().signal);
-    await flushMicrotasks();
+    await hostAnswers();
   });
   expect(chatProps?.activeModelKey).toBe(codex.key);
   if (quotaFull) fillLocalStorage();
   let pendingSend: Promise<void> | void;
   await act(async () => {
     pendingSend = chatProps?.onSend("Codex first message", { bucket: chatProps?.sendBucket });
-    await flushMicrotasks();
+    await hostAnswers();
   });
   await flushApp();
   const sessionId = sidebarProps?.activeSessionId;
   if (!sessionId) throw new Error("New conversation did not acquire an identity");
   expect(sessionId).not.toBe("previous-session");
-  expect(starts).toHaveLength(1);
-  expect(starts[0]).toMatchObject({ sessionId, modelKey: codex.key });
-  expect(sends).toEqual([expect.objectContaining({ sessionId, text: "Codex first message" })]);
-  expect(nativeRuns).toEqual([]);
+  expect(sends).toEqual([{ sessionId, text: "Codex first message", model: codex.key }]);
   expect(visibleSessionIds).toContain(sessionId);
   expect(chatProps?.busy).toBe(true);
   await act(async () => {
     stream?.({ sessionId, event: { type: "text_delta", text: "Codex completed reply" } });
     stream?.({ sessionId, event: { type: "turn_complete", reason: "completed" } });
-    finishTurn({ ok: true, reason: "completed", streamed: true });
+    finishTurn({ reason: "completed", text: "Codex completed reply" });
     await pendingSend;
-    await flushMicrotasks();
+    await hostAnswers();
   });
   await flushApp();
   expect(chatProps?.busy).toBe(false);
@@ -389,7 +376,6 @@ test.each([
   expect(persisted.sessions).toContainEqual(
     expect.objectContaining({
       id: sessionId,
-      engineSessionId: sessionId,
       title: "Codex first message",
     }),
   );
