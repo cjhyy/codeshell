@@ -1179,6 +1179,11 @@ export class MobileSessionReads {
     return this.view().listItems({ parentItemId, cursor, deferOutput: true });
   };
 
+  subAgents = (sessionId: string) => {
+    if (!this.isBound(sessionId)) throw new Error("Session unavailable");
+    return this.view().subAgents();
+  };
+
   /** Load one turn's items, results deferred. */
   expand = async (turnId: string) => {
     await this.view(turnId).expand(turnId);

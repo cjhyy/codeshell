@@ -23,6 +23,7 @@ import {
 import { checkImage, imageRequest } from "./images.js";
 import { Overlay } from "./live.js";
 import type { Inputs, OptimisticInput } from "./inputs.js";
+import type { SubAgentItem, SubAgentList } from "./sub-agents.js";
 
 type Read = Options<"session-v2/items/read">;
 type Detail = SessionV3Result<"session-v2/items/read">;
@@ -70,6 +71,7 @@ export type SessionView = Pick<
   | "older"
   | "newer"
   | "listItems"
+  | "subAgents"
   | "readItems"
   | "expand"
   | "collapse"
@@ -91,6 +93,10 @@ export function readSessionRow(c: Connection, sessionId: string): Promise<Opened
 const RECOVERY_DELAYS = [2000, 5000, 15_000, 30_000];
 /** Bounds what one tap can read; a turn has far fewer items than this many pages hold. */
 const MAX_TURN_PAGES = 50;
+/** The same for a Host that cannot list sub-agents alone: a live list reads them again and again. */
+const MAX_MIXED_PAGES = 5;
+/** Connections whose Host cannot list sub-agents alone. */
+const unfiltered = new WeakSet<Connection>();
 /** Asking again cannot help: access is gone, the request is invalid, or the page is too large. */
 const PERMANENT = [-32010, -32602, -32023];
 
@@ -995,6 +1001,35 @@ export class Session {
     options: Options<"session-v2/items/list"> = {},
   ): Promise<SessionV3Result<"session-v2/items/list">> {
     return this.page(options.cursor, (c, h, guard) => this.itemPage(options, c, h, guard));
+  }
+  /** The sub-agents of one place, all of them, however many steps lie between. */
+  async subAgents(
+    place: Pick<Options<"session-v2/items/list">, "turnId" | "parentItemId"> = {},
+  ): Promise<SubAgentList> {
+    return this.page(undefined, async (c, h, guard) => {
+      const request = { ...place, deferOutput: true, limit: c.hello.capabilities.maxItemsPage };
+      const found = new Map<string, SubAgentItem>();
+      let type = unfiltered.has(c) ? undefined : ("subAgent" as const);
+      let cursor: string | undefined;
+      for (let n = 0; n < (type ? MAX_TURN_PAGES : MAX_MIXED_PAGES); n++) {
+        let page: SessionV3Result<"session-v2/items/list">;
+        try {
+          page = await this.itemPage({ ...request, type, cursor }, c, h, guard);
+        } catch (error) {
+          // A Host from before the filter refuses the whole request.
+          if (!type || cursor || code(error) !== -32602) throw error;
+          unfiltered.add(c);
+          type = undefined;
+          n--;
+          continue;
+        }
+        for (const item of page.data) if (item.type === "subAgent") found.set(address(item), item);
+        if (!page.nextCursor) return { items: [...found.values()], complete: true };
+        check(page.nextCursor !== cursor, "Repeated item cursor");
+        cursor = page.nextCursor;
+      }
+      return { items: [...found.values()], complete: false };
+    });
   }
   /** Every page of one turn: the end of a long one is as much part of it as its start. */
   private async wholeTurn(turnId: string, c: Connection, h: History, guard: () => void) {

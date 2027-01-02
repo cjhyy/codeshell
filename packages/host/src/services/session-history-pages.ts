@@ -284,7 +284,7 @@ export class SessionHistoryPages {
   items(params: unknown, context: HistoryReadContext): HistoryRead<Items> {
     const parsed = sessionV3["session-v2/items/list"].params.safeParse(params);
     if (!parsed.success) return INVALID_PARAMS;
-    const { hostId, sessionId, turnId, parentItemId, cursor, deferOutput } = parsed.data;
+    const { hostId, sessionId, turnId, parentItemId, type, cursor, deferOutput } = parsed.data;
     const envelope = historyEnvelopeBytes(context);
     if (envelope === undefined) return INVALID_CONTEXT;
     if (hostId !== context.hostId) return INVALID_ADDRESS;
@@ -296,9 +296,10 @@ export class SessionHistoryPages {
       method: "items",
       turnId,
       parentItemId,
+      type,
     };
     const read = this.read(sessionId, context, (db, current) => {
-      const listing = itemListing({ sessionId, turnId, parentItemId });
+      const listing = itemListing({ sessionId, turnId, parentItemId, type });
       const from = this.start(db, listing, scope, current, cursor);
       if ("status" in from) return from;
       const direction = from.direction ?? "asc";

@@ -158,6 +158,7 @@ const ITEMS_IN_TURN =
   "SEARCH items USING COVERING INDEX items_page (sessionId=? AND turnId=? AND parentItemId=?";
 const ITEMS_ACROSS =
   "SEARCH items USING COVERING INDEX items_session_page (sessionId=? AND parentItemId=?";
+const SUB_AGENTS = "SEARCH items USING COVERING INDEX items_sub_agents (sessionId=? AND parentItemId=?";
 const TURN_ROWS = "SEARCH turns USING INDEX turns_page (sessionId=?";
 const PENDING = "SEARCH items USING INDEX items_summary_pending_v2 (sessionId=? AND turnId=?";
 /** The model and sources beside each turn row: one lookup each by the whole key. */
@@ -185,6 +186,11 @@ const EXPECTED = [
   ITEMS_ACROSS + " AND (ordinal,ordinalInFrame,itemId)>(?,?,?))",
   ITEMS_ACROSS + " AND (ordinal,ordinalInFrame,itemId)<(?,?,?))",
   ITEMS_ACROSS + " AND ordinal=? AND ordinalInFrame=?)",
+  // Sub-agents alone, across turns and of a turn: never the steps between them.
+  SUB_AGENTS + ")",
+  SUB_AGENTS + " AND (ordinal,ordinalInFrame,itemId)>(?,?,?))",
+  SUB_AGENTS + " AND (ordinal,ordinalInFrame,itemId)<(?,?,?))",
+  SUB_AGENTS + " AND ordinal=? AND ordinalInFrame=?)",
   // A summary's candidates.
   PENDING + ")",
   "SEARCH items USING COVERING INDEX items_summary_reply (sessionId=? AND turnId=? AND parentItemId=? AND type=?)",
@@ -255,6 +261,7 @@ test("every page of a 1,400-turn Session seeks in its index, in Bun and in Node"
     { turnId: R, parentItemId: "agent-705" },
     { parentItemId: "agent-705" },
     {},
+    { type: "subAgent" },
   ];
   for (const filter of filters) {
     const second = deep(items, { ...filter, limit: 2 }, 2);
@@ -320,10 +327,18 @@ test("every page of a 1,400-turn Session seeks in its index, in Bun and in Node"
   }
   expect([...new Set(explained.map(({ bun }) => bun))].sort()).toEqual([...EXPECTED].sort());
 
+  // Every sub-agent of the Session, and not one of the steps between them.
+  const agents = items({ type: "subAgent", limit: 200 });
+  expect(agents.data.length).toBeGreaterThan(1);
+  expect(agents.data.every((item) => item.type === "subAgent")).toBe(true);
+  expect(pages.items({ ...base, type: "subAgent", cursor: far.nextCursor }, context)).toMatchObject(
+    { status: "invalid" },
+  );
+
   // The cursor anchors, by statement: found through the position, all of it.
   const anchors = explained.filter(({ sql }) => sql.includes(" AS id FROM "));
-  // Five statements: turns, and items with or without a turn, top-level or of a parent.
-  expect(anchors.length).toBe(5);
+  // Turns, items with or without a turn, top-level or of a parent, and sub-agents alone.
+  expect(anchors.length).toBe(6);
   const kinds = anchors.map(({ sql, bun }) =>
     [
       sql.includes("FROM turns") ? "turns" : sql.includes("turnId = ?") ? "turn" : "session",
@@ -332,6 +347,7 @@ test("every page of a 1,400-turn Session seeks in its index, in Bun and in Node"
   );
   expect([...new Set(kinds)].sort()).toEqual([
     "session: " + ITEMS_ACROSS + " AND ordinal=? AND ordinalInFrame=?)",
+    "session: " + SUB_AGENTS + " AND ordinal=? AND ordinalInFrame=?)",
     "turn: " + ITEMS_IN_TURN + " AND ordinal=? AND ordinalInFrame=?)",
     "turns: SEARCH turns USING COVERING INDEX turns_page (sessionId=? AND ordinal=?)",
   ]);

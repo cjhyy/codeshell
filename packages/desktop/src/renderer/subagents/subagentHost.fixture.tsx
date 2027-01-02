@@ -77,8 +77,8 @@ export async function subagentHost(
       .map(linked);
   }
   const page = { size: 50 };
-  h.handlers[list] = ({ sessionId, turnId, parentItemId, cursor, limit }) => {
-    const items = rows(sessionId, turnId, parentItemId);
+  h.handlers[list] = ({ sessionId, turnId, parentItemId, type, cursor, limit }) => {
+    const items = rows(sessionId, turnId, parentItemId).filter((i) => !type || i.type === type);
     const first = Number(cursor ?? 0),
       next = first + Math.min(limit, page.size);
     return {

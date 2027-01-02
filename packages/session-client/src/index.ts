@@ -80,6 +80,13 @@ export { SessionLifecycle } from "./lifecycle.js";
 export { SessionInputFeatures } from "./input-features.js";
 export { RevokedSessions } from "./revoked.js";
 export type { OptimisticInput } from "./inputs.js";
+export {
+  subAgentState,
+  subAgentStates,
+  type SubAgentItem,
+  type SubAgentList,
+  type SubAgentState,
+} from "./sub-agents.js";
 export { decisionUnconfirmed, type DecisionState } from "./decisions.js";
 export type { ClientOptions, Receiver, SessionTransport, Notice, Hello } from "./protocol.js";
 

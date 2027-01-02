@@ -7527,6 +7527,38 @@ describe("remote subagents", () => {
       await hook.unmount();
     }
   });
+  test("the list is every sub-agent however far apart, and empties on a refused read", async () => {
+    const { hook, run, view, host, agents } = await mount();
+    try {
+      host.answers[list] = ({ type, parentItemId }) => ({
+        result: parentItemId
+          ? { data: [item] }
+          : type === "subAgent"
+            ? {
+                data: [
+                  child,
+                  { ...child, itemId: "late", description: "Late", status: "completed" },
+                ],
+              }
+            : { data: [], nextCursor: "commands" },
+      });
+      await run(agents().back);
+      const names = () => view().catalog.map(({ id, status }) => [id, status]);
+      expect(names()).toEqual([
+        ["agent", "active"],
+        ["late", "completed"],
+      ]);
+      expect(view().nextCursor).toBeUndefined();
+      await run(agents().refresh);
+      expect(names()).toHaveLength(2);
+      host.answers[list] = () => v3Error(-32010, "withdrawn");
+      await run(agents().refresh);
+      const last = agents().view;
+      expect(last?.kind === "session" ? last.catalog : []).toEqual([]);
+    } finally {
+      await hook.unmount();
+    }
+  });
   for (const action of ["guide", "stop"] as const) {
     test(
       action + " uses only the matching live attempt and ignores late or foreign replies",

@@ -1,7 +1,11 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
-import type { SessionClient, SessionView } from "@cjhyy/code-shell-session-client";
+import {
+  subAgentState,
+  type SessionClient,
+  type SessionView,
+} from "@cjhyy/code-shell-session-client";
 import { useT } from "../i18n/I18nProvider";
 import { ChildItems } from "../messages/session/Item";
 import {
@@ -174,6 +178,12 @@ function Content({
       mounted.current = false;
     };
   }, []);
+  // A request can appear or be answered without changing the sub-agent's own row.
+  useSyncExternalStore(
+    useCallback((notify) => client.observe(notify), [client]),
+    () =>
+      list ? rows.map((row) => linkedAgent(row) && subAgentState(row, view.state)).join() : "",
+  );
   const { session, status } = view.state;
   if (!session) return null;
   const hello = client.hello;
@@ -196,13 +206,7 @@ function Content({
     id: i.itemId,
     key: itemKey(i),
     title: i.name || i.description || i.itemId,
-    status: i.cancelled
-      ? "cancelled"
-      : i.status === "inProgress" || i.status === "waiting"
-        ? "active"
-        : i.status === "completed"
-          ? "completed"
-          : "failed",
+    status: subAgentState(i, view.state),
     startedAt: i.startedAt,
     endedAt: i.completedAt,
   }));
@@ -265,7 +269,11 @@ function Content({
               if (active() && row) select(selection(session.sessionId, row));
             }}
           />
-          {next}
+          {page?.partial && (
+            <p role="status" className="px-4 pb-3 text-xs text-muted-foreground">
+              {t("msg.agent.listPartial")}
+            </p>
+          )}
         </>
       ) : error ? (
         <div role="alert" className="break-words px-4 py-3 text-sm text-status-err">
