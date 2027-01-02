@@ -106,6 +106,7 @@ export function registerCloudEnvironmentIpc(options: {
                   status: error.status,
                   code: error.code,
                   reason: error.reason,
+                  delivery: error.delivery,
                 }
               : {
                   message: error instanceof Error ? error.message : "云端操作失败。",

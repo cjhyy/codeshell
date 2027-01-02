@@ -442,6 +442,7 @@ export class AgentServer {
     take: (session, requestId, status) => this.takeSessionApproval(session, requestId, status),
     observeCreated: (metadata) => this.observeApprovalCreated(metadata),
     notify: (method, params) => this.notify(method, params),
+    unwritten: (requestId) => this.decisions.takeUnwritten(requestId),
   });
   /** Approvals a person is asked for, and unanswered questions, as Session history. */
   private readonly decisions = new DecisionJournal((sessionId, event) =>

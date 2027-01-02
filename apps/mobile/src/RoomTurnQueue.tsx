@@ -317,6 +317,11 @@ function TurnQueuePanel({
                 )}
                 {entry.message && <Text style={ui.muted}>{entry.message}</Text>}
                 {entry.held && <Text style={ui.muted}>{t("queueDeviceRemoved")}</Text>}
+                {entry.wait && (
+                  <Text style={ui.muted}>
+                    {t(entry.wait === "insert" ? "queueInserting" : "queueNeedsWindow")}
+                  </Text>
+                )}
                 {entry.removable && !entry.held && (
                   <Text style={ui.muted}>{t("sessionQueueOrphaned")}</Text>
                 )}

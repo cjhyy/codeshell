@@ -136,6 +136,7 @@ export interface MobileRemoteOrchestratorDeps {
   remote: RemoteHostManager;
   /** The Host's decision of permission and model for each phone turn. */
   admitRun?: import("./run-admission-client.js").AdmitRun;
+  modelCapabilities?: OrchestratorCtx["modelCapabilities"];
   uploads: MobileUploadService;
   pendingApprovals: MobileApprovalAccess;
   verifyRelay?: OrchestratorCtx["verifyRelay"];
@@ -671,6 +672,7 @@ export class MobileRemoteOrchestrator {
     return {
       listDiskSessions: this.deps.listDiskSessions,
       admitRun: this.deps.admitRun,
+      modelCapabilities: this.deps.modelCapabilities,
       readColdGoal: this.deps.readColdGoal,
       remote: this.deps.remote,
       externalCommands: this.externalCommands,

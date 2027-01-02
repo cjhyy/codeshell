@@ -240,7 +240,7 @@ test("D10 task inbox resolves a later verified link, a late former page cannot r
   h.handlers[list] = (p) => (p.parentItemId === "a" ? first.promise : fetch(p));
   const f = await mountDetail(h);
   await f.render({ parentSessionId: "parent", childSessionId: "session-b" });
-  expect(f.catalog().map((c) => c.params.cursor)).toEqual([undefined, "1", "2"]);
+  expect(f.catalog().map((c) => c.params.cursor)).toEqual([undefined, "1"]);
   await f.run(() => first.reject(Error("old")));
   expect(f.text()).toContain("Process b");
   expect(f.find("role", "alert")).toHaveLength(0);

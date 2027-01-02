@@ -52,6 +52,8 @@ export interface DesktopDirectory {
     id: string,
   ): Pick<DirectoryView, "pendingQuestions" | "pendingApprovals" | "link" | "running">;
   external(cwd: string): Promise<string[]>;
+  /** Whether a window could start this Session's external runtime. */
+  window?(id: string): boolean;
 }
 
 /**
@@ -149,7 +151,10 @@ export function desktopDirectoryAuthority(
     unavailable.set(cacheKey, unavailableModels);
     const live = directory.live(sessionId);
     if (directory.writers?.occupied(candidate)) live.link = "occupied";
-    return { ...candidate, ...live, defaults, unavailableModels };
+    const chosen = keys.find((key) => key);
+    const needsWindow =
+      !!chosen && !!parseExternalRuntimeModelKey(chosen) && directory.window?.(sessionId) === false;
+    return { ...candidate, ...live, defaults, unavailableModels, ...(needsWindow && { needsWindow }) };
   }
   return {
     principal: ctx.principal,

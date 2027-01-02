@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
 import type { ChatState } from "../lib/streamReducer.js";
+import { newRequestId } from "../lib/platform.js";
 import { notifyFailure, notifyLocal } from "./useRemoteNotice.js";
 
 type Pending = {
@@ -38,6 +39,8 @@ export function useRemoteGoalControls(options: {
   const sequence = useRef(0);
   const read = useRef<Pending | undefined>(undefined);
   const action = useRef<Pending | undefined>(undefined);
+  /** An extension without an answer yet. Asking again names the same request. */
+  const extension = useRef<string | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const capture = (): Pending | undefined => {
     const o = current.current;
@@ -68,6 +71,7 @@ export function useRemoteGoalControls(options: {
   useEffect(() => {
     action.current = undefined;
     read.current = undefined;
+    extension.current = undefined;
     clearTimeout(timer.current);
     setBusy(false);
     return () => clearTimeout(timer.current);
@@ -126,6 +130,7 @@ export function useRemoteGoalControls(options: {
       (event.type === "goal.extended" || event.type === "goal.cleared")
     ) {
       action.current = undefined;
+      extension.current = undefined;
       clearTimeout(timer.current);
       setBusy(false);
       if (!event.ok)
@@ -151,6 +156,7 @@ export function useRemoteGoalControls(options: {
       else if (event.unsupported) pending.unavailable = { message: event.message };
     } else {
       action.current = undefined;
+      if (pending.kind === "extend" && event.ok) extension.current = undefined;
       clearTimeout(timer.current);
       setBusy(false);
     }
@@ -219,7 +225,8 @@ export function useRemoteGoalControls(options: {
           : {};
       const sent = o.send(
         extend
-          ? { type: "goal.extend", sessionId, requestId: pending.id, addTurns: 100 }
+          ? { type: "goal.extend", sessionId, requestId: pending.id, addTurns: 100,
+              operationId: (extension.current ??= newRequestId()) }
           : clear
             ? {
                 type: "goal.clear",

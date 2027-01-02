@@ -151,6 +151,8 @@ export function openSessionHistoryDatabase(
           WHERE type IN ('userMessage','agentMessage') AND parentItemId IS NULL;
         CREATE INDEX IF NOT EXISTS items_first_user ON items(sessionId,ordinal,ordinalInFrame,itemId,turnId)
           WHERE type='userMessage' AND parentItemId IS NULL;
+        CREATE INDEX IF NOT EXISTS items_sub_agents ON items(sessionId,parentItemId,ordinal,ordinalInFrame,itemId)
+          WHERE type='subAgent';
       `);
     });
     return db;

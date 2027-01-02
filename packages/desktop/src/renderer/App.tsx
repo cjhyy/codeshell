@@ -1989,10 +1989,8 @@ function App() {
       return false;
     }
     void switchActiveModel({
-      currentModelKey: activeModelKey,
       nextModelKey: opt.key,
       activeBucket,
-      activeSessionId,
       hostModelKey: sessionRowModel(activeSessionSummary?.directory),
       setModelOverrides,
       save: saveChoice,

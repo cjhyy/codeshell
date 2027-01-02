@@ -24,7 +24,7 @@ type Row = Record<string, SqlValue>;
 export interface HistoryListing {
   select: string;
   table: "turns" | "items" | "removed_items";
-  indexedBy?: "items_conversation";
+  indexedBy?: "items_conversation" | "items_sub_agents";
   where: string;
   params: readonly SqlValue[];
   /** The index order: position columns, then the id that makes it total. */
@@ -60,21 +60,25 @@ const ITEM_ORDER = ["ordinal", "ordinalInFrame", "itemId"];
 
 /**
  * `items_page` with a turn, `items_session_page` across turns. Without a
- * parent only top-level items are listed.
+ * parent only top-level items are listed. Sub-agents alone come from their own
+ * partial index, so the steps between them are never visited.
  */
 export function itemListing(filter: {
   sessionId: string;
   turnId?: string;
   parentItemId?: string;
+  type?: "subAgent";
 }): HistoryListing {
-  const { sessionId, turnId, parentItemId } = filter;
+  const { sessionId, turnId, parentItemId, type } = filter;
   return {
     select: ITEM_KEY,
     table: "items",
+    ...(type && { indexedBy: "items_sub_agents" }),
     where:
       "sessionId = ?" +
       (turnId === undefined ? "" : " AND turnId = ?") +
-      (parentItemId === undefined ? " AND parentItemId IS NULL" : " AND parentItemId = ?"),
+      (parentItemId === undefined ? " AND parentItemId IS NULL" : " AND parentItemId = ?") +
+      (type ? " AND type = 'subAgent'" : ""),
     params: [sessionId, ...[turnId, parentItemId].filter((value) => value !== undefined)],
     order: ITEM_ORDER,
   };

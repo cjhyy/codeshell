@@ -954,6 +954,9 @@ export function RemoteScreen({
     },
   });
   const showingRoom = !!((roomRoute || tab === "mimi") && roomId && roomDraft);
+  const roomAgentView =
+    showingRoom && app.subagents?.view?.kind === "session" ? app.subagents.view : undefined;
+  const backInRoom = () => (roomAgentView ? app.subagents?.back() : closeRoom());
   // Generic reminders wait for confirmation on this computer.
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow, activity.reminder, (kind) => {
     if (kind === "newDevice") {
@@ -1288,7 +1291,7 @@ export function RemoteScreen({
               scoped={view === "project"}
               onOpen={(id) => openSession(id, project ?? (view === "project" ? null : undefined))}
             />
-          ) : app.subagents?.view?.kind === "session" ? (
+          ) : app.subagents?.view?.kind === "session" && !showingRoom ? (
             <SubagentScreen
               agents={app.subagents}
               view={app.subagents.view}
@@ -1354,7 +1357,11 @@ export function RemoteScreen({
         </View>
       </View>
       {showingRoom && roomId && roomDraft && (
-        <Modal visible onRequestClose={closeRoom} animationType="none">
+        <Modal
+          visible
+          onRequestClose={backInRoom}
+          animationType="none"
+        >
           <View
             style={[
               ui.screen,
@@ -1398,6 +1405,16 @@ export function RemoteScreen({
               {quick.launch(undefined, true, !app.activeRoom)}
             </View>
             {app.notice && <WorkbenchNotice text={app.notice} />}
+            {/* This popup covers the screen behind it, so the room's sub-agent opens here. */}
+            {roomAgentView && app.subagents && (
+              <SubagentScreen
+                agents={app.subagents}
+                view={roomAgentView}
+                read={app.workSessionRead}
+                online={app.status === "online"}
+              />
+            )}
+            <View style={{ flex: 1, display: roomAgentView ? "none" : "flex" }}>
             <ChatImageScope api={api} cwd={app.activeRoom?.cwd} id={"room-" + roomId}>
               <PhoneConversation
                 key={roomKey}
@@ -1410,7 +1427,8 @@ export function RemoteScreen({
                 rememberScope
               />
             </ChatImageScope>
-            <EdgeBack onBack={closeRoom} />
+            </View>
+            <EdgeBack onBack={backInRoom} />
             {quick.panel}
           </View>
         </Modal>

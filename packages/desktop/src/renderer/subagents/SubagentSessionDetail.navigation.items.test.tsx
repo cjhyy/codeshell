@@ -32,8 +32,6 @@ test("N1 direct detail goes back to grouped verified siblings, then opens exactl
   expect(f.text()).toContain("Process a");
   expect(f.find("data-subagent-list")).toHaveLength(0);
   await f.back();
-  await f.click("data-load-items", "siblings");
-  await f.click("data-load-items", "siblings");
   expect(
     f.find("data-subagent-list-status").map((n) => props(n)["data-subagent-list-status"]),
   ).toEqual(["active", "completed", "failed"]);
@@ -68,6 +66,7 @@ test("N3 sibling status and cancellation come from the Host page", async () => {
   };
   const f = await mountDetail(h);
   await f.back();
+  expect(f.catalog().every((c) => c.params.type === "subAgent")).toBe(true);
   expect(f.find("data-subagent-list-status", "cancelled")).toHaveLength(1);
   expect(f.find("data-subagent-list-status", "completed")).toHaveLength(1);
   expect(f.text()).toContain("Title b");

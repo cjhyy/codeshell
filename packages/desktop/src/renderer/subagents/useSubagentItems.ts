@@ -30,7 +30,14 @@ export function useParentSession(id: string, active: boolean) {
 }
 
 export type Screen = { target: SubagentSelection; list: boolean };
-type Page = { agent?: LinkedAgent; rows: SessionItem[]; next?: string };
+type Page = {
+  agent?: LinkedAgent;
+  /** The place a list shows. */
+  siblings?: { turnId?: string; parentItemId?: string };
+  rows: SessionItem[];
+  next?: string;
+  partial?: boolean;
+};
 type Result = { page?: Page; error?: string; loading: boolean };
 
 async function resolveAgent(view: SessionView, target: SubagentSelection, current: () => boolean) {
@@ -38,22 +45,13 @@ async function resolveAgent(view: SessionView, target: SubagentSelection, curren
   // An inbox record has a child Session id only. Look up its verified item
   // without assuming the original agent id was reused by the new run.
   if (!turnId && !agentId) {
-    const seen = new Set<string>();
-    let cursor: string | undefined;
-    let match: LinkedAgent | undefined;
-    do {
-      const page = await view.listItems({ cursor, deferOutput: true });
-      if (!current()) return;
-      for (const row of page.data) {
-        if (!linkedAgent(row) || row.childSessionId !== childSessionId) continue;
-        if (match) return; // Multiple launches: the record cannot identify a turn.
-        match = row;
-      }
-      cursor = page.nextCursor;
-      if (cursor && seen.has(cursor)) return;
-      if (cursor) seen.add(cursor);
-    } while (cursor);
-    return match;
+    const { items, complete } = await view.subAgents();
+    if (!current()) return;
+    const matches = items.filter(
+      (row) => linkedAgent(row) && row.childSessionId === childSessionId,
+    );
+    // Multiple launches: the record cannot identify a turn.
+    return complete && matches.length === 1 ? (matches[0] as LinkedAgent) : undefined;
   }
   if (!turnId || !agentId) return;
   // Revalidate even on a retained dock or an old click after a grant changed.
@@ -82,14 +80,24 @@ export function useSubagentItems(view: SessionView, screen: Screen) {
         set({ loading: false });
         return;
       }
-      const parentItemId = list ? target.parentItemId : agent?.itemId;
-      const turnId = list ? (parentItemId ? target.turnId : undefined) : agent?.turnId;
-      const page = await view.listItems({ turnId, parentItemId, cursor, deferOutput: list });
+      if (!agent) {
+        const { parentItemId } = target;
+        const siblings = { turnId: parentItemId ? target.turnId : undefined, parentItemId };
+        const { items, complete } = await view.subAgents(siblings);
+        if (alive)
+          set({
+            loading: false,
+            page: { siblings, rows: items.filter(linkedAgent), partial: !complete },
+          });
+        return;
+      }
+      const { turnId, itemId: parentItemId } = agent;
+      const page = await view.listItems({ turnId, parentItemId, cursor });
       if (!alive) return;
       const next = page.nextCursor;
       if (next && seen.has(next)) throw Error("Repeated item cursor");
       if (next) seen.add(next);
-      const data = list ? page.data.filter(linkedAgent) : page.data;
+      const { data } = page;
       set((old) => ({
         loading: false,
         page: { agent, rows: cursor ? [...(old.page?.rows ?? []), ...data] : data, next },
@@ -150,6 +158,19 @@ function visiblePage(view: SessionView, page: Page): SessionItem[] {
         : row;
     if (item.parentItemId !== row.parentItemId || (!agent && !linkedAgent(item))) continue;
     rows.set(id, item);
+  }
+  if (page.siblings) {
+    // One started after the list was read.
+    const { turnId, parentItemId } = page.siblings;
+    for (const item of relevant)
+      if (
+        linkedAgent(item) &&
+        item.parentItemId === parentItemId &&
+        (!turnId || item.turnId === turnId) &&
+        !removed.has(key(item)) &&
+        !rows.has(key(item))
+      )
+        rows.set(key(item), item);
   }
   if (agent) {
     for (const item of relevant) {

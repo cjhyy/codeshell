@@ -16,7 +16,7 @@ import type { PhoneMessageKey } from "./phone-messages";
 
 const agentStatus = {
   active: "running",
-  paused: "agentPaused",
+  waiting: "agentWaiting",
   completed: "completed",
   failed: "failed",
   cancelled: "toolCancelled",
@@ -203,6 +203,7 @@ export function SubagentScreen({
                 <Text style={ui.muted}>{t(agentStatus[item.status])}</Text>
               </Pressable>
             ))}
+            {view.listPartial && <Text style={ui.muted}>{t("agentsPartial")}</Text>}
             {!items.length && !error && (
               <Text style={ui.muted}>{view.listLoading ? t("loadingAgents") : t("noAgents")}</Text>
             )}

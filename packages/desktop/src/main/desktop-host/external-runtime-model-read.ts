@@ -32,10 +32,11 @@ export function runtimeBindings(
   view: RuntimeBindings["view"],
   append: RuntimeBindings["append"],
   visibility: NonNullable<RuntimeBindings["visibility"]>,
+  withdrawn?: RuntimeBindings["withdrawn"],
 ): RuntimeBindings {
   return {
     hostId, view, append,
-    visibility,
+    visibility, withdrawn,
     descriptor: (key, cwd) => enabled() ? directory.sessionDescriptor(key, cwd) : undefined,
     workspace(target, ctx, read) {
       return readCurrentWorkspace(async () => {

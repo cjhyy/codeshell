@@ -515,7 +515,14 @@ export function HubItemView({ item, context }: { item: SessionItem; context: Hub
         <div className="msg tool" data-turn={item.turnId}>
           <div className="hub-item-body">
             <p className="hub-item-meta">
-              {[item.toolName, item.risk, item.decision ?? item.status].filter(Boolean).join(" · ")}
+              {[
+                item.toolName,
+                item.risk,
+                item.decision ? t(item.decision) : item.status,
+                item.decidedBy?.kind === "user" && t(item.decidedBy.surface),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </p>
             <LargeTextView value={item.action} item={item} field="action" context={context}>
               {pre}

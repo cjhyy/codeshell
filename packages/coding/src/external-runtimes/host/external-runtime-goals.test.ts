@@ -605,6 +605,13 @@ describe("external Goal lifecycle", () => {
     expect(() => goals.extend(sessionId, { addTurns: 2 })).toThrow(/No active/);
   });
 
+  test("asking again for the same extension adds nothing, a new request does", () => {
+    goals.start(sessionId, { objective: "执行", maxTurns: 2 });
+    const turns = (operationId: string) =>
+      goals.extend(sessionId, { addTurns: 2, operationId }).limits.maxTurns;
+    expect([turns("one"), turns("one"), turns("two"), turns("one")]).toEqual([4, 4, 6, 6]);
+  });
+
   test("failed persistence publishes no goal_set or completion", () => {
     const save = spyOn(SessionManager.prototype, "saveActiveGoal").mockReturnValue(false);
     try {

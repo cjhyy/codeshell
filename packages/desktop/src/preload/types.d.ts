@@ -7,7 +7,7 @@ import type { GoalControlApi } from "./goal-control-api";
 import type { CcRoomModeApi } from "./cc-room-mode-types";
 import type { MobileSessionAnnouncement } from "./mobile-session-announcement.js";
 import type { ApprovalSubmission } from "./approval-submission.js";
-import type { CloudEnvironmentApi } from "../shared/cloud-environment.js";
+import type { CloudEnvironmentBridge } from "../shared/cloud-environment.js";
 import type { CloudWorkbenchApi } from "../shared/cloud-management.js";
 import type { OpenPathOptions, OpenPathResult } from "../shared/open-path.js";
 import type {
@@ -1662,7 +1662,7 @@ export interface CodeshellApi
   accountFeatures: AccountFeaturesApi;
   accountPreferences: import("../shared/account-preferences.js").DesktopPreferenceApi;
   accountDevices: AccountDeviceApi;
-  cloudEnvironment: CloudEnvironmentApi;
+  cloudEnvironment: CloudEnvironmentBridge;
   openCloudWorkbench: CloudWorkbenchApi;
   openExternal(url: string): Promise<void>;
   revealInFinder(path: string, cwd?: string): Promise<void>;

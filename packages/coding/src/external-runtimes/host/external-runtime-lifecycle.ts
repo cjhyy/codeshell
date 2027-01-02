@@ -53,6 +53,13 @@ import {
  *     so it resolves the real value rather than letting a default decide.
  */
 
+/** The provider was asked to stop and did not confirm it. Every other stop failure came before that. */
+export class ExternalStopUnconfirmed extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 export type {
   ExternalRuntimeBackgroundWorkDelivery,
   ExternalRuntimeServiceDeps,
@@ -664,7 +671,7 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
       // A stopped-but-unreachable provider must be rebuilt on Resume, never
       // reused with a new Goal turn queued behind its stranded turnTail.
       if (this.sessions.get(sessionId) === entry) entry.lifecycle.faulted = true;
-      throw error;
+      throw new ExternalStopUnconfirmed(error);
     }
   }
 

@@ -65,6 +65,7 @@ function history(id, user, assistant) {
     },
   ];
 }
+const submitMethod = "session-v2/sessions/submitInput";
 const server = createServer(async (req, res) => {
   const reply = (status, value) => {
     res.writeHead(status, { "content-type": "application/json" });
@@ -128,6 +129,12 @@ const server = createServer(async (req, res) => {
       mcpServers: [],
       restartRequired: false,
     });
+  const upload = req.url.match(new RegExp(`^/p/${projectId}/api/v1/uploads/([\\w-]+)$`));
+  if (upload && req.method === "PUT") {
+    let size = 0;
+    for await (const chunk of req) size += chunk.length;
+    return reply(200, { id: upload[1], size });
+  }
   return reply(404, { error: "Unknown fixture route" });
 });
 server.on("upgrade", (req, socket, head) => {
@@ -163,13 +170,43 @@ wss.on("connection", (ws) => {
     hub.rows.get(id).runState = "idle";
     notify("agent/approvalResolved", { sessionId: id, requestId: `approval-${id}` });
     status(id, run.subscriptionId, 2);
-    ws.send(JSON.stringify({ jsonrpc: "2.0", id: run.id, result: { ok: true } }));
   };
   ws.on("message", (data) => {
     const message = JSON.parse(data.toString());
     rpcCalls.push(message);
     const { method, params = {}, id } = message;
     const response = (value) => ws.send(JSON.stringify({ jsonrpc: "2.0", id, result: value }));
+    if (method === submitMethod) {
+      const { input, channel: _channel, ...key } = params;
+      const { sessionId, inputId } = key;
+      assert(
+        !("cwd" in input) && !("model" in input) && !("permissionMode" in input),
+        "Native local authority cannot cross the cloud transport",
+      );
+      const turn = { user: input.task, answer: "云端原生流式回复", clientMessageId: inputId };
+      const existing = hub.rows.get(sessionId);
+      if (existing) {
+        hub.publish(sessionId, turn);
+        existing.runState = "running";
+      } else hub.session(sessionId, [turn], { title: input.task, runState: "running" });
+      pendingRuns.set(sessionId, {});
+      hub.runState(sessionId, false);
+      response({
+        receipt: { ...key, status: "accepted", turnId: hub.turns.get(sessionId).at(-1).turnId },
+      });
+      // A watched Session reads its new turn again; a new one is opened by its receipt.
+      if (existing) notify("host/streamResync", { sessionIds: [sessionId] });
+      notify("serve/sessionsChanged", {});
+      return;
+    }
+    if (method === "session-v2/sessions/control") {
+      const running = hub.turns.get(params.sessionId)?.at(-1);
+      const stopped =
+        running?.status === "inProgress" && params.action.expectedRunId === running.turnId;
+      response({ kind: "completed", value: { ok: true, stopped } });
+      if (stopped) finish(params.sessionId);
+      return;
+    }
     const reply = hub.respond(message);
     if (reply) {
       ws.send(JSON.stringify({ jsonrpc: "2.0", ...reply }));
@@ -191,32 +228,7 @@ wss.on("connection", (ws) => {
       });
       return;
     }
-    if (method === "agent/run") {
-      assert(
-        !("cwd" in params) && !("projectId" in params),
-        "Native local authority cannot cross the cloud transport",
-      );
-      pendingRuns.set(params.sessionId, { id });
-      hub.session(
-        params.sessionId,
-        [
-          {
-            user: params.task,
-            answer: "云端原生流式回复",
-            clientMessageId: params.clientMessageId,
-          },
-        ],
-        { title: params.task, runState: "running" },
-      );
-      hub.runState(params.sessionId, false);
-      notify("agent/runAccepted", {
-        sessionId: params.sessionId,
-        clientMessageId: params.clientMessageId,
-      });
-      notify("serve/sessionsChanged", {});
-      return;
-    }
-    if (method === "agent/approve" || method === "agent/cancel") {
+    if (method === "agent/approve") {
       response({ ok: true });
       finish(params.sessionId);
       return;
@@ -477,15 +489,24 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
   // This isolated Hub has no account service. Supply its chooser state only.
   // e2e-cloud-workbench covers the account login and policy refresh.
   const features = await win.evaluate(() => window.codeshell.accountFeatures.snapshot());
-  await app.evaluate(
-    ({ BrowserWindow }, snapshot) =>
-      BrowserWindow.getAllWindows()[0].webContents.send("accountFeatures:changed", snapshot),
-    { ...features, "cloud.projects": { id: "cloud.projects", state: "ready" } },
-  );
-  await chooser.getByRole("button", { name: "云端", exact: true }).click();
-  await chooser
-    .getByRole("button", { name: "打开云端项目：Existing remote project", exact: true })
-    .click();
+  const remoteProject = chooser.getByRole("button", {
+    name: "打开云端项目：Existing remote project",
+    exact: true,
+  });
+  // The application's own refresh can replace the supplied state before the click.
+  for (let attempt = 0; attempt < 10 && !(await remoteProject.count()); attempt++) {
+    await app.evaluate(
+      ({ BrowserWindow }, snapshot) =>
+        BrowserWindow.getAllWindows()[0].webContents.send("accountFeatures:changed", snapshot),
+      { ...features, "cloud.projects": { id: "cloud.projects", state: "ready" } },
+    );
+    await chooser
+      .getByRole("button", { name: "云端", exact: true })
+      .click({ timeout: 2_000 })
+      .catch(() => {});
+    await remoteProject.waitFor({ timeout: 2_000 }).catch(() => {});
+  }
+  await remoteProject.click();
   await chooser.waitFor({ state: "hidden" });
   await win.locator('[data-runtime="cloud"]').waitFor();
   await expandExistingProject();
@@ -502,7 +523,7 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
   await feed.getByRole("button", { name: "仅本次批准", exact: true }).click();
   await win.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden" });
   assert(
-    rpcCalls.filter((row) => row.method === "agent/run").length === 1,
+    rpcCalls.filter((row) => row.method === submitMethod).length === 1,
     "One native send produces one cloud run",
   );
   assert(
@@ -515,12 +536,35 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
   await feed.getByText("云端审批测试", { exact: true }).waitFor();
   await win.getByRole("button", { name: "停止", exact: true }).click();
   await win.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden" });
-  const cancel = rpcCalls.find((row) => row.method === "agent/cancel");
+  const cancel = rpcCalls.find((row) => row.method === "session-v2/sessions/control");
   assert(
-    cancel && cancel.params.sessionId !== sessionId,
-    "Native stop uses the captured cloud session",
+    cancel && cancel.params.sessionId !== sessionId && cancel.params.action.expectedRunId,
+    "Native stop names the turn of the captured cloud session",
   );
-  const firstRunCount = rpcCalls.filter((row) => row.method === "agent/run").length;
+  // The Session above was first written elsewhere (the Hub's Web workbench).
+  await sidebar().getByRole("button", { name: cloudTitle, exact: true }).click();
+  await win.getByText(cloudText, { exact: true }).waitFor();
+  await win
+    .locator('[data-runtime="cloud"] input[type="file"]')
+    .first()
+    .setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
+  await win.getByText("notes.txt", { exact: true }).first().waitFor();
+  await composer.fill("桌面接着网页的会话");
+  await composer.press("Enter");
+  await feed.getByRole("button", { name: "仅本次批准", exact: true }).click();
+  await win.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden" });
+  await feed.getByText("桌面接着网页的会话", { exact: true }).waitFor();
+  const continued = rpcCalls.filter((row) => row.method === submitMethod).at(-1).params;
+  assert(
+    continued.sessionId === sessionId && continued.input.uploadIds?.length === 1,
+    "A Session first written in the Web continues from the desktop with its attachment",
+  );
+  assert(
+    !rpcCalls.some((row) => row.method === "agent/run" || row.method === "agent/cancel"),
+    "The desktop never falls back to the old run commands",
+  );
+  await screenshot("continue-web-session");
+  const firstRunCount = rpcCalls.filter((row) => row.method === submitMethod).length;
   // The last answer remains visible while offline. Wait for the new socket
   // to subscribe to the same session before testing a second disconnection.
   const reconnected = new Promise((resolve) =>
@@ -529,12 +573,12 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
   for (const socket of sockets) socket.terminate();
   await win.getByRole("button", { name: "重新连接", exact: true }).click();
   assert(
-    (await bounded(reconnected, "Cloud session resubscription")) === cancel.params.sessionId,
+    (await bounded(reconnected, "Cloud session resubscription")) === sessionId,
     "Reconnect subscribes to the selected cloud session",
   );
   await win.getByText("云端原生流式回复", { exact: true }).waitFor();
   assert(
-    rpcCalls.filter((row) => row.method === "agent/run").length === firstRunCount,
+    rpcCalls.filter((row) => row.method === submitMethod).length === firstRunCount,
     "Reconnect never resends an executed command",
   );
   authenticated = false;
@@ -563,7 +607,7 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
     () => !document.querySelector('[data-runtime="cloud"] textarea')?.disabled,
   );
   assert(
-    rpcCalls.filter((row) => row.method === "agent/run").length === firstRunCount,
+    rpcCalls.filter((row) => row.method === submitMethod).length === firstRunCount,
     "Reauthentication never replays a task",
   );
   assert(

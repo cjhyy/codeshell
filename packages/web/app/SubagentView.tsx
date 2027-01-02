@@ -234,6 +234,7 @@ export function SubagentView({ app }: { app: RemoteApp }) {
             ) : (
               <SubagentList items={list} onSelect={subagents.select} />
             )}
+            {view.listPartial ? <p role="status">子代理过多，仅显示较早的部分。</p> : null}
           </>
         )}
         {view.nextCursor && (

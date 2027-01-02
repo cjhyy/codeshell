@@ -199,6 +199,29 @@ test("two approvals with the same text are recorded and settled one by one", asy
     });
 });
 
+test("an ending that cannot be written leaves with the notice that ends the request", async () => {
+  const f = await fixture("run-1");
+  const result = f.approval();
+  const [prompt] = f.requests();
+  const notify = (f.server as any).notify;
+  const ended: any[] = [];
+  (f.server as any).notify = (method: string, params: any) => {
+    if (params?.event?.type === "approval_resolved") throw new Error("disk");
+    if (method === Methods.ApprovalResolved) ended.push(params);
+    return notify.call(f.server, method, params);
+  };
+  await f.decide(prompt, { approved: true }, "mobile");
+  expect(await result).toMatchObject({ approved: true });
+  expect(ended).toHaveLength(1);
+  expect(ended[0].unwritten).toEqual({
+    type: "approval_resolved",
+    requestId: prompt.requestId,
+    decision: "approved",
+    decidedBy: { kind: "user", surface: "mobile" },
+    runId: "run-1",
+  });
+});
+
 test("a host loopback and a question raise no approval record", async () => {
   const f = await fixture("run-1");
   const internal = f.approval("__browser_action__");

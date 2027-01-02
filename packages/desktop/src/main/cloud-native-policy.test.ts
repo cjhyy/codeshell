@@ -19,28 +19,31 @@ describe("native cloud authority", () => {
       expect(() => normalizeCloudNativeOrigin(value)).toThrow();
     }
   });
-  test("runs carry input intent but never local authority or host execution policy", () => {
-    const params = { sessionId: "remote-session", task: "hello", clientMessageId: "intent-1" };
-    expect(validateCloudRequest("agent/run", params).params).toEqual(params);
-    for (const key of [
-      "cwd",
-      "projectId",
-      "rootId",
-      "workspaceContext",
-      "projectTrusted",
-      "sandboxMode",
-      "allowBackgroundShells",
-      "attachments",
-      "quickChatClaimId",
-      "browserPartition",
-    ]) {
+  test("sending and stopping exist only in the session protocol, without local authority", () => {
+    const key = {
+      hostId: "host",
+      projectId: "project",
+      sessionId: "remote-session",
+      inputId: "input-1",
+      operationId: "operation-1",
+    };
+    const submit = { ...key, channel: "work", input: { task: "hello", uploadIds: ["upload-1"] } };
+    expect(validateCloudRequest("session-v2/sessions/submitInput", submit).params).toEqual(submit);
+    for (const field of ["cwd", "rootId", "workspaceContext", "sandboxMode", "browserPartition"])
       expect(() =>
-        validateCloudRequest("agent/run", { ...params, [key]: "/local/project" }),
+        validateCloudRequest("session-v2/sessions/submitInput", { ...submit, [field]: "/local" }),
       ).toThrow();
-    }
-    for (const method of ["agent/configure", "agent/steer", "agent/compact", "system/shutdown"]) {
-      expect(() => validateCloudRequest(method, params)).toThrow();
-    }
+    for (const method of [
+      "agent/run",
+      "agent/cancel",
+      "agent/configure",
+      "agent/steer",
+      "agent/compact",
+      "system/shutdown",
+    ])
+      expect(() =>
+        validateCloudRequest(method, { sessionId: "remote-session", requestId: "r" }),
+      ).toThrow("云端不支持这个操作");
   });
   test("bounds history, approval, attachment IDs and explicit request shapes", () => {
     expect(() => validateCloudRequest("agent/query", { type: "sessions" })).toThrow();
@@ -55,14 +58,9 @@ describe("native cloud authority", () => {
       ["agent/query", { type: "settings" }],
       ["agent/query", { type: "sessions", cwd: "/tmp" }],
       ["agent/query", { type: "output_journal", sessionId: "s", maxBytes: 99_999_999 }],
-      ["agent/cancel", { sessionId: "../session" }],
       [
         "agent/approve",
         { sessionId: "s", requestId: "r", connectionId: "spoof", decision: { approved: true } },
-      ],
-      [
-        "agent/run",
-        { sessionId: "s", task: "x", clientMessageId: "i", uploadIds: ["duplicate", "duplicate"] },
       ],
     ])
       expect(() => validateCloudRequest(method, params)).toThrow();
@@ -73,13 +71,9 @@ describe("native cloud authority", () => {
         validateCloudRequest("session-v2/sessions/open", { hostId: "h", sessionId }).params
           .sessionId,
       ).toBe(sessionId);
-      expect(validateCloudRequest("agent/cancel", { sessionId }).params.sessionId).toBe(sessionId);
       expect(
-        validateCloudRequest("agent/run", {
-          sessionId,
-          task: "continue",
-          clientMessageId: "intent",
-        }).params.sessionId,
+        validateCloudRequest("agent/approvalKeepWaiting", { sessionId, requestId: "q" }).params
+          .sessionId,
       ).toBe(sessionId);
     }
     for (const sessionId of [
@@ -94,7 +88,9 @@ describe("native cloud authority", () => {
       expect(() =>
         validateCloudRequest("session-v2/sessions/open", { hostId: "h", sessionId }),
       ).toThrow();
-      expect(() => validateCloudRequest("agent/cancel", { sessionId })).toThrow();
+      expect(() =>
+        validateCloudRequest("agent/approvalKeepWaiting", { sessionId, requestId: "q" }),
+      ).toThrow();
     }
   });
 

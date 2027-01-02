@@ -241,7 +241,8 @@ interface Props {
     addStopBlocks?: number;
     addTokenBudget?: number;
     addTimeBudgetMs?: number;
-  }) => void;
+    operationId?: string;
+  }) => void | Promise<void>;
   /** Attach an image to the composer by absolute path (file-panel drag — TODO 2.1). */
   onAttachImagePath?: (absPath: string) => void;
   /** Ensure the current draft has a cwd/sessionId suitable for attachment staging. */

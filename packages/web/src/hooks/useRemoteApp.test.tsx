@@ -1313,6 +1313,28 @@ test("a dropped connection keeps the open Session's approvals until the Host say
       const reply = opened(params, frame) as { result: object };
       return { result: { ...reply.result, pending: waits(...ids) } };
     };
+    host.answers["session-v2/items/read"] = (params: any) => ({
+      result: {
+        missing: [],
+        data: [
+          {
+            turnId: "turn",
+            itemId: params.itemIds[0],
+            ordinal: 1,
+            updatedOrdinal: 1,
+            ordinalInFrame: 0,
+            source: { channel: "native" },
+            type: "approval",
+            status: "completed",
+            requestId: params.itemIds[0],
+            toolName: "Bash",
+            action: { text: "pwd" },
+            decision: "denied",
+            decidedBy: { kind: "user", surface: "desktop" },
+          },
+        ],
+      },
+    });
     ws.open();
     ws.message({
       type: "auth.ok",
@@ -1333,7 +1355,12 @@ test("a dropped connection keeps the open Session's approvals until the Host say
       for (const requestId of ["answered-elsewhere", "waiting"])
         first.message({
           method: "agent/approvalRequest",
-          params: { sessionId: "s1", requestId, request: { toolName: "Bash", args: {} } },
+          params: {
+            sessionId: "s1",
+            requestId,
+            item: { turnId: "turn", itemId: requestId },
+            request: { toolName: "Bash", args: {} },
+          },
         });
       await settle();
     });
@@ -1360,6 +1387,8 @@ test("a dropped connection keeps the open Session's approvals until the Host say
       await open(next, "waiting");
     });
     expect(cards()).toEqual([["waiting", false]]);
+    // The card does not just vanish: the Host's record says how it ended, and where.
+    expect(hook.result.current.notice).toBe("断线期间，审批已处理：已拒绝 · 电脑");
     await act(async () => {
       hook.result.current.respondApproval("waiting", "approve");
       await settle();
@@ -7573,6 +7602,38 @@ describe("remote subagents", () => {
       await hook.unmount();
     }
   });
+  test("the list is every sub-agent however far apart, and empties on a refused read", async () => {
+    const { hook, run, view, host, agents } = await mount();
+    try {
+      host.answers[list] = ({ type, parentItemId }) => ({
+        result: parentItemId
+          ? { data: [item] }
+          : type === "subAgent"
+            ? {
+                data: [
+                  child,
+                  { ...child, itemId: "late", description: "Late", status: "completed" },
+                ],
+              }
+            : { data: [], nextCursor: "commands" },
+      });
+      await run(agents().back);
+      const names = () => view().catalog.map(({ id, status }) => [id, status]);
+      expect(names()).toEqual([
+        ["agent", "active"],
+        ["late", "completed"],
+      ]);
+      expect(view().nextCursor).toBeUndefined();
+      await run(agents().refresh);
+      expect(names()).toHaveLength(2);
+      host.answers[list] = () => v3Error(-32010, "withdrawn");
+      await run(agents().refresh);
+      const last = agents().view;
+      expect(last?.kind === "session" ? last.catalog : []).toEqual([]);
+    } finally {
+      await hook.unmount();
+    }
+  });
   for (const action of ["guide", "stop"] as const) {
     test(
       action + " uses only the matching live attempt and ignores late or foreign replies",
@@ -8027,6 +8088,49 @@ describe("versioned remote Goal controls", () => {
       expect(
         sent().filter((event) => ["goal.update", "goal.clear", "goal.extend"].includes(event.type)),
       ).toEqual([]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("an unanswered extension is asked for again under the same operation", async () => {
+    const { hook, ws, sent, progress } = await goalFixture(true);
+    const operations = () =>
+      sent().flatMap((e) => (e.type === "goal.extend" ? [e.operationId] : []));
+    const extend = () =>
+      act(async () => {
+        hook.result.current.app.extendGoal("goal-session");
+        await flushMicrotasks();
+      });
+    const answer = (ok: boolean) =>
+      act(async () => {
+        const { requestId } = sent().findLast((e) => e.type === "goal.extend")!;
+        ws.message({ type: "goal.extended", sessionId: "goal-session", requestId, ok });
+        await flushMicrotasks();
+      });
+    const snapshot = () =>
+      act(async () => {
+        const read = sent().findLast((e) => e.type === "goal.get")!;
+        ws.message({
+          type: "goal.state", sessionId: "goal-session", requestId: read.requestId, ok: true,
+          goal: { objective: "goal", goalId: "goal", revision: 1, paused: false },
+        });
+        await flushMicrotasks();
+      });
+    try {
+      await progress(1, "running");
+      await snapshot();
+      await extend();
+      // The Host answers a control it lost track of with a failure.
+      await answer(false);
+      await snapshot();
+      await extend();
+      await answer(true);
+      await extend();
+      const [first, again, next] = operations();
+      expect(first).toBeString();
+      expect(again).toBe(first);
+      expect(next).not.toBe(first);
     } finally {
       await hook.unmount();
     }

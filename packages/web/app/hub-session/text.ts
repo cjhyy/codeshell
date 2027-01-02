@@ -4,6 +4,16 @@ import { useWebsiteLanguage } from "../website-language.js";
 
 const messages = {
   incomingTask: ["转入的任务", "Incoming task"],
+  approved: ["已批准", "Approved"],
+  denied: ["已拒绝", "Denied"],
+  expired: ["已过期", "Expired"],
+  cancelled: ["已取消", "Cancelled"],
+  desktop: ["电脑", "Computer"],
+  mobile: ["手机", "Phone"],
+  hub: ["网页", "Web"],
+  tui: ["终端", "Terminal"],
+  im: ["聊天软件", "Chat app"],
+  other: ["其他设备", "Another device"],
   quickChat: ["快聊", "Quick chat"],
   quickPrivacy: [
     "快聊会读取主会话已完成的内容，使用相同的模型和权限。问答会临时保存，能访问主会话的其他设备也可以打开。最后一个视图关闭后会清除快聊。",

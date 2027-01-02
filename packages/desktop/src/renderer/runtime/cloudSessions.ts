@@ -4,7 +4,21 @@ import {
   type Receiver,
   type SessionTransport,
 } from "@cjhyy/code-shell-session-client";
-import type { CloudEnvironmentApi, CloudEnvironmentEvent } from "../../shared/cloud-environment";
+import {
+  cloudResult,
+  type CloudEnvironmentApi,
+  type CloudEnvironmentBridge,
+  type CloudEnvironmentEvent,
+} from "../../shared/cloud-environment";
+
+/** The preload's calls with their failure details restored on this side of the bridge. */
+export function cloudEnvironment(bridge: CloudEnvironmentBridge): CloudEnvironmentApi {
+  return {
+    ...bridge,
+    connect: async (input) => cloudResult(await bridge.connect(input)),
+    request: async (input) => cloudResult(await bridge.request(input)),
+  };
+}
 
 /** Notices of the Hub's session protocol, as forwarded by Main. */
 export function isCloudSessionNotice(method: string): boolean {
@@ -49,13 +63,20 @@ export class CloudSessions {
         };
       },
       async request(method, params) {
-        // Errors keep their JSON-RPC `code` (and Main's delivery `kind`).
-        return (await api.request({
-          connectionId,
-          method,
-          params: params as Record<string, unknown>,
-          link,
-        })) as never;
+        // Errors keep their JSON-RPC `code` and the Hub's `delivery`. Main also
+        // knows when it never wrote the request to the socket.
+        try {
+          return (await api.request({
+            connectionId,
+            method,
+            params: params as Record<string, unknown>,
+            link,
+          })) as never;
+        } catch (cause) {
+          if (cause instanceof Error && "kind" in cause && cause.kind === "not-sent")
+            throw Object.assign(cause, { delivery: "not_sent" });
+          throw cause;
+        }
       },
     };
     const hello = this.client.connect(transport, this.access);

@@ -172,6 +172,8 @@ export type MobileComposerCatalog = {
   >;
   target: MobileComposerTarget;
   approval?: MobileComposerApproval;
+  /** Why the selected Session offers no `approval` to change right now. */
+  approvalBlocked?: "desktopOnly" | "busy";
   commands?: Array<{
     command: string;
     name: string;
@@ -320,6 +322,8 @@ export type MobileClientEvent =
       addTokenBudget?: number;
       addTimeBudgetMs?: number;
       addStopBlocks?: number;
+      /** Unique per user request; asking again with it never extends twice. */
+      operationId?: string;
     }
   | { type: "goal.get"; sessionId: string; requestId: string }
   | {
@@ -479,6 +483,8 @@ export interface MobileTurnQueueEntry {
   status: MobileTurnQueueEntryStatus;
   held?: "access_removed";
   copyable?: true;
+  /** `insert`: the running turn reads it next. `window`: the computer must open a window first. */
+  wait?: "insert" | "window";
   /** Session queue actions available after a handoff ended. */
   removable?: true;
   retryable?: true;

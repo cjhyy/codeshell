@@ -15,6 +15,8 @@ export interface PendingApproval {
   /** Set for cc-room (external claude CLI) approvals — routes the response via
    *  respondCcApproval(roomId, …) instead of the session approval path. */
   roomId?: string;
+  /** Where the Host records this request, when it said so. */
+  item?: { turnId: string; itemId: string };
   /** Kept on screen from before a disconnect. It cannot be answered until the
    *  Host confirms that it is still waiting. */
   offline?: boolean;

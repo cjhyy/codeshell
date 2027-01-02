@@ -402,6 +402,8 @@ export class TurnLoop {
    * being re-emitted every turn while still within the approach threshold.
    */
   private approachAnnounced = false;
+  /** Extensions this run already took. A lost answer makes the user ask again. */
+  private readonly extensions = new Set<string>();
   /** Latest coalesced Goal edit/resume reminder, consumed at a safe point. */
   private pendingGoalControlMessage: { goalId?: string; revision?: number; text: string } | null =
     null;
@@ -483,6 +485,11 @@ export class TurnLoop {
     timeBudgetMs?: number;
     maxStopBlocks: number;
   } {
+    const { operationId } = opts;
+    if (operationId !== undefined) {
+      if (this.extensions.has(operationId)) return this.extend({});
+      this.extensions.add(operationId);
+    }
     const previousMaxTurns = this.config.maxTurns;
     const previousTokenBudget = this.goalTracker?.goal.tokenBudget;
     const previousTimeBudgetMs = this.goalTracker?.goal.timeBudgetMs;

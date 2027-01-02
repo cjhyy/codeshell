@@ -5,7 +5,7 @@ import {
   type SessionV3Params,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import type { Notice, Receiver, SessionTransport } from "../../src/session/client.js";
+import { inputNotSent, type Notice, type Receiver, type SessionTransport } from "../../src/session/client.js";
 import { ProtocolRequestError, type ProtocolClient } from "../protocol.js";
 
 /** A Host reply with its numeric JSON-RPC code, or a malformed one (-32603). */
@@ -13,7 +13,7 @@ export class HubSessionError extends Error {
   constructor(
     message: string,
     readonly code: number,
-    readonly delivery?: "not_sent",
+    readonly delivery?: "not_sent" | "unknown",
   ) {
     super(message);
   }
@@ -96,11 +96,8 @@ export function hubAccessRefused(error: unknown) {
   return error instanceof Error && (error as { code?: unknown }).code === -32010;
 }
 
-/** Whether the Hub registered nothing, so the input may be sent again safely.
- * A Hub that only failed (-32000), or a reply that cannot be read (-32603), proves
- * nothing: the receipt decides. */
+/** Whether the Hub registered nothing, so the input may be sent again safely. */
 export function hubNotSent(error: unknown) {
-  if (error instanceof HubSessionError)
-    return error.delivery === "not_sent" || (error.code !== -32000 && error.code !== -32603);
+  if (error instanceof HubSessionError) return inputNotSent(error);
   return error instanceof ProtocolRequestError && error.kind === "not-sent";
 }

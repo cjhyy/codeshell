@@ -231,6 +231,39 @@ test.each(["close", "replace", "revoke"])("queue settlement stays on the origina
   client.dispose();
 });
 
+const queueFields = ["waitInfo", "dispatchInfo", "accessInfo"] as const;
+test.each([3, 2, 1, 0])(
+  "a queue works with a Host that knows %i of its optional fields",
+  async (known) => {
+    const wire = new Wire();
+    const client = await setup(wire);
+    const method = "sessions/queue";
+    const understood = queueFields.slice(queueFields.length - known);
+    wire.handlers[method] = (params) => {
+      const unknown = queueFields.some((field) => params[field] && !understood.includes(field));
+      if (unknown || (params.action.deliver && known < 3)) throw error(-32602);
+      return {
+        ...address,
+        version: 1,
+        generation: "g",
+        paused: false,
+        items: [],
+        ...Object.fromEntries(understood.map((field) => [field, 1])),
+      };
+    };
+    const queue = new SessionQueue(client, "s", () => {});
+    await queue.refresh();
+    const before = wire.requests(method).length;
+    const item = { id: "a", inputId: "a", text: "a" };
+    await queue.enqueue(item, undefined, false, "current");
+    // Once read, the Host is asked only what it understands, and only once.
+    const sent = wire.requests(method).slice(before);
+    expect(sent.map(({ action }) => action.deliver)).toEqual([known === 3 ? "current" : undefined]);
+    queue.close();
+    client.dispose();
+  },
+);
+
 test("runtime capabilities cannot cross a replaced connection or revoked binding", async () => {
   const w = new Wire();
   const c = await setup(w);

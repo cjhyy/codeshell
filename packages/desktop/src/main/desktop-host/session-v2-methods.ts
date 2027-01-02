@@ -108,7 +108,14 @@ export interface SessionReadAuthority {
 
 export type InputReservation =
   | { kind: "reserved"; token: string }
-  | { kind: "existing"; token: string; turnId: string | null; rejection: string | null }
+  | {
+      kind: "existing";
+      token: string;
+      turnId: string | null;
+      rejection: string | null;
+      /** The input this one was combined into. Its record is the evidence. */
+      carrier?: Pick<SessionInputKey, "operationId" | "inputId">;
+    }
   | { kind: "missing" | "conflict" };
 
 export type MobileDraftRoot = {
@@ -730,7 +737,10 @@ export function sessionV2Methods(
     if (!("token" in record)) return { ...key, status: "unknown" };
     const turnId =
       (record.kind === "existing" && record.turnId) ||
-      (await storage.inputEvidence(key, record.token));
+      (await storage.inputEvidence(
+        { ...key, ...("carrier" in record && record.carrier) },
+        record.token,
+      ));
     return turnId ? { ...key, status: "accepted", turnId } : { ...key, status: "unknown" };
   }
 

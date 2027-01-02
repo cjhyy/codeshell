@@ -63,6 +63,8 @@ export type DirectoryView = DirectoryCandidate & {
   pendingQuestions: number;
   pendingApprovals: number;
   running?: boolean;
+  /** Its runtime starts only from an open window of this computer, and none is. */
+  needsWindow?: boolean;
   /** An idle worker confirmed this particular persisted run did not survive. */
   idleRunId?: string | null;
   link?: SessionDirectoryEntry["link"];
@@ -497,7 +499,7 @@ export class SessionDirectoryQuery {
           const state = this.current(found.row);
           return !!state && activeGoalStatus(state.goalLifecycle) === null;
         },
-        ownership,
+        ownership && { ...ownership, needsWindow: view.needsWindow },
         permit,
       );
     }
@@ -729,9 +731,13 @@ export class SessionDirectoryQuery {
                     json_extract(q.entries, '$[0].grant') AS grant
              FROM session_turn_queue q JOIN registered_sessions r USING(sessionId, incarnation)
              WHERE q.paused = 0 AND json_valid(q.entries)
+               AND q.entries <> '[]'
                AND json_type(q.entries, '$[0].dispatchId') = 'text'
                AND json_extract(q.entries, '$[0].held') IS NULL
                AND (json_extract(q.entries, '$[0].status') = 'queued' OR EXISTS (
+                 SELECT 1 FROM json_each(q.entries) e
+                 WHERE json_extract(e.value, '$.deliver') = 'current'
+                   AND json_extract(e.value, '$.status') = 'queued') OR EXISTS (
                  SELECT 1 FROM session_inputs i
                  WHERE i.sessionId = q.sessionId AND i.incarnation = q.incarnation
                    AND i.inputId = json_extract(q.entries, '$[0].inputId')

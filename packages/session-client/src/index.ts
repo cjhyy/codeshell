@@ -22,11 +22,14 @@ export { teamMessagePreview } from "./chat-preview.js";
 import { Directory, type DirectoryOptions, type DirectoryView } from "./directory.js";
 import { Session, readSessionRow, type SessionView } from "./session.js";
 import { Inputs } from "./inputs.js";
+import { readDecision, type DecisionState } from "./decisions.js";
 import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import { address, type History, turnOrder } from "./history.js";
 import type { QueueAction, QueueSnapshot } from "./queue.js";
 import { RevokedSessions } from "./revoked.js";
-export { sessionStopTarget } from "./stop.js";
+import { sessionStopTarget, stopOutcome, type StopOutcome } from "./stop.js";
+export { sessionStopTarget, type StopOutcome } from "./stop.js";
+export { inputNotSent } from "./inputs.js";
 export { sessionApproval, approvalRouteKey, approvalMatchesRoute, type ApprovalRoute, type SessionApprovalAnswer } from "./approvals.js";
 import { TeamRuns, type KnownTeamRun } from "./team-run.js";
 export { TeamRunWatch, type KnownTeamRun } from "./team-run.js";
@@ -77,6 +80,14 @@ export { SessionLifecycle } from "./lifecycle.js";
 export { SessionInputFeatures } from "./input-features.js";
 export { RevokedSessions } from "./revoked.js";
 export type { OptimisticInput } from "./inputs.js";
+export {
+  subAgentState,
+  subAgentStates,
+  type SubAgentItem,
+  type SubAgentList,
+  type SubAgentState,
+} from "./sub-agents.js";
+export { decisionUnconfirmed, type DecisionState } from "./decisions.js";
 export type { ClientOptions, Receiver, SessionTransport, Notice, Hello } from "./protocol.js";
 
 type Write = "session-v2/sessions/updateSettings" | "session-v2/sessions/updateMeta";
@@ -608,6 +619,7 @@ export class SessionClient {
 
   private queueDispatch = new WeakSet<Connection>();
   private queueAccess = new WeakSet<Connection>();
+  private queueWait = new WeakSet<Connection>();
   /** `resend` marks an enqueue as a person sending a missing input again. */
   async queue(sessionId: string, action: QueueAction, resend = false): Promise<QueueSnapshot> {
     const c = this.connection();
@@ -621,6 +633,7 @@ export class SessionClient {
         ...request,
         ...((action.kind === "read" || this.queueDispatch.has(c)) && { dispatchInfo: 1 as const }),
         ...((action.kind === "read" || this.queueAccess.has(c)) && { accessInfo: 1 as const }),
+        ...((action.kind === "read" || this.queueWait.has(c)) && { waitInfo: 1 as const }),
       });
     } catch (error) {
       if (
@@ -629,15 +642,25 @@ export class SessionClient {
         (error as { code?: number })?.code !== -32602
       )
         throw error;
-      try {
-        result = await c.wire.request("session-v2/sessions/queue", { ...request, accessInfo: 1 });
-      } catch (legacy) {
-        if (c !== this.link || (legacy as { code?: number })?.code !== -32602) throw legacy;
-        result = await c.wire.request("session-v2/sessions/queue", request);
+      // What each older Host knew, newest first.
+      const known = [{ dispatchInfo: 1, accessInfo: 1 }, { accessInfo: 1 }, {}] as const;
+      for (let n = 0; ; n++) {
+        try {
+          result = await c.wire.request("session-v2/sessions/queue", { ...request, ...known[n] });
+          break;
+        } catch (legacy) {
+          if (
+            n === known.length - 1 ||
+            c !== this.link ||
+            (legacy as { code?: number })?.code !== -32602
+          )
+            throw legacy;
+        }
       }
     }
     if (result.dispatchInfo === 1) this.queueDispatch.add(c);
     if (result.accessInfo === 1) this.queueAccess.add(c);
+    if (result.waitInfo === 1) this.queueWait.add(c);
     check(
       c === this.link &&
         !this.isRevoked(sessionId) &&
@@ -686,6 +709,37 @@ export class SessionClient {
         "Unexpected append turn",
       );
     return reply;
+  }
+
+  /** What became of an answer that got no reply, or of a request that disappeared. */
+  async decision(
+    sessionId: string,
+    request: Parameters<typeof readDecision>[1],
+  ): Promise<DecisionState> {
+    const c = this.connection();
+    const view = this.sessions.get(sessionId);
+    check(view && !this.blocked.has(sessionId), "Session is not open");
+    const result = await readDecision(view, request);
+    check(c === this.link && this.sessions.get(sessionId) === view, "Session binding changed");
+    return result;
+  }
+
+  /** Stop the turn on screen, or the one this window's accepted input started. */
+  async stopTurn(sessionId: string, acceptedTurnId?: string): Promise<StopOutcome> {
+    const view = this.current;
+    const target = sessionStopTarget(
+      sessionId,
+      this.selectedSessionId,
+      view?.state.turns.at(-1),
+      acceptedTurnId,
+    );
+    if (!target) {
+      if (view && this.selectedSessionId === sessionId) void view.refresh().catch(() => {});
+      return "stale";
+    }
+    return stopOutcome(
+      await this.control(sessionId, { kind: "stop", expectedRunId: target.expectedRunId }),
+    );
   }
 
   /**
@@ -1096,6 +1150,10 @@ export class SessionClient {
   retryInput(key: SessionInputKey): SessionInput | undefined {
     if (this.hello?.hostId === key.hostId && !this.blocked.has(key.sessionId))
       return this.inputs.retry(key);
+  }
+  /** The person took back a message the Host has no record of. */
+  withdrawInput(key: SessionInputKey): boolean {
+    return this.inputs.withdraw(key);
   }
   stageInput(p: SessionInput) {
     this.inScope(p.projectId);

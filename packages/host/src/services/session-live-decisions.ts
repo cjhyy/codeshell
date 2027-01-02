@@ -40,18 +40,26 @@ export type LiveDecision = {
   asynchronous?: boolean;
 };
 
-/** What is written when the waiting side is gone and nothing else ended the request. */
+/** The event that completes a recorded request in its Session's history. */
 export type DecisionTerminalEvent =
   | {
       type: "approval_resolved";
       requestId: string;
-      decision: "expired";
-      decidedBy: { kind: "host" };
+      decision: "approved" | "denied" | "expired" | "cancelled";
+      decidedBy: { kind: "host" | "timeout" } | { kind: "user"; surface: string };
       runId?: string;
     }
-  | { type: "question_closed"; requestId: string; outcome: "session_closed"; runId?: string };
+  | {
+      type: "question_closed";
+      requestId: string;
+      outcome: "cancelled" | "withdrawn" | "session_closed";
+      runId?: string;
+    };
 
-type LedgerEntry = Pick<LiveDecision, "sessionId" | "requestId" | "kind" | "runId">;
+type LedgerEntry = Pick<LiveDecision, "sessionId" | "requestId" | "kind" | "runId"> & {
+  /** The producer's own ending, when that is what could not be written. */
+  ending?: DecisionTerminalEvent;
+};
 /** Requests whose history still lacks an ending, kept across a Host restart. */
 export type DecisionLedger = { read(): string | undefined; write(text: string): void };
 
@@ -61,7 +69,9 @@ const key = (sessionId: string, requestId: string) => JSON.stringify([sessionId,
 const needsEnding = (decision: Pick<LiveDecision, "kind" | "recorded" | "asynchronous">) =>
   decision.kind === "approval" ? decision.recorded === true : decision.asynchronous === true;
 
-function terminal({ kind, requestId, runId }: LedgerEntry): DecisionTerminalEvent {
+/** Without a known ending, the waiting side is gone and nothing ended the request. */
+function terminal({ kind, requestId, runId, ending }: LedgerEntry): DecisionTerminalEvent {
+  if (ending) return ending;
   const run = runId ? { runId } : {};
   return kind === "approval"
     ? {
@@ -74,6 +84,26 @@ function terminal({ kind, requestId, runId }: LedgerEntry): DecisionTerminalEven
     : { type: "question_closed", requestId, outcome: "session_closed", ...run };
 }
 
+const DECISIONS = ["approved", "denied", "expired", "cancelled"];
+const OUTCOMES = ["withdrawn", "cancelled", "session_closed"];
+/** A producer's ending of exactly this request, or nothing. */
+function endingOf(
+  value: unknown,
+  kind: LiveDecision["kind"],
+  requestId: string,
+): DecisionTerminalEvent | undefined {
+  const event = value as Record<string, unknown> | null | undefined;
+  if (!event || typeof event !== "object" || event.requestId !== requestId) return undefined;
+  const known =
+    kind === "approval"
+      ? event.type === "approval_resolved" &&
+        DECISIONS.includes(event.decision as string) &&
+        !!event.decidedBy &&
+        typeof event.decidedBy === "object"
+      : event.type === "question_closed" && OUTCOMES.includes(event.outcome as string);
+  return known ? (event as DecisionTerminalEvent) : undefined;
+}
+
 function parseLedger(text: string | undefined): LedgerEntry[] {
   if (!text) return [];
   let rows: unknown;
@@ -84,13 +114,18 @@ function parseLedger(text: string | undefined): LedgerEntry[] {
   }
   if (!Array.isArray(rows)) return [];
   return rows.flatMap((row): LedgerEntry[] => {
-    const { sessionId, requestId, kind, runId } = (row ?? {}) as Record<string, unknown>;
-    return typeof sessionId === "string" &&
-      typeof requestId === "string" &&
-      (kind === "approval" || kind === "question") &&
-      (runId === undefined || typeof runId === "string")
-      ? [{ sessionId, requestId, kind, ...(runId ? { runId } : {}) }]
-      : [];
+    const { sessionId, requestId, kind, runId, ending } = (row ?? {}) as Record<string, unknown>;
+    if (
+      typeof sessionId !== "string" ||
+      typeof requestId !== "string" ||
+      (kind !== "approval" && kind !== "question") ||
+      (runId !== undefined && typeof runId !== "string")
+    )
+      return [];
+    const known = endingOf(ending, kind, requestId);
+    return [
+      { sessionId, requestId, kind, ...(runId ? { runId } : {}), ...(known && { ending: known }) },
+    ];
   });
 }
 
@@ -188,6 +223,8 @@ export class SessionLiveDecisions {
     this.live.set(id, { ...decision });
     this.changed(decision.sessionId);
     if (needsEnding(decision)) {
+      // Its producer could write just now, so an earlier ending may fit too.
+      this.recover();
       const { sessionId, requestId, kind, runId } = decision;
       this.owed.set(id, { sessionId, requestId, kind, ...(runId ? { runId } : {}) });
       this.save();
@@ -231,21 +268,31 @@ export class SessionLiveDecisions {
     return { revision: this.changes, waiters: selected.map((d) => ({ ...d })), current };
   }
 
-  /** The producer ended the request and recorded that itself. Safe to repeat. */
-  settle(sessionId: string, requestId: string): boolean {
+  /**
+   * The producer ended the request. It recorded that itself, unless it hands
+   * over the ending it could not write: that one stays owed, with its real
+   * outcome, until this Host has written it. Safe to repeat.
+   */
+  settle(sessionId: string, requestId: string, unwritten?: unknown): boolean {
     const id = key(sessionId, requestId);
     const known = this.retire(id);
     if (known) this.changed(sessionId);
-    if (this.owed.delete(id)) this.save();
+    const entry = this.owed.get(id);
+    if (!entry) return known;
+    const ending = endingOf(unwritten, entry.kind, requestId);
+    // A repeated notice without the event must not drop an ending still owed.
+    if (!ending && entry.ending) return known;
+    if (ending) {
+      const owed = { ...entry, ending };
+      this.owed.set(id, owed);
+      if (!this.end(owed)) {
+        this.save();
+        return known;
+      }
+    }
+    this.owed.delete(id);
+    this.save();
     return known;
-  }
-
-  /**
-   * The request stopped waiting but its ending could not be recorded. It is no
-   * longer offered, and stays owed until `recover` writes the ending.
-   */
-  abandon(sessionId: string, requestId: string): void {
-    if (this.retire(key(sessionId, requestId))) this.changed(sessionId);
   }
 
   /** The index found where a request without an announced address was folded. */
@@ -282,7 +329,7 @@ export class SessionLiveDecisions {
    * After a restart nothing is waiting. Give every request the previous Host
    * left open its ending, once: an entry leaves the ledger only after its
    * event is written or its Session is gone, and a failed write is retried
-   * by the next call.
+   * by the next call. A newly recorded request also calls this.
    */
   recover(): void {
     let changed = false;

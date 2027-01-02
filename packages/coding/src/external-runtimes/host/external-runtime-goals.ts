@@ -98,6 +98,8 @@ export interface ExternalGoalExtension {
   addTokenBudget?: number;
   addTimeBudgetMs?: number;
   addStopBlocks?: number;
+  /** Names one request, so asking again after a lost answer adds nothing. */
+  operationId?: string;
 }
 
 export interface ExternalGoalRun {
@@ -117,6 +119,8 @@ export interface ExternalGoalRun {
   lastTurnIdle?: boolean;
   lastOutput?: string;
   stopped: boolean;
+  /** Extension requests this run already took. */
+  extensions?: Set<string>;
   /** End after the current provider turn without pausing (the user has input queued). */
   yieldRequested?: boolean;
   /** The provider was told to end its turn for the waiting input (`takeYieldNotice`). */
@@ -922,6 +926,12 @@ export class ExternalRuntimeGoals {
     }
     const run = this.runs.get(sessionId);
     if (!run || !this.isCurrent(run)) throw new Error("No active external goal run to extend");
+    const { operationId } = extension;
+    if (operationId !== undefined) {
+      const taken = (run.extensions ??= new Set());
+      if (taken.has(operationId)) extension = {};
+      taken.add(operationId);
+    }
     const add = (current: number, delta = 0) => Math.min(Number.MAX_SAFE_INTEGER, current + delta);
     // A limit the Goal never had stays absent: there is nothing to extend.
     if (run.maxTurns !== undefined) run.maxTurns = add(run.maxTurns, extension.addTurns);

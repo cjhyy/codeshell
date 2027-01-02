@@ -217,7 +217,7 @@ test("an external ending that cannot be written stops waiting and stays owed", (
   f.decisions.recover();
   expect(f.written.map(([, event]) => [event.type, event.decision])).toEqual([
     ["approval_requested", undefined],
-    ["approval_resolved", "expired"],
+    ["approval_resolved", "denied"],
   ]);
 });
 

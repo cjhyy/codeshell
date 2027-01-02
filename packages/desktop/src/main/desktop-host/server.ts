@@ -277,6 +277,10 @@ export class DesktopHostServer {
     return this.runtime.send(channel, params, ctx);
   }
 
+  runtimeCapabilities(model: string | null, cwd?: string) {
+    return this.runtime.capabilities(model, cwd);
+  }
+
   observeMobileRun(requestId: string, sessionId: string, input: MobileUserEvent): () => void {
     const run = { sessionId, shared: this.sessions.isUnowned(sessionId), input };
     this.mobileRuns.set(requestId, run);
@@ -366,6 +370,10 @@ export class DesktopHostServer {
   }
 
   /** Preserve the runtime's window for UI tools, without asking its renderer to submit. */
+  appendWork(...args: Parameters<DesktopSessionRuntime["append"]>) {
+    return this.runtime.append(...args);
+  }
+
   queueWindow(sessionId: string) {
     if (!this.sessions.allowsSessionV2Read(sessionId)) throw new HostRevokedError();
     const owner = this.sessions.owner(sessionId);

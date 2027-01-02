@@ -1,3 +1,4 @@
+import { ExternalStopUnconfirmed } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -1532,6 +1533,26 @@ test("a scoped external phone Stop passes the observed run and leaves admissions
   expect(calls).toEqual([[undefined, "phone-1", "session-1", "old"]]);
   expect(() => admission.assertCurrent()).not.toThrow();
   admission.release();
+});
+
+test("a phone Stop the runtime never confirmed is unknown, a refused one is rejected", async () => {
+  const h = createHarness({ requestedWorkspaceRoot: "/primary", lookupSession: () => undefined });
+  const statuses: string[] = [];
+  h.ctx.remote.sendToViewer = (_viewer, event) => {
+    statuses.push((event as { status: string }).status);
+    return true;
+  };
+  for (const error of [new ExternalStopUnconfirmed(Error("lost")), Error("no authority")]) {
+    h.ctx.externalCommands = {
+      observe: () => undefined, isExternal: () => true, stopScope: () => undefined,
+      stop: async () => { throw error; },
+    } as unknown as MobileExternalRuntimeCommands;
+    await handleClientEvent(h.ctx, {
+      type: "run.stop", viewerId: "tab", deviceId: "phone-1", sessionId: "session-1",
+      expectedRunId: "run", requestId: "stop",
+    });
+  }
+  expect(statuses).toEqual(["unknown", "rejected"]);
 });
 
 test("a scoped phone Stop waits for its worker and answers only its requesting viewer", async () => {

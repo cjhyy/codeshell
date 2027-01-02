@@ -14,6 +14,7 @@ const purgedTables = [
   "session_inputs",
   "session_turn_queue",
   "session_queue_keys",
+  "session_queue_merges",
   "session_settings",
   "session_meta",
   "session_meta_context",

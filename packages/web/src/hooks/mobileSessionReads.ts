@@ -869,7 +869,8 @@ export class MobileSessionReads {
     } catch (error) {
       if (errorCode(error) === sessionDirectoryChanged)
         throw new MobileModelMoved(await read().then((row) => row.model, () => null));
-      throw new MobileInputNotSent("mobile.notice.modelNotSaved");
+      // A lost answer says nothing about the write: the Session's own row does.
+      if ((await read().catch(() => undefined))?.setting !== model) throw new MobileInputNotSent("mobile.notice.modelNotSaved");
     }
     this.assertInputScope(scope);
   }
@@ -1176,6 +1177,11 @@ export class MobileSessionReads {
   listItems = (sessionId: string, parentItemId?: string, cursor?: string) => {
     if (!this.isBound(sessionId)) throw new Error("Session unavailable");
     return this.view().listItems({ parentItemId, cursor, deferOutput: true });
+  };
+
+  subAgents = (sessionId: string) => {
+    if (!this.isBound(sessionId)) throw new Error("Session unavailable");
+    return this.view().subAgents();
   };
 
   /** Load one turn's items, results deferred. */

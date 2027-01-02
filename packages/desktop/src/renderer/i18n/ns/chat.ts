@@ -218,6 +218,8 @@ export const chat = {
         attachmentsDeferred: "这条后续变更包含附件，将在当前轮结束后作为下一条消息发送。",
         attachmentsDeferredHint: "附件将在本轮结束后随这条一起发送",
         sending: "正在送达…",
+        inserting: "当前步骤结束后读取",
+        needsWindow: "打开窗口后发送",
         unconfirmed: "未确认是否送达",
         rejected: "已拒绝，未执行",
         orphaned: "送达未确认，请核对记录。移除不会撤销已执行的操作。",
@@ -667,6 +669,8 @@ export const chat = {
         attachmentsDeferredHint:
           "Attachments will be sent with this message after the current turn",
         sending: "Delivering…",
+        inserting: "Read after the current step",
+        needsWindow: "Sent once a window is open",
         unconfirmed: "Delivery not confirmed",
         rejected: "Rejected before execution",
         orphaned: "Delivery unknown. Check history. Removing this entry cannot undo an action.",

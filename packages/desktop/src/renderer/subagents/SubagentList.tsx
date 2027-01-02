@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useMemo, useState } from "react";
 import { Bot, LoaderCircle } from "lucide-react";
+import type { SubAgentState } from "@cjhyy/code-shell-session-client";
 import { cn } from "@/lib/utils";
 import { useT, type TFunction } from "../i18n/I18nProvider";
 
@@ -7,7 +8,7 @@ export interface SubagentListItem {
   id: string;
   key: string;
   title: string;
-  status: "active" | "paused" | "completed" | "failed" | "cancelled";
+  status: SubAgentState;
   startedAt?: number;
   endedAt?: number;
   updatedAt?: number;
@@ -22,10 +23,10 @@ interface Props {
 }
 
 const groups = [
+  { status: "waiting", label: "msg.agent.waiting" },
   { status: "active", label: "msg.agent.running" },
   { status: "completed", label: "msg.agent.completed" },
   { status: "failed", label: "msg.agent.failed" },
-  { status: "paused", label: "msg.agent.paused" },
   { status: "cancelled", label: "msg.agent.cancelled" },
 ] as const;
 
@@ -42,6 +43,8 @@ function avatarTone(id: string): string {
   for (let index = 0; index < id.length; index++) hash = (hash * 31 + id.charCodeAt(index)) >>> 0;
   return avatarTones[hash % avatarTones.length]!;
 }
+
+const live = (item: SubagentListItem) => item.status === "active" || item.status === "waiting";
 
 function validStamp(value?: number): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 8.64e15;
@@ -78,7 +81,7 @@ function itemTime(
   const ended = validStamp(item.endedAt) ? item.endedAt : undefined;
   const endKind = item.status === "completed" ? "completed" : "ended";
   const endLabel = item.status === "completed" ? "msg.agent.completedAt" : "msg.agent.endedAt";
-  if (item.status === "active" && started !== undefined) {
+  if (live(item) && started !== undefined) {
     const text = compactDuration(now - started);
     return {
       text,
@@ -130,11 +133,9 @@ export function SubagentList({ items, active = true, loading = false, error, onS
       }),
     [lang],
   );
-  const hasLiveElapsed = items.some(
-    (item) => item.status === "active" && validStamp(item.startedAt),
-  );
+  const hasLiveElapsed = items.some((item) => live(item) && validStamp(item.startedAt));
   const hasRelativeTime = items.some((item) => {
-    if (item.status === "active" && validStamp(item.startedAt)) return false;
+    if (live(item) && validStamp(item.startedAt)) return false;
     return validStamp(item.endedAt) || validStamp(item.updatedAt);
   });
   const interval = hasLiveElapsed ? 1000 : hasRelativeTime ? 60_000 : null;

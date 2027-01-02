@@ -1,30 +1,28 @@
 import { ipcRenderer, type IpcRendererEvent } from "electron";
 import type {
-  CloudEnvironmentApi,
+  CloudConnection,
+  CloudEnvironmentBridge,
   CloudEnvironmentEvent,
   CloudConnectionStatus,
   CloudIpcResult,
 } from "../shared/cloud-environment";
+import { cloudResult } from "../shared/cloud-environment";
 
-async function invoke<T>(method: string, input: unknown): Promise<T> {
-  const result = (await ipcRenderer.invoke(
-    `cloudEnvironment:${method}`,
-    input,
-  )) as CloudIpcResult<T>;
-  if (result.ok) return result.value;
-  throw Object.assign(new Error(result.error.message), result.error);
-}
+const attempt = <T>(method: string, input: unknown): Promise<CloudIpcResult<T>> =>
+  ipcRenderer.invoke(`cloudEnvironment:${method}`, input);
+const invoke = async <T>(method: string, input: unknown): Promise<T> =>
+  cloudResult(await attempt<T>(method, input));
 
-export const cloudEnvironmentApi: CloudEnvironmentApi = {
+export const cloudEnvironmentApi: CloudEnvironmentBridge = {
   discover: (input) => invoke("discover", input),
   login: (input) => invoke("login", input),
   listBindings: (input) => invoke("listBindings", input),
   bind: (input) => invoke("bind", input),
   select: (input) => invoke("select", input),
   getSelection: (input) => invoke("getSelection", input),
-  connect: (input) => invoke("connect", input),
+  connect: (input) => attempt<CloudConnection>("connect", input),
   start: (input) => invoke("start", input),
-  request: (input) => invoke("request", input),
+  request: (input) => attempt<unknown>("request", input),
   listSessions: (input) => invoke("listSessions", input),
   readConfiguration: (input) => invoke("readConfiguration", input),
   upload: (input) => invoke("upload", input),

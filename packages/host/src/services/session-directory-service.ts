@@ -165,6 +165,8 @@ export class SessionDirectoryService {
       request(command: DirectoryCommand): Promise<DirectoryAnswer | null | undefined>;
       repair(ids: string[]): Promise<void>;
       changed?(sessionId: string): void;
+      /** A model choice is committed. The Host lets go of a runtime it no longer names. */
+      modelSaved?(sessionId: string, model: string | undefined): Promise<void>;
       /**
        * Whether this Host is certain that it runs nothing for the Session, a run it is
        * only starting included. Without that word a Session recorded as running stays so.
@@ -739,6 +741,11 @@ export class SessionDirectoryService {
             if (change && !inspecting) {
               for (const notify of listeners.get(change.input.hostId) ?? []) notify(projectId);
               if (change.method !== "queue") this.deps.changed?.(change.input.sessionId);
+              if (change.method === "updateSettings" && change.input.model !== undefined)
+                await this.deps.modelSaved?.(
+                  sessionId,
+                  sessionV3[directoryMethods.settings].result.parse(result.result).effective.model,
+                );
             }
             if (guideRunId) {
               // The versioned write must win before an interrupt. A lost reply leaves

@@ -640,6 +640,61 @@ test.each([-32601, -32009, -32602])(
   },
 );
 
+test.each([
+  ["still waiting", true],
+  ["already handled", false],
+])("an answer without a reply stays locked until the Hub says it is %s", async (_name, waiting) => {
+  environment();
+  globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
+  const approval = { requestId: "one", request: { toolName: "Write", args: {} } };
+  let writes = 0;
+  let snapshot: string | number | undefined;
+  Socket.respond = ({ id, method }) => {
+    if (method === "agent/approve") {
+      writes++;
+      return { id, error: { code: -32000, message: "no reply", data: { delivery: "unknown" } } };
+    }
+    if (method === "serve/approval.snapshot") {
+      snapshot = id;
+      return;
+    }
+    return { id, result: { type: "sessions", data: [] } };
+  };
+  const hook = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => hook.unmount());
+  const socket = Socket.instances[0];
+  const receive = (data: object) =>
+    act(async () => {
+      socket.onmessage?.({ data: JSON.stringify(data) });
+      await flushMicrotasks();
+    });
+  await act(async () => {
+    socket.readyState = 1;
+    socket.onopen?.();
+    await flushMicrotasks();
+  });
+  await receive({ method: "agent/approvalRequest", params: approval });
+  await act(async () => {
+    const card = pendingCard(hook.result.current);
+    card.onDecide(card.payload, true);
+    await flushMicrotasks();
+  });
+  expect(pendingCard(hook.result.current).busy).toBe(true);
+  const first = snapshot;
+  // An unrelated change makes the list on its way old. A new one is asked for.
+  await receive({
+    method: "serve/approvalLease",
+    params: { requestId: "two", holderId: null, expiresAt: null },
+  });
+  await receive({ id: first, result: { approvals: [approval], leases: [] } });
+  expect(pendingCard(hook.result.current).busy).toBe(true);
+  expect(snapshot).not.toBe(first);
+  await receive({ id: snapshot, result: { approvals: waiting ? [approval] : [], leases: [] } });
+  if (waiting) expect(pendingCard(hook.result.current).busy).toBe(false);
+  else expect(hook.result.current.approvals).toEqual([]);
+  expect(writes).toBe(1);
+});
+
 test.each(["resolved", "snapshot", "submit"])(
   "delayed foreground snapshot cannot undo a newer %s on the same connection",
   async (change) => {

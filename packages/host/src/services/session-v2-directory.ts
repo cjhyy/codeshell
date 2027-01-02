@@ -1,4 +1,4 @@
-import { permitsQueuedInput } from "./session-turn-queue.js";
+import { mergedInput, permitsQueuedInput } from "./session-turn-queue.js";
 import { registerTeamRun, SessionWorkOrders } from "./session-work-orders.js";
 import { SessionCleanup } from "./session-cleanup.js";
 import { QuickChatDirectory, type QuickChatAccess, type QuickChatGrant, type QuickChatParent } from "./session-quick-chats.js";
@@ -825,8 +825,7 @@ export class SessionV2Directory {
         "session_creation_receipts",
         "session_title_attempts",
         "session_inputs",
-        "session_turn_queue",
-        "session_queue_keys",
+        "session_turn_queue", "session_queue_keys", "session_queue_merges",
         "directory_writes",
       ])
         this.db.run(`UPDATE ${table} SET incarnation=? WHERE sessionId=? AND incarnation=?`, [
@@ -1022,6 +1021,8 @@ export class SessionV2Directory {
           rejection: row.rejection,
         };
       }
+      const merged = !reserve && mergedInput(this.db, [key.sessionId, incarnation], key.inputId, principal);
+      if (merged) return merged;
       if (!reserve || digest === undefined)
         // Nothing here can confirm an input whose receipt may be lost: it stays unknown.
         return registration && receiptsLost(this.db, registration)

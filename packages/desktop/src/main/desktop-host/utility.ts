@@ -168,6 +168,7 @@ import {
   isRpcResponse,
 } from "../../shared/desktop-host-protocol.js";
 import { failedCommand } from "./revocation-log.js";
+import { RetiredRuntimes } from "./retired-runtimes.js";
 import { DesktopSessionListVisibility, unlistedSession } from "./session-list-visibility.js";
 import {
   DesktopHostServer,
@@ -514,6 +515,7 @@ const directoryService = desktopDirectoryService({
     void index.changed(id).catch(() => {});
   },
   idle: (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
+  modelSaved: (id, model) => retiredRuntimes.modelSaved(id, model),
 });
 const outputRecoveryRegistration = outputRecoveryRegistrations({
   storage, historyFence, directory: directoryService, hostId: sessionReadHostId,
@@ -567,6 +569,7 @@ const sessionReads = sessionV2Methods(
     releaseLiveWorkspace,
     reserve: reserveWorkbenchCommit,
     visibility: () => server!.sessionV2VisibilityRevision(),
+    window: id => !!server?.queueWindow(id),
     live(id) {
       return {
         ...liveDecisions.decisions.counts(id),
@@ -583,6 +586,11 @@ const sessionReads = sessionV2Methods(
 const queues = desktopQueues({
   service: directoryService, sessions: sessionReads, hostId: sessionReadHostId, admit: admitLocalRun,
   window: id => server?.queueWindow(id), worker: () => worker,
+  running(id) {
+    const view = runtimeControl?.view(id);
+    return view?.live ? (view.runActive ? view.runId ?? undefined : undefined) : runOperations.currentRun(id);
+  },
+  append: (...args) => server!.appendWork(...args),
   notify: event => im?.notifyBoundInput(event) ?? Promise.reject(Error("IM gateway is not ready")),
   idle: id => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
   authority: {
@@ -610,6 +618,10 @@ const business = new HostBusinessCalls({
       if (!staged) throw Error("手机会话草稿已失效。");
     }
     return admission;
+  },
+  "session/runtimeCapabilities": ({ model, cwd }) => {
+    if (!server) throw Error("Session Host unavailable");
+    return server.runtimeCapabilities(model, cwd);
   },
   "session/confirmPermission": async (input) => {
     if (!await sessionIdle(input.sessionId, { runs: runOperations, runtimes: runtimeControl, worker }))
@@ -846,6 +858,11 @@ const runtimePorts = new HostedExternalRuntimePorts(() => output.drain(), histor
 
 const runtimeScopes = new HostedExternalRuntimeScopes(runtimePorts, () => output.drain(), hostRuntimePath.ready);
 let runtimeControl: ReturnType<typeof serveExternalRuntimeControl> | undefined;
+const retiredRuntimes = new RetiredRuntimes({
+  view: id => runtimeControl?.view(id),
+  stop: async id => runtimeControl?.stop(id),
+  failed: (id, error) => console.warn("[Desktop Host] external runtime kept running after a model switch", id, error),
+});
 
 parent.on("message", ({ data, ports }) => {
   if (stopping) {
@@ -945,6 +962,7 @@ parent.on("message", ({ data, ports }) => {
         observe: observeBackgroundWorkChange,
       }, sessionReads);
       runtimeControl = connection;
+      connection.subscribeViews(id => void retiredRuntimes.changed(id));
       const retire = () => { if (runtimeControl === connection) runtimeControl = undefined; };
       void connection.closed.then(retire, retire);
     }
@@ -1248,7 +1266,7 @@ parent.on("message", ({ data, ports }) => {
       runtimeBindings(sessionReadHostId, (options) => catalog.list(options), runtimeDirectory,
         externalRuntimeEnabled, id => runtimeControl?.view(id),
         (id, caller, input) => runtimeControl?.append(id, caller, input) ?? Promise.resolve("stale"),
-        sessionVisibility),
+        sessionVisibility, (id, withdrawn) => directoryService.decideQueue(id, { withdrawn })),
     );
     // The Host-owned no-repo root is the unassigned project's only grant. Make
     // it before reporting ready, so a first read waits for it instead of

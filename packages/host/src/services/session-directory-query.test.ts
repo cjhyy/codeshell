@@ -1,4 +1,4 @@
-import { SessionQueueDispatcher } from "./session-queue-dispatch.js";
+import { SessionQueueDispatcher, type QueueDispatchPort } from "./session-queue-dispatch.js";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import {
@@ -2473,6 +2473,70 @@ test("concurrent guides of the same revision interrupt once and preserve ordered
   ]);
 });
 
+test("an input combined into another by a guide follows that input's receipt", async () => {
+  const f = queuedSession("merged-receipt");
+  f.start(f.address.sessionId, "desktop");
+  f.auth.interrupt = async () => true;
+  const receipt = (id: string, principal = f.auth.principal) => {
+    const key = { ...f.address, projectId: "a", inputId: id, operationId: id };
+    return f.store.inputReservation(key, ["r"], principal);
+  };
+  for (const id of ["a", "b"]) await f.add(id);
+  expect(receipt("b")?.kind).toBe("missing");
+  await f.edit({ kind: "guide", expectedRunId: "run" });
+  expect((await f.read()).items.map((i) => i.id)).toEqual(["a"]);
+  // B will run as part of A. "missing" would invite its sender to send it again.
+  expect(receipt("b")).toMatchObject({ kind: "existing", turnId: null, rejection: null });
+  expect(receipt("b", "someone-else")?.kind).toBe("conflict");
+  // The target itself is still answered from the queue, as before.
+  expect(receipt("a")?.kind).toBe("missing");
+  // A second guide can fold the survivor again.
+  await f.edit({ kind: "enqueue", guideRunId: "run", item: { id: "c", inputId: "c", text: "c" } })
+    .catch(() => undefined);
+  f.reopen();
+  expect(receipt("b")).toMatchObject({ kind: "existing", turnId: null, rejection: null });
+  const key = { ...f.address, projectId: "a", inputId: "a", operationId: "a" };
+  const claim = f.db.get<{ entries: string }>(
+    "SELECT entries FROM session_turn_queue WHERE sessionId=?", [f.address.sessionId],
+  );
+  expect(JSON.parse(claim!.entries)).toHaveLength(1);
+  f.db.run(
+    "INSERT INTO session_inputs SELECT sessionId, 'a', 'a', ?, 'd', 'token-a', incarnation, 'turn-a', NULL FROM registered_sessions WHERE sessionId=?",
+    [f.auth.principal, key.sessionId],
+  );
+  expect((await f.read()).items).toEqual([]);
+  expect(receipt("b")).toMatchObject({ kind: "existing", turnId: "turn-a" });
+});
+
+test("a combined input is missing again once its queued message was removed", async () => {
+  const f = queuedSession("merged-removed");
+  f.start(f.address.sessionId, "desktop");
+  f.auth.interrupt = async () => true;
+  for (const id of ["a", "b"]) await f.add(id);
+  await f.edit({ kind: "guide", expectedRunId: "run" });
+  await f.edit({ kind: "cancel", id: "a" });
+  const key = { ...f.address, projectId: "a", inputId: "b", operationId: "b" };
+  expect(f.store.inputReservation(key, ["r"], f.auth.principal)?.kind).toBe("missing");
+});
+
+test("a combined input follows a rejected message that was sent again under a new key", async () => {
+  const f = queuedSession("merged-retry");
+  f.start(f.address.sessionId, "desktop");
+  f.auth.interrupt = async () => true;
+  for (const id of ["a", "b"]) await f.add(id);
+  await f.edit({ kind: "guide", expectedRunId: "run" });
+  f.db.run(
+    "INSERT INTO session_inputs SELECT sessionId, 'a', 'a', ?, 'd', 'token-a', incarnation, NULL, 'refused' FROM registered_sessions WHERE sessionId=?",
+    [f.auth.principal, f.address.sessionId],
+  );
+  const key = { ...f.address, projectId: "a", inputId: "b", operationId: "b" };
+  const receipt = () => f.store.inputReservation(key, ["r"], f.auth.principal);
+  expect((await f.read()).items).toMatchObject([{ id: "a", status: "rejected" }]);
+  expect(receipt()).toMatchObject({ kind: "existing", rejection: "refused" });
+  await f.edit({ kind: "retry", id: "a" });
+  expect(receipt()).toMatchObject({ kind: "existing", turnId: null, rejection: null });
+});
+
 test("guide waits for unread evidence before merging an offered desktop message", async () => {
   const f = queuedSession("offer-guide");
   const { sessionId } = f.address;
@@ -2586,6 +2650,163 @@ test("a lost interrupt reply leaves one recoverable input and cannot trigger a s
   await expect(f.edit(action)).rejects.toBeDefined();
   expect((await f.read()).items).toMatchObject([{ id: "next", status: "queued" }]);
   expect(interrupts).toBe(1);
+});
+
+/** A desktop Session whose dispatcher can hand messages to the turn that is running. */
+function runningQueue(append: NonNullable<QueueDispatchPort["append"]>) {
+  const f = queuedSession("running");
+  const host = new AbortController();
+  const sender = {
+    ...f.auth,
+    dispatchId: "desktop",
+    hostClaim: true as const,
+    connection: host.signal,
+  };
+  const owner = { ...f.auth, dispatchId: "desktop" };
+  const state = { runId: "run" as string | undefined, sent: [] as string[] };
+  const dispatcher = () =>
+    new SessionQueueDispatcher({
+      heads: () => f.service.dispatchHeads(),
+      authorize: async () => ({
+        queue: async (action) =>
+          sessionV3[methods.queue].result.parse(
+            await f.service.read(methods.queue, { ...f.address, action, waitInfo: 1 }, sender),
+          ),
+        running: () => state.runId,
+        append,
+        async submit(item) {
+          state.sent.push(item.inputId);
+          return "accepted";
+        },
+      }),
+    });
+  const add = async (id: string, extra: object = { deliver: "current" }) =>
+    f.request(
+      {
+        kind: "enqueue",
+        generation: (await f.read()).generation,
+        item: { id, inputId: id, text: id },
+        ...extra,
+      },
+      owner,
+    );
+  const shown = async () =>
+    sessionV3[methods.queue].result.parse(
+      await f.service.read(
+        methods.queue,
+        { ...f.address, action: { kind: "read" }, waitInfo: 1 },
+        owner,
+      ),
+    );
+  const pass = async (service: SessionQueueDispatcher) => {
+    for (const head of await f.service.dispatchHeads()) await service.dispatch(head).catch(() => {});
+  };
+  return { f, host, state, dispatcher, add, shown, pass };
+}
+
+test("the running turn gets each message once, in order, and one for a later turn holds the rest", async () => {
+  const offered: [string, boolean][] = [];
+  const q = runningQueue(async ({ id }, _run, queueOnly) => {
+    offered.push([id, queueOnly]);
+    return queueOnly ? "queued" : "pending";
+  });
+  await q.add("a");
+  await q.add("b");
+  await q.add("later", {});
+  await q.add("c");
+  const service = q.dispatcher();
+  await q.pass(service);
+  await q.pass(service);
+  expect(offered).toEqual([
+    ["a", false],
+    ["b", false],
+    ["later", true],
+    ["c", true],
+  ]);
+  expect((await q.shown()).items.map(({ id, status, wait }) => [id, status, wait])).toEqual([
+    ["a", "unconfirmed", "insert"],
+    ["b", "unconfirmed", "insert"],
+    ["later", "queued", undefined],
+    ["c", "queued", undefined],
+  ]);
+  // Without asking, an older client is told nothing it does not know.
+  expect(JSON.stringify(await q.f.read())).not.toMatch(/"wait"|"deliver"/);
+  // The turn ends without reading "b": it goes first as a turn of its own.
+  await q.f.service.decideQueue("running", { unread: [{ id: "b", clientMessageId: "b" }] });
+  q.state.runId = undefined;
+  await q.pass(service);
+  expect(q.state.sent).toEqual([]);
+  await q.f.edit({ kind: "cancel", id: "a" }).catch(() => {});
+  service.close();
+});
+
+test.each(["unknown", "stale", "unsupported", "inserted"] as const)(
+  "a turn that answers %s neither loses nor repeats the message",
+  async (answer) => {
+    let offers = 0;
+    const q = runningQueue(async () => {
+      offers++;
+      return answer;
+    });
+    await q.add("a");
+    const service = q.dispatcher();
+    await q.pass(service);
+    await q.pass(service);
+    expect(offers).toBe(1);
+    const left = (await q.shown()).items.map((item) => item.status);
+    expect(left).toEqual(answer === "inserted" ? [] : [answer === "unknown" ? "unconfirmed" : "queued"]);
+    q.state.runId = undefined;
+    await q.pass(service);
+    expect(q.state.sent).toEqual(answer === "stale" || answer === "unsupported" ? ["a"] : []);
+    service.close();
+  },
+);
+
+test("a Host that stops between the claim and the answer never delivers the message again", async () => {
+  let lost!: () => void;
+  const q = runningQueue(() => new Promise((_, reject) => (lost = () => reject(Error("gone")))));
+  await q.add("a");
+  const service = q.dispatcher();
+  const passing = q.pass(service);
+  while (!lost) await new Promise((resolve) => setTimeout(resolve, 1));
+  q.host.abort();
+  q.f.reopen();
+  expect((await q.shown()).items[0]).toMatchObject({ status: "unconfirmed", removable: true });
+  const next = q.dispatcher();
+  await q.pass(next);
+  q.state.runId = undefined;
+  await q.pass(next);
+  expect(q.state.sent).toEqual([]);
+  lost();
+  await passing;
+  next.close();
+  service.close();
+});
+
+test("a message taken back from the running turn leaves the queue, and only that one", async () => {
+  const q = runningQueue(async () => "pending");
+  await q.add("a");
+  await q.add("b");
+  const service = q.dispatcher();
+  await q.pass(service);
+  await q.f.service.decideQueue("running", { withdrawn: "other" });
+  await q.f.service.decideQueue("running", { withdrawn: "a" });
+  expect((await q.shown()).items.map((item) => item.id)).toEqual(["b"]);
+  // A turn that broke off says nothing about what it held. After a while the person decides.
+  q.state.runId = undefined;
+  for (let n = 0; n < 5; n++) await service.scan();
+  expect((await q.shown()).items[0]).toMatchObject({ status: "unconfirmed", removable: true });
+  service.close();
+});
+
+test("a message stored before the Host sent them is adopted by its own sender's next read", async () => {
+  const f = queuedSession("adopted");
+  await f.add("old");
+  expect(await f.service.dispatchHeads()).toEqual([]);
+  await f.read({ ...f.auth, principal: "mobile:other", dispatchId: "mobile:other" });
+  expect(await f.service.dispatchHeads()).toEqual([]);
+  await f.read({ ...f.auth, dispatchId: "desktop" });
+  expect(await f.service.dispatchHeads()).toMatchObject([{ dispatchId: "desktop" }]);
 });
 
 function offlineQueue(principal: string) {

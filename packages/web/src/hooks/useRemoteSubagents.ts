@@ -7,14 +7,14 @@ import type {
 } from "@cjhyy/code-shell-core/session-v2";
 import { errorCode, type MobileSessionReads, type WorkSelection } from "./mobileSessionReads.js";
 import type { ChatItem } from "../lib/streamReducer.js";
+import { subAgentState, type SubAgentState } from "../session/client.js";
 
-/** Desktop's subagent list groups, in its order. */
-export type SubagentStatus = "active" | "completed" | "failed" | "paused" | "cancelled";
+export type SubagentStatus = SubAgentState;
 export const SUBAGENT_GROUPS: ReadonlyArray<{ status: SubagentStatus; label: string }> = [
+  { status: "waiting", label: "等你处理" },
   { status: "active", label: "运行中" },
   { status: "completed", label: "已完成" },
   { status: "failed", label: "失败" },
-  { status: "paused", label: "已暂停" },
   { status: "cancelled", label: "已取消" },
 ];
 
@@ -27,7 +27,10 @@ export interface SubagentListItem {
 }
 
 type ToolRow = Extract<ChatItem, { kind: "tool" }>;
-function catalog(rows: readonly SessionItem[]): SubagentListItem[] {
+function catalog(
+  rows: readonly SessionItem[],
+  state: Parameters<typeof subAgentState>[1],
+): SubagentListItem[] {
   return rows.flatMap((row) =>
     row.type !== "subAgent"
       ? []
@@ -35,13 +38,7 @@ function catalog(rows: readonly SessionItem[]): SubagentListItem[] {
           {
             id: row.itemId,
             title: row.name || row.description || row.itemId,
-            status: row.cancelled
-              ? "cancelled"
-              : row.status === "inProgress" || row.status === "waiting"
-                ? "active"
-                : row.status === "completed"
-                  ? "completed"
-                  : "failed",
+            status: subAgentState(row, state),
           },
         ],
   );
@@ -72,6 +69,8 @@ export interface SubagentView {
   denied?: boolean;
   catalog: SubagentListItem[];
   listLoading: boolean;
+  /** More sub-agents exist than the list could read. */
+  listPartial?: boolean;
   listError?: string;
   transcript?: { items: SessionItem[] };
   nextCursor?: string;
@@ -146,6 +145,20 @@ export function useRemoteSubagents(
           setView({ ...latest, task: full });
       };
       try {
+        const state = () => reads.getSnapshot().selection?.session;
+        if (!selectedId) {
+          const { items, complete } = await reads.subAgents(parentSessionId);
+          const latest = viewRef.current;
+          if (token !== sequence.current || latest?.kind !== "session") return;
+          setView({
+            ...latest,
+            listLoading: false,
+            nextCursor: undefined,
+            catalog: catalog(items, state()),
+            listPartial: !complete,
+          });
+          return;
+        }
         const page = await reads.listItems(parentSessionId, selectedId, cursor);
         const latest = viewRef.current;
         if (token !== sequence.current || latest?.kind !== "session") return;
@@ -155,9 +168,7 @@ export function useRemoteSubagents(
           listLoading: false,
           transcriptLoading: false,
           nextCursor: page.nextCursor,
-          ...(selectedId
-            ? { transcript: { items } }
-            : { catalog: [...(cursor ? latest.catalog : []), ...catalog(page.data)] }),
+          transcript: { items },
         });
         if (latest.task && !cursor) void conclude(latest.task);
       } catch (error) {
@@ -191,7 +202,7 @@ export function useRemoteSubagents(
         trail: [],
         listLoading: false,
         transcriptLoading: false,
-        catalog: catalog(state.session?.items ?? []),
+        catalog: catalog(state.session?.items ?? [], state.session),
       });
     },
     [reads, read],
@@ -206,12 +217,15 @@ export function useRemoteSubagents(
         selectedId: id,
         task: taskOf(v.transcript?.items, id),
         trail: v.selectedId ? [...v.trail, v.selectedId] : v.trail,
-        catalog: [...v.catalog, ...catalog(v.transcript?.items ?? [])],
+        catalog: [
+          ...v.catalog,
+          ...catalog(v.transcript?.items ?? [], reads.getSnapshot().selection?.session),
+        ],
         listLoading: false,
         transcriptLoading: false,
       });
     },
-    [read],
+    [read, reads],
   );
   const openRoomAgent = useCallback(
     (roomId: string, toolId: string) => {

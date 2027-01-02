@@ -8,7 +8,7 @@ import type { PreparedOperationKey } from "./operation-key.js";
 
 type DocumentGuard = { assertCurrent(): void; release?(): void; observe?(): void; pin?(): void };
 export class HostRunOperations {
-  private readonly live = new Set<{ sessionId: string; observe(): void; close(): void }>();
+  private readonly live = new Set<{ sessionId: string; runId?: string; observe(): void; close(): void }>();
   constructor(
     private readonly storage: Promise<Pick<StateStorage, "request">>,
     private readonly key: (create: boolean) => Promise<PreparedOperationKey | null>,
@@ -18,6 +18,11 @@ export class HostRunOperations {
   isRunning(sessionId: string) {
     for (const scope of this.live) if (scope.sessionId === sessionId) return true;
     return false;
+  }
+  /** The turn this Session is running, if this Host runs it. */
+  currentRun(sessionId: string) {
+    for (const scope of this.live)
+      if (scope.sessionId === sessionId && scope.runId) return scope.runId;
   }
   /** A sub-agent's Run opens under its parent Session, whose Host authority it borrows. */
   open(sessionId: string, runId: string, isCurrent: () => boolean, parentSessionId?: string) {
@@ -49,6 +54,7 @@ export class HostRunOperations {
     let usedStorage = false;
     const scope = {
       sessionId,
+      runId: parentSessionId ? undefined : runId,
       observe: () => {
         guard.observe?.();
         check();

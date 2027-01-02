@@ -430,6 +430,8 @@ const queueAction = z.discriminatedUnion("kind", [
     item: z.strictObject(queueItem),
     priority: z.literal("goal").optional(),
     guideRunId: id.optional(),
+    /** Read by the turn that is running, where its runtime can. Absent: a turn of its own. */
+    deliver: z.literal("current").optional(),
     expected: revision.optional(),
   }),
   z.strictObject({ kind: z.literal("guide"), ...queueFence, expectedRunId: id }),
@@ -457,6 +459,7 @@ const queueAction = z.discriminatedUnion("kind", [
 const queueSnapshot = z.strictObject({
   dispatchInfo: z.literal(1).optional(),
   hostDispatch: z.literal(true).optional(),
+  waitInfo: z.literal(1).optional(),
   hostId: id,
   sessionId: id,
   generation: id,
@@ -479,6 +482,10 @@ const queueSnapshot = z.strictObject({
         retryable: z.literal(true).optional(),
         held: z.literal("access_removed").optional(),
         copyable: z.literal(true).optional(),
+        deliver: z.literal("current").optional(),
+        /** `insert`: the running turn has it and reads it at its next step.
+         * `window`: its runtime starts only from an open window of the computer. */
+        wait: z.enum(["insert", "window"]).optional(),
       }),
     )
     .max(20),
@@ -526,6 +533,7 @@ const control = z.discriminatedUnion("kind", [
     addTokenBudget: revision.optional(),
     addTimeBudgetMs: revision.optional(),
     addStopBlocks: revision.optional(),
+    operationId: operationKey.optional(),
   }),
 ]);
 const controlResult = z.discriminatedUnion("kind", [
@@ -650,6 +658,7 @@ export const sessionV3 = {
       sessionId: id,
       accessInfo: z.literal(1).optional(),
       dispatchInfo: z.literal(1).optional(),
+      waitInfo: z.literal(1).optional(),
       action: queueAction,
     }),
     result: queueSnapshot,

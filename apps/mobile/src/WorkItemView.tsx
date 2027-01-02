@@ -157,6 +157,11 @@ function status(item: SessionItem, t: PhoneTranslate) {
     (item.type === "approval" && item.status === "waiting") ||
     (item.type === "question" && (item.status === "waiting" || item.status === "inProgress"));
   if (waiting) return item.type === "approval" ? t("workApprovalWaiting") : t("questionWaiting");
+  if (item.type === "approval" && item.decision)
+    return [
+      t(`decision_${item.decision}`),
+      ...(item.decidedBy?.kind === "user" ? [t(`decision_${item.decidedBy.surface}`)] : []),
+    ].join(" · ");
   if (item.status === "inProgress") return t("stepRunning");
   if (item.status === "failed") return t("failed");
   return undefined;

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { CloudProjectBinding } from "../../shared/project-runtime";
+import { cloudEnvironment } from "./cloudSessions";
 import { CloudProjectRuntime, type CloudRuntimeSnapshot } from "./CloudProjectRuntime";
 
 export type CloudProjectRuntimeView = CloudRuntimeSnapshot & {
   selectSession: (id: string) => void;
   newSession: () => void;
   setDraft: (update: string | ((previous: string) => string)) => void;
-  setModel: (model: string) => void;
+  setModel: (model: string) => Promise<void>;
   send: (text: string) => Promise<void>;
   stop: () => Promise<void>;
   approve: (
@@ -36,7 +37,10 @@ export function useCloudProjectRuntime(
   if (binding) {
     controller = controllers.current.get(binding.id) ?? null;
     if (!controller) {
-      controller = new CloudProjectRuntime(binding, window.codeshell.cloudEnvironment);
+      controller = new CloudProjectRuntime(
+        binding,
+        cloudEnvironment(window.codeshell.cloudEnvironment),
+      );
       controllers.current.set(binding.id, controller);
     }
   }

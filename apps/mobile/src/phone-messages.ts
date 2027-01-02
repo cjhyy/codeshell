@@ -556,6 +556,7 @@ const messages = {
   loadingPermissions: ["读取权限中", "Loading permissions"],
   cliDefaultModel: ["CLI 默认模型", "CLI default model"],
   modelLoading: ["正在获取模型", "Loading model"],
+  permissionOnComputer: ["权限只能在电脑上更改", "Change permissions on your computer"],
   modelUnavailable: ["模型未获取，点按重试", "Model unavailable. Tap to retry"],
   chooseModel: ["选择模型", "Choose a model"],
   newSessionModel: ["默认模型", "Default model"],
