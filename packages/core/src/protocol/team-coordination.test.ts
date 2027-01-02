@@ -143,3 +143,45 @@ test("the coordination timer, not the registry default, bounds a member's questi
     BUILTIN_TOOLS.find(({ definition }) => definition.name === name)?.definition.timeoutMs,
   ).toBe(0);
 });
+
+test.each(["session", "turn"] as const)(
+  "stopping the lead's %s releases the members waiting for its reply",
+  async (scope) => {
+    const started = Promise.withResolvers<void>();
+    let channel: TeamCoordination | undefined;
+    const engine = createFakeEngine({
+      async run(_task, options) {
+        channel = options.teamCoordination;
+        started.resolve();
+        await new Promise((_, reject) =>
+          options.signal!.addEventListener("abort", () => reject(options.signal!.reason)),
+        );
+        throw Error("unreachable");
+      },
+    });
+    const session = new ChatSession({ id: "lead", engine });
+    const turn = session.enqueueTurn("coordinate", { clientMessageId: "input" });
+    await started.promise;
+    const epoch = session.cancellationEpoch;
+    const line = channel!.bind({
+      sourceSessionId: "lead",
+      message: "draft",
+      catalog: [],
+      target: { sessionId: "peer", title: "Peer", workspaceRoot: "/project" },
+    })({
+      messageId: "order",
+      queue: { snapshot: () => undefined, change: () => false },
+      current: () => session.cancellationEpoch === epoch,
+      publish: () => {},
+    });
+    let answer: string | undefined;
+    const waiting = line.contact("ask", "which interface?").then((text) => (answer = text));
+    if (scope === "session") session.cancel();
+    else expect(session.cancelActiveTurn("input")).toBe(true);
+    await turn;
+    await Bun.sleep(0);
+    expect(answer).toContain("Request closed");
+    await waiting;
+    await expect(line.contact("report", "late")).rejects.toThrow("Assignment closed.");
+  },
+);

@@ -576,6 +576,7 @@ export class ChatSession {
     if (!this.matchesActiveTurn(clientMessageId, expectedRunId, withdrawInput)) return false;
     this.revokeBackgroundPark?.();
     this.cancellationGeneration += 1;
+    this.closeTeam();
     this.cancelledActive = true;
     this.cancelledSinceLastTurn = true;
     this.controller?.abort();

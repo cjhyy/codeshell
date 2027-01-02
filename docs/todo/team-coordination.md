@@ -15,7 +15,7 @@ Orca 群聊会带上该成员上次发言之后的房间消息、当前触发消
 
 - `TeamControl ask` 等待一次有效答复，`report` 只通知进展。每次派单最多发六次内部通知，每次等待最多十分钟。团长用 `reply` 按编号答复，工具权限不变。
 - `pending` 列出本团长的待处理问题和未开始的派单。`edit` 替换整段指令，`append` 保留原交接并追加，`withdraw` 只撤回同一版本。Host 记录撤回，固定步骤仍需补派该成员。
-- 待答问题和未开始的派单归团长 Session 持有。项目信任或插件变化会在轮次之间更换 Engine，成员仍能收到答复。
+- 待答问题和未开始的派单归团长 Session 持有。项目信任或插件变化会在轮次之间更换 Engine，成员仍能收到答复。停止团长（整个会话或只停当前这轮）会立即结束成员的等待，并告知问题已关闭。
 - `candidates` 只列出可选的原生数字人，`invite` 请求确认后才为新成员建立首次派单。用户确认后，新成员先写入团长保存的计划。如果本轮在首次派单到达 Host 前中断，之后的轮次仍可向该成员派单，由 Host 重新核对登记的团长、预留地址和名单顺序后补登记，无需再次邀请。上限含团长共八人。固定流程、旧团队和普通群聊不开放动态邀请。
 
 参考独立 Orca 的 [任务协作](https://github.com/stablyai/orca/blob/5f4aa4d02f0ba34e696e85f03070e27cfcfbeefd/src/cli/skills/guides/orchestration.md) 和 [群聊上下文](https://github.com/stablyai/orca/blob/5f4aa4d02f0ba34e696e85f03070e27cfcfbeefd/src/main/bots/groups/bot-group-turn-body.ts)。Cindy 的同名模块是另一套实现。
