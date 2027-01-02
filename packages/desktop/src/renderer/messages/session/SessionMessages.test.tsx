@@ -2033,7 +2033,7 @@ test("Goal 续跑按钮只作用于状态中仍在运行的相同修订", async 
   expect(button).toBeDefined();
   const click = props(button).onClick;
   await act(async () => click());
-  expect(calls).toEqual([{ addTurns: 50 }]);
+  expect(calls).toEqual([{ addTurns: 50, operationId: expect.any(String) }]);
   await act(async () => status(3));
   await act(async () => click());
   expect(calls).toHaveLength(1);
