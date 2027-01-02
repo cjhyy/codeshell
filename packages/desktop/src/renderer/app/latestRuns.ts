@@ -7,10 +7,12 @@ import type { WorkbenchDirectory } from "../workbenchDirectory";
 import { acceptedTurn } from "./acceptedTurns";
 import { parsePanelBucket } from "./appUtils";
 
+/** What showed the end: the open chat's own feed, which reports it as well, a
+ * view, or nothing in this window (`missed`). */
+export type RunEnd = "feed" | "view" | "missed";
 export type RunState = {
   started(bucket: string): void;
-  /** `missed`: neither a stream event nor a view here showed how it ended. */
-  ended(bucket: string, missed: boolean): void;
+  ended(bucket: string, by: RunEnd): void;
 };
 
 /**
@@ -28,6 +30,8 @@ export class LatestRuns {
   private readonly runs = new Map<string, { runId: string; ended?: true }>();
   /** Sessions marked busy because the directory had them running, by no known run. */
   private readonly unnamed = new Set<string>();
+  /** The turn that the selected chat showed running since it was selected. */
+  private shown?: { sessionId: string; turnId: string };
 
   private started(sessionId: string, runId: string) {
     this.unnamed.delete(sessionId);
@@ -69,7 +73,7 @@ export class LatestRuns {
     bucket: string,
     turns: readonly SessionTurn[],
     state: RunState,
-    missed: boolean,
+    by: RunEnd,
   ): boolean {
     const last = turns.at(-1);
     const current = last?.status === "inProgress" ? last.turnId : undefined;
@@ -82,7 +86,8 @@ export class LatestRuns {
     if (runOver && !accepted && sending(client, sessionId, bucket)) return false;
     // An accepted input is the newer one. Until it is over, nothing else ends this state.
     const over = accepted ? beside && ended(accepted) : runOver && (beside || !current);
-    if (over) state.ended(bucket, missed);
+    if (over) state.ended(bucket, !beside && this.shown?.turnId === run?.runId ? "feed" : by);
+    if (!beside && current) this.shown = { sessionId, turnId: current };
     if (!run) {
       // This turn is shown as busy, also after its chat or panel is left.
       if (current && (!beside || this.unnamed.has(sessionId))) this.started(sessionId, current);
@@ -103,6 +108,7 @@ export class LatestRuns {
     state: RunState,
   ): () => void {
     return client.observe(() => {
+      if (this.shown?.sessionId !== client.selectedSessionId) this.shown = undefined;
       // Called for every text delta of every watched Session.
       for (const view of client.watched) {
         const sessionId = view.id;
@@ -110,7 +116,7 @@ export class LatestRuns {
         const bucket = bucketOf(sessionId);
         if (!bucket) continue;
         const turns = view.newestTurns;
-        if (turns) this.settle(client, sessionId, bucket, turns, state, false);
+        if (turns) this.settle(client, sessionId, bucket, turns, state, "view");
       }
     });
   }
@@ -123,7 +129,8 @@ export class LatestRuns {
    */
   reconcile(client: SessionClient, directory: WorkbenchDirectory, state: RunState): () => void {
     let active = true;
-    const watched = (sessionId: string) => [...client.watched].some(({ id }) => id === sessionId);
+    const seen = (sessionId: string): RunEnd =>
+      [...client.watched].some(({ id }) => id === sessionId) ? "view" : "missed";
     /** Sessions being read, and whether their row changed again since. */
     const reading = new Map<string, boolean>();
     /** The row that last caused a read, and for which run: once is enough. */
@@ -139,7 +146,7 @@ export class LatestRuns {
           checked.delete(sessionId);
           break;
         }
-        if (!this.settle(client, sessionId, bucket, turns, state, !watched(sessionId)))
+        if (!this.settle(client, sessionId, bucket, turns, state, seen(sessionId)))
           checked.delete(sessionId);
       } while (reading.get(sessionId));
       reading.delete(sessionId);
@@ -161,7 +168,7 @@ export class LatestRuns {
             checked.delete(id);
             if (!this.unnamed.has(id) || sending(client, id, bucket)) continue;
             this.unnamed.delete(id);
-            state.ended(bucket, !watched(id));
+            state.ended(bucket, seen(id));
           }
         }
     };

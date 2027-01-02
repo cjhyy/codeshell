@@ -376,9 +376,11 @@ export function useHostSubscriptions({
       resolveBucket(id, engineToBucketRef.current, sessionIndicesRef.current, null);
     const runState: RunState = {
       started: (bucket) => setBusyForKey(bucket, true),
-      ended(bucket, missed) {
+      ended(bucket, by) {
         setBusyForKey(bucket, false);
-        if (missed) markUnread(bucket);
+        // As for a terminal event above. A reply in a view here is not unread.
+        if (by !== "feed") window.dispatchEvent(new CustomEvent("codeshell:files-changed"));
+        if (by === "missed") markUnread(bucket);
       },
     };
     const offViews = client && latestRuns.follow(client, viewBucket, runState);

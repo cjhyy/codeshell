@@ -139,9 +139,15 @@ async function workbench(sessions: Record<string, Frame[]>, reloaded = false) {
     }
     await act(async () => new Promise<void>((resolve) => setImmediate(resolve)));
   };
+  let refreshes = 0;
+  const refreshed = () => void refreshes++;
+  window.addEventListener("codeshell:files-changed", refreshed);
+  cleanup.push(() => window.removeEventListener("codeshell:files-changed", refreshed));
   return {
     ...s,
     select,
+    /** How often this window was told that files on disk may have changed. */
+    fileRefreshes: () => refreshes,
     stream,
     /** A run that another client, Mimi or an automation started, as Main announces it. */
     announce: (sessionId: string, channel: (typeof announcements)[number] = "onMobileSession") =>
@@ -443,4 +449,45 @@ test("a reply on its way into a run that ends does not keep it busy once it is a
   await w.append("web", end("private"));
   await w.act(() => reply.unsent());
   expect(w.busy("web")).toBe(false);
+});
+
+test("files are read again when a run ended while its chat was still opening", async () => {
+  const w = await workbench({ lead: [], web: begin("private", "draft") });
+  await w.select("lead");
+  await w.stream("web", "session_started", "private");
+  w.h.streams.web!.frames.push(...end("private"));
+  await w.select("web");
+  expect(w.fileRefreshes()).toBe(1);
+  // The person is looking at that reply now.
+  expect(w.unread("web")).toBe(false);
+});
+
+test("files are read again when a run ends in a view beside the chat", async () => {
+  const w = await workbench({ lead: [], web: begin("private", "draft") });
+  await w.act(() => w.client.open("lead"));
+  await w.stream("web", "session_started", "private");
+  await w.act(() => w.client.watch("web"));
+  await w.append("web", end("private"));
+  expect(w.fileRefreshes()).toBe(1);
+  expect(w.unread("web")).toBe(false);
+});
+
+test("files are read again once for a run that ends in the open chat", async () => {
+  const w = await workbench({ lead: [], web: begin("private", "draft") });
+  await w.select("lead");
+  await w.stream("web", "session_started", "private");
+  await w.select("web");
+  await w.append("web", end("private"));
+  expect(w.busy("web")).toBe(false);
+  expect(w.fileRefreshes()).toBe(1);
+});
+
+test("files are read again when a chat is reopened as the run it showed has ended", async () => {
+  const w = await workbench({ lead: [], web: begin("private", "draft") });
+  await w.select("web");
+  await w.select("lead");
+  w.h.streams.web!.frames.push(...end("private"));
+  await w.select("web");
+  expect(w.busy("web")).toBe(false);
+  expect(w.fileRefreshes()).toBe(1);
 });
