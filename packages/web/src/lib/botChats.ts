@@ -18,8 +18,6 @@ import { teamRunLine } from "./teamWords.js";
 export type BotPerson = { name: string; label: string; tone?: number };
 export type BotTask = BotPerson & {
   row: SessionDirectoryEntry;
-  /** The lead cannot relay this member's requests. They stay in its own chat. */
-  ownRequests?: true;
 };
 export type PendingBotChat = { start: BotStart; key: string; at: number; preview: string };
 export type BotChat = {
@@ -104,10 +102,27 @@ export function botWaiting(chat: BotChat) {
   return chat.tasks?.filter((task) => botPending(task.row) > 0) ?? [];
 }
 
-/** Waiting members whose requests this chat never shows, so it has to lead to
- * their own chats. With a lead that relays, only those it cannot relay for. */
-export function botOwnRequests(chat: BotChat) {
-  return botWaiting(chat).filter((task) => !chat.leadOnly || task.ownRequests);
+/** Waiting members with a request that this chat does not show, so it has to
+ * lead to their own chats. `held`: the requests this page has, shown or not. */
+export function botOwnRequests(chat: BotChat, held: readonly MemberRequest[]) {
+  return botWaiting(chat).filter(
+    ({ row }) =>
+      botPending(row) >
+      held.filter((a) => a.sessionId === row.sessionId && relayRequest(chat, a)).length,
+  );
+}
+
+/** A waiting request as its producer announced it. */
+export type MemberRequest = { sessionId?: string; assignment?: { teamId: string } };
+
+/** The member whose request the lead's chat shows: one of a run that carries
+ * out this lead's assignment. The member's own turns stay in its own chat. An
+ * older Host never says so, and then every request stays there. This only
+ * places a card. The Host proves the run before it takes an answer. */
+export function relayRequest(chat: BotChat | undefined, request: MemberRequest) {
+  return request.assignment?.teamId === chat?.row?.team?.id
+    ? relayMember(chat, request.sessionId)
+    : undefined;
 }
 
 /** A team name or profile match cannot route a prompt. Use only the
@@ -124,8 +139,7 @@ export function relayMember(chat: BotChat | undefined, sessionId?: string) {
   )
     return;
   return chat.tasks?.find(
-    ({ row, ownRequests }) =>
-      !ownRequests &&
+    ({ row }) =>
       row.sessionId === sessionId &&
       row.team?.role === "member" &&
       row.team.id === lead.team?.id &&
@@ -323,7 +337,6 @@ export function projectChats({
   draft,
   group,
   unavailable,
-  unrelayable,
   excerpt,
 }: {
   catalog: BotCatalog;
@@ -334,7 +347,6 @@ export function projectChats({
   draft?: BotDraft;
   group?: BotGroup;
   unavailable?: readonly string[];
-  unrelayable?: readonly string[];
   excerpt?: (row: SessionDirectoryEntry) => string | undefined;
 }): BotChat[] {
   const visible = rows.filter(
@@ -415,19 +427,15 @@ export function projectChats({
     const lead = profile(row);
     const active = row.sessionId === activeId;
     const peers = participants.get(row.team.id) ?? [];
-    const tasks = peers
-      .filter(
-        (peer) =>
-          peer.name !== lead &&
-          peers.filter((p) => p.name === peer.name).length === 1 &&
-          (!active ||
-            !group ||
-            (!unavailable?.includes(peer.name) &&
-              group.roster.slice(1).some((p) => p.profileName === peer.name))),
-      )
-      .map((peer) =>
-        active && unrelayable?.includes(peer.name) ? { ...peer, ownRequests: true as const } : peer,
-      );
+    const tasks = peers.filter(
+      (peer) =>
+        peer.name !== lead &&
+        peers.filter((p) => p.name === peer.name).length === 1 &&
+        (!active ||
+          !group ||
+          (!unavailable?.includes(peer.name) &&
+            group.roster.slice(1).some((p) => p.profileName === peer.name))),
+    );
     const roster =
       active && group
         ? group.roster.map(({ profileName, label }) => ({ ...person(profileName), label }))

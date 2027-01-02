@@ -164,11 +164,11 @@ export function withGroupRoster(
   team: TeamView,
   detail: NonNullable<TeamView["directoryGroup"]>,
 ): TeamView {
-  const { group, unavailable, unrelayable } = detail;
-  if (!team.restored) return unrelayable ? { ...team, unrelayable } : team;
+  const { group, unavailable } = detail;
   const names = new Set(group.roster.map((m) => m.profileName));
   const rows = new Map(team.roster.map((m) => [m.profileName, m]));
   if (
+    !team.restored ||
     names.size !== group.roster.length ||
     rows.size !== team.roster.length ||
     group.roster.length < 2 ||
@@ -193,7 +193,6 @@ export function withGroupRoster(
     name: team.name === generatedTitle ? group.name : team.name,
     restored: false,
     directoryGroup: detail,
-    ...(unrelayable && { unrelayable }),
     leadOnly: group.leadOnly,
     usingProfileIds: false,
     unavailable: unavailable.length || undefined,

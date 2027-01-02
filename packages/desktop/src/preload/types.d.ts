@@ -473,6 +473,8 @@ export interface ApprovalRequestEnvelope {
   requestId: string;
   /** Absolute deadline supplied by the owning runtime; hydration must not extend it. */
   expiresAt?: number;
+  /** The run that asked carries out an assignment of this team's lead. */
+  assignment?: { teamId: string };
   request: ApprovalRequest;
 }
 

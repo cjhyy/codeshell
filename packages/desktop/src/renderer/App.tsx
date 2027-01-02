@@ -1342,7 +1342,7 @@ function App() {
     extendGoal,
     decideEnvelope,
     visibleApproval,
-    approvalForBucket,
+    approvalsForBucket,
     setViewMode,
   } = runController;
   // A conversation with nothing to show yet: no Session feed, or an empty one.
@@ -2968,6 +2968,7 @@ function App() {
                   models={composerModelOptions}
                   activeId={activeSessionId}
                   sessions={activeProjectSessions ?? []}
+                  held={[...approvalQueue, ...pendingQuestions]}
                   statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
                   onSelect={(id) => selectVisibleSession(activeProjectId, id)}
                 >
@@ -2981,7 +2982,7 @@ function App() {
                     )}
                     questionDrafts={questionDrafts}
                     leadRequests={botIdentity && activeTeam?.leadOnly && !feed.offline && !feed.occupied && (
-                      <LeadRequests drafts={questionDrafts} questions={pendingQuestions} holders={questionHolders} approvalForBucket={approvalForBucket} onDecide={decideEnvelope} onAnswer={handleAskUserAnswer} />
+                      <LeadRequests drafts={questionDrafts} questions={pendingQuestions} holders={questionHolders} approvalsForBucket={approvalsForBucket} onDecide={decideEnvelope} onAnswer={handleAskUserAnswer} />
                     )}
                     messages={feed.questions(mainLocal.messages)}
                     composerDisabled={feed.offline || externalHandoffPending || !!feed.occupied}
@@ -3286,7 +3287,7 @@ function App() {
                     activeWorkspace={sessionUiAuthority.workspaceRoot ?? null}
                     mainChat={mainChat}
                     busyKeys={busyKeys}
-                    approvalForBucket={approvalForBucket}
+                    approvalForBucket={(bucket) => approvalsForBucket(bucket)[0] ?? null}
                     noRepoCwd={noRepoCwdRef.current}
                     permissionOverrides={permissionOverrides}
                     defaultPermissionMode={defaultPermissionMode}

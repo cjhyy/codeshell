@@ -1241,6 +1241,7 @@ export function useDesktopController(
       ...app.approvals.map((approval) => ({
         id: approval.requestId,
         sessionId: approval.roomId ? undefined : approval.sessionId,
+        assignment: approval.assignment,
         ...(approval.asynchronous ? { asynchronous: true } : {}),
       })),
       // Other CLI rooms waiting on an approval: one jump target per room.
@@ -1253,7 +1254,7 @@ export function useDesktopController(
     approvalCount: (id) => app.approvals.filter((approval) => approval.sessionId === id).length,
     approvalContent: app.approvals.map((approval) => (
       <React.Fragment key={JSON.stringify([approval.sessionId, approval.requestId, approval.generation])}>
-        {approval.relayedBy && <RelayHeader chat={botList?.current} sessionId={approval.sessionId} />}
+        {approval.relayedBy && <RelayHeader chat={botList?.current} request={approval} />}
         <DesktopApproval approval={approval} app={app} />
       </React.Fragment>
     )),

@@ -22,6 +22,7 @@ import {
   type V3Frame,
   type V3Payload,
 } from "../test-utils/sessionV3Host";
+import { botOwnRequests } from "../lib/botChats";
 import { getApiWorkspace } from "../../app/api-context.js";
 
 class MemoryStorage {
@@ -4841,6 +4842,80 @@ describe("ordinary work selection during session creation", () => {
         sessionId: "assigned",
         input: { bot, text: "先等收件人确认" },
       });
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a lead's chat takes over a member's assignment request, and not its private one", async () => {
+    const { hook, ws, events, requests, host } = await connect();
+    const bots = "session-v2/sessions/bots";
+    const people = ["manager", "web"];
+    const scope = { hostId, projectId };
+    host.answers[bots] = ({ kind }) => ({
+      result:
+        kind === "catalog"
+          ? {
+              ...{ kind, ...scope, revision: "a".repeat(64), teams: [] },
+              contacts: people.map((name) => ({ name, label: name })),
+            }
+          : kind === "group"
+            ? {
+                ...{ kind, ...scope, sessionId: "lead", teamId: "team.a", unavailable: [] },
+                group: {
+                  ...{ name: "Release", leadOnly: true },
+                  roster: people.map((profileName) => ({ profileName, label: profileName })),
+                },
+              }
+            : { kind, ...scope, sessionId: "lead", teamId: "team.a", run: null },
+    });
+    const row = (id: string, profile: string, role: "lead" | "member", pendingApprovals = 0) => ({
+      ...v3Row(id, { root: projectRoot.cwd, pendingApprovals }),
+      profileChoice: { kind: "profile", name: profile },
+      team: { id: "team.a", role },
+    });
+    host.rows = [row("lead", "manager", "lead"), row("member", "web", "member", 2)];
+    const ask = (requestId: string, assignment?: object) =>
+      ws.message({
+        ...{ jsonrpc: "2.0", method: "agent/approvalRequest" },
+        params: {
+          ...{ sessionId: "member", connectionId: "worker", generation: 1, requestId, assignment },
+          request: { toolName: "Bash", args: { command: requestId }, riskLevel: "low" },
+        },
+      });
+    const shown = () => hook.result.current.approvals.map(({ requestId }) => requestId);
+    try {
+      await act(async () => {
+        hook.result.current.refreshSessions();
+        await host.drain(settle);
+        hook.result.current.bots!.setEnabled(true);
+        hook.result.current.selectSession("lead");
+        await host.drain(settle);
+      });
+      // The Host may accept the selection after the first read of the Session.
+      await act(async () => void (await host.drain(settle)));
+      expect(hook.result.current.bots?.current?.leadOnly).toBe(true);
+      await act(async () => {
+        ask("private");
+        ask("another team", { teamId: "team.b" });
+        ask("assigned", { teamId: "team.a" });
+        await host.drain(settle);
+      });
+      expect(shown()).toEqual(["assigned"]);
+      // What is left is reached through the member's own chat.
+      const current = hook.result.current.bots!.current!;
+      expect(botOwnRequests(current, hook.result.current.approvals)).toHaveLength(1);
+      // The Host was asked for the cards this viewer may have missed.
+      expect(requests(bots).some((frame) => frame.params.relayFor?.sessionId === "member")).toBe(
+        true,
+      );
+      await act(async () => {
+        hook.result.current.respondApproval("assigned", "approve");
+        await settle();
+      });
+      expect(events().filter((event) => event.type === "approval.respond")).toMatchObject([
+        { approvalId: "assigned", sessionId: "member", relay: { sessionId: "lead", ...scope } },
+      ]);
     } finally {
       await hook.unmount();
     }

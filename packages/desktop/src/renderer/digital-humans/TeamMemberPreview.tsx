@@ -8,7 +8,7 @@ import { SessionLoading, SessionMessages } from "../messages/session/SessionMess
 import { TeamAvatar } from "./TeamAvatar";
 import { MemberActivity, TeamSteps } from "./TeamMemberDetails";
 import type { TeamChat } from "./teamChat";
-import { relayedByLead, waitingForUser, type TeamParticipant } from "./teamPresentation";
+import { asksInOwnChat, waitingForUser, type TeamParticipant } from "./teamPresentation";
 
 function MemberFeed({ actor }: { actor: TeamParticipant }) {
   const { t } = useT();
@@ -45,7 +45,7 @@ export function TeamMemberPreview({ actor, chat }: { actor: TeamParticipant; cha
   const { label, sessionId, profileName, row } = actor;
   const waiting = waitingForUser(actor);
   const failed = actor.activity === "failed";
-  const viaLead = !!chat.toggleActivity && (!waiting || relayedByLead(chat.team, actor));
+  const viaLead = !!chat.toggleActivity && !asksInOwnChat(chat.team, actor, chat.held);
   const tasks = chat.team.steps?.filter((step) => step.members.includes(profileName));
   const index = chat.members.indexOf(actor);
   const switchTo = (offset: number) => {

@@ -35,9 +35,26 @@ export function waitingForUser(member: TeamParticipant) {
   return ["waiting", "question", "approval"].includes(member.activity);
 }
 
-/** The lead's chat shows this member's approvals and questions. */
-export function relayedByLead(team: TeamView, member: TeamMemberSlot) {
-  return !!team.leadOnly && !team.unrelayable?.includes(member.profileName);
+/** A live approval or question, as its producer announced it. */
+export type MemberRequest = { sessionId?: string; assignment?: { teamId: string } };
+
+/** The lead's chat shows a request of a run that carries out its assignment.
+ * One from the member's own turns stays in the member's chat. */
+export function relayedByLead(team: TeamView, request: MemberRequest) {
+  return !!team.leadOnly && request.assignment?.teamId === team.launchId;
+}
+
+/** Whether the lead's chat has to lead to this member's own chat: it has a
+ * request that the lead does not show, or one this window has not read yet. */
+export function asksInOwnChat(
+  team: TeamView,
+  member: TeamParticipant,
+  held: readonly MemberRequest[],
+) {
+  const requests = held.filter((request) => request.sessionId === member.sessionId);
+  return requests.length
+    ? requests.some((request) => !relayedByLead(team, request))
+    : waitingForUser(member);
 }
 
 export function teamPresentation(

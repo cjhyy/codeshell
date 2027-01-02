@@ -9,7 +9,8 @@ import {
   botListInfo,
   botTeamStatus,
   botOwnRequests,
-  relayMember,
+  relayRequest,
+  type MemberRequest,
   botStamp,
   botSpeaker,
   botNameLimit,
@@ -511,9 +512,9 @@ export function BotList({
   );
 }
 
-export function BotRelayHeader({ chat, sessionId }: { chat: BotChat; sessionId?: string }) {
+export function BotRelayHeader({ chat, request }: { chat: BotChat; request: MemberRequest }) {
   const t = useCopy();
-  const member = relayMember(chat, sessionId);
+  const member = relayRequest(chat, request);
   if (!member) return null;
   return (
     <View style={[ui.row, { gap: 8, paddingHorizontal: 16, paddingTop: 8 }]}>
@@ -527,7 +528,16 @@ export function BotRelayHeader({ chat, sessionId }: { chat: BotChat; sessionId?:
   );
 }
 
-export function BotTaskBar({ chat, open }: { chat: BotChat; open(id: string): void }) {
+export function BotTaskBar({
+  chat,
+  held,
+  open,
+}: {
+  chat: BotChat;
+  /** The requests this screen has, shown in this chat or not. */
+  held: readonly MemberRequest[];
+  open(id: string): void;
+}) {
   const t = useCopy();
   const parent = chat.parentGroup;
   if (parent)
@@ -543,7 +553,7 @@ export function BotTaskBar({ chat, open }: { chat: BotChat; open(id: string): vo
         </Text>
       </Pressable>
     );
-  const waiting = botOwnRequests(chat);
+  const waiting = botOwnRequests(chat, held);
   const requests = waiting.length > 0 && (
     <ScrollView
       horizontal

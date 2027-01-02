@@ -13,6 +13,8 @@ export interface QuestionProjection {
   toolCallId?: string;
   engineSessionId?: string;
   source?: "external-runtime";
+  /** Asked by a run that carries out an assignment of this team's lead. */
+  assignment?: { teamId: string };
   expiresAt?: number;
   question: string;
   header?: string;
@@ -172,6 +174,8 @@ export interface PendingQuestion {
   header?: string;
   expiresAt?: number;
   source?: "external-runtime";
+  /** Asked by a run that carries out an assignment of this team's lead. */
+  assignment?: { teamId: string };
 }
 
 /**
@@ -203,6 +207,7 @@ export function livePendingQuestions(
       ...(projection.header ? { header: projection.header } : {}),
       ...(projection.expiresAt !== undefined ? { expiresAt: projection.expiresAt } : {}),
       ...(projection.source ? { source: projection.source } : {}),
+      ...(projection.assignment ? { assignment: projection.assignment } : {}),
     });
   }
   return live;
@@ -220,6 +225,7 @@ export function samePendingQuestions(
         row.bucket === b[index]!.bucket &&
         row.question === b[index]!.question &&
         row.header === b[index]!.header &&
+        row.assignment?.teamId === b[index]!.assignment?.teamId &&
         row.expiresAt === b[index]!.expiresAt,
     )
   );

@@ -629,6 +629,7 @@ export function useHostSubscriptions({
             : {}),
           engineSessionId: env.sessionId,
           source: env.source,
+          assignment: env.assignment,
           question,
           header,
           options,

@@ -63,7 +63,7 @@ import "./web-workspace.css";
 import "./cloud-workspace.css";
 import "./workspace-tools.css";
 import { BotList, BotModeSwitch, BotTaskBar, BotTitle, BotGreeting } from "./BotWorkspace.js";
-import { botTeam, botWaiting, relayMember } from "../src/lib/botChats.js";
+import { botTeam, botWaiting, relayRequest } from "../src/lib/botChats.js";
 import "./bot-workspace.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
@@ -699,7 +699,7 @@ export function Workbench({
     }
   };
   const approvals = controller.approvals.filter(
-    (a) => !a.sessionId || a.sessionId === activeId || relayMember(bots?.current, a.sessionId),
+    (a) => !a.sessionId || a.sessionId === activeId || relayRequest(bots?.current, a),
   );
   const blockingApprovals = approvals.filter((approval) => !approval.asynchronous);
   const waitingMembers = botChat ? botWaiting(botChat) : [];
@@ -707,7 +707,7 @@ export function Workbench({
     (a) =>
       a.sessionId &&
       a.sessionId !== activeId &&
-      !relayMember(bots?.current, a.sessionId) &&
+      !relayRequest(bots?.current, a) &&
       !waitingMembers.some((member) => member.row.sessionId === a.sessionId),
   );
   const empty =
@@ -1447,7 +1447,7 @@ export function Workbench({
               {translate("dropInChat")}
             </div>
           )}
-          {botChat && botNavigation && <BotTaskBar {...botNavigation} />}
+          {botChat && botNavigation && <BotTaskBar {...botNavigation} held={approvals} />}
           <div className="message-viewport">
             {cloudConversation && (
               <h2 className="sr-only" id={`${messageListId}-heading`}>
