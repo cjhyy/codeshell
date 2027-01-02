@@ -2427,6 +2427,70 @@ test("concurrent guides of the same revision interrupt once and preserve ordered
   ]);
 });
 
+test("an input combined into another by a guide follows that input's receipt", async () => {
+  const f = queuedSession("merged-receipt");
+  f.start(f.address.sessionId, "desktop");
+  f.auth.interrupt = async () => true;
+  const receipt = (id: string, principal = f.auth.principal) => {
+    const key = { ...f.address, projectId: "a", inputId: id, operationId: id };
+    return f.store.inputReservation(key, ["r"], principal);
+  };
+  for (const id of ["a", "b"]) await f.add(id);
+  expect(receipt("b")?.kind).toBe("missing");
+  await f.edit({ kind: "guide", expectedRunId: "run" });
+  expect((await f.read()).items.map((i) => i.id)).toEqual(["a"]);
+  // B will run as part of A. "missing" would invite its sender to send it again.
+  expect(receipt("b")).toMatchObject({ kind: "existing", turnId: null, rejection: null });
+  expect(receipt("b", "someone-else")?.kind).toBe("conflict");
+  // The target itself is still answered from the queue, as before.
+  expect(receipt("a")?.kind).toBe("missing");
+  // A second guide can fold the survivor again.
+  await f.edit({ kind: "enqueue", guideRunId: "run", item: { id: "c", inputId: "c", text: "c" } })
+    .catch(() => undefined);
+  f.reopen();
+  expect(receipt("b")).toMatchObject({ kind: "existing", turnId: null, rejection: null });
+  const key = { ...f.address, projectId: "a", inputId: "a", operationId: "a" };
+  const claim = f.db.get<{ entries: string }>(
+    "SELECT entries FROM session_turn_queue WHERE sessionId=?", [f.address.sessionId],
+  );
+  expect(JSON.parse(claim!.entries)).toHaveLength(1);
+  f.db.run(
+    "INSERT INTO session_inputs SELECT sessionId, 'a', 'a', ?, 'd', 'token-a', incarnation, 'turn-a', NULL FROM registered_sessions WHERE sessionId=?",
+    [f.auth.principal, key.sessionId],
+  );
+  expect((await f.read()).items).toEqual([]);
+  expect(receipt("b")).toMatchObject({ kind: "existing", turnId: "turn-a" });
+});
+
+test("a combined input is missing again once its queued message was removed", async () => {
+  const f = queuedSession("merged-removed");
+  f.start(f.address.sessionId, "desktop");
+  f.auth.interrupt = async () => true;
+  for (const id of ["a", "b"]) await f.add(id);
+  await f.edit({ kind: "guide", expectedRunId: "run" });
+  await f.edit({ kind: "cancel", id: "a" });
+  const key = { ...f.address, projectId: "a", inputId: "b", operationId: "b" };
+  expect(f.store.inputReservation(key, ["r"], f.auth.principal)?.kind).toBe("missing");
+});
+
+test("a combined input follows a rejected message that was sent again under a new key", async () => {
+  const f = queuedSession("merged-retry");
+  f.start(f.address.sessionId, "desktop");
+  f.auth.interrupt = async () => true;
+  for (const id of ["a", "b"]) await f.add(id);
+  await f.edit({ kind: "guide", expectedRunId: "run" });
+  f.db.run(
+    "INSERT INTO session_inputs SELECT sessionId, 'a', 'a', ?, 'd', 'token-a', incarnation, NULL, 'refused' FROM registered_sessions WHERE sessionId=?",
+    [f.auth.principal, f.address.sessionId],
+  );
+  const key = { ...f.address, projectId: "a", inputId: "b", operationId: "b" };
+  const receipt = () => f.store.inputReservation(key, ["r"], f.auth.principal);
+  expect((await f.read()).items).toMatchObject([{ id: "a", status: "rejected" }]);
+  expect(receipt()).toMatchObject({ kind: "existing", rejection: "refused" });
+  await f.edit({ kind: "retry", id: "a" });
+  expect(receipt()).toMatchObject({ kind: "existing", turnId: null, rejection: null });
+});
+
 test("guide waits for unread evidence before merging an offered desktop message", async () => {
   const f = queuedSession("offer-guide");
   const { sessionId } = f.address;

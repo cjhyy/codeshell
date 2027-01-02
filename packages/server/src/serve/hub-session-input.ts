@@ -169,7 +169,11 @@ export function createHubSessionInput(
       return { ...key, status: "rejected", message: row.rejection };
     const turnId =
       (row.kind === "existing" && row.turnId) ||
-      directory.confirmInputFromTranscript(key, row.token, workspaceCwd);
+      directory.confirmInputFromTranscript(
+        { ...key, ...("carrier" in row && row.carrier) },
+        row.token,
+        workspaceCwd,
+      );
     return turnId ? { ...key, status: "accepted", turnId } : unknown(key);
   };
 
