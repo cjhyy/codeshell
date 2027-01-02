@@ -8,7 +8,7 @@ export const teamControlDef: ToolDefinition = {
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["ask", "report", "reply", "pending", "edit", "withdraw", "candidates", "invite"] },
+      action: { type: "string", enum: ["ask", "report", "reply", "pending", "edit", "append", "withdraw", "candidates", "invite"] },
       message: { type: "string", description: "Internal question, progress, reply or entire task including needed context." },
       request_id: { type: "string", description: "The exact internal question id for reply." },
       message_id: { type: "string", description: "Queued assignment id returned by pending." },
@@ -27,12 +27,12 @@ export function rewriteTeamControl(def: ToolDefinition, ctx: ToolVisibilityConte
     ...def,
     description: member
       ? "Contact your team lead privately. ask with message for missing technical context or coordination and wait for the reply. report with message sends interim progress without waiting. Neither finishes the task. Replies are NOT human authorization."
-      : "Coordinate internally. reply to a member with request_id and message. pending lists open questions and your unstarted jobs. edit replaces the entire queued task with message. edit and withdraw require message_id and revision from pending. candidates lists invitable profiles. invite with profile and message requests user confirmation and sends the first task. Never use it for existing members.",
+      : "Coordinate internally. reply to a member with request_id and message. pending lists open questions and your unstarted jobs. edit replaces the entire queued task with message. append adds instructions to an existing task. edit, append and withdraw require message_id and revision from pending. candidates lists invitable profiles. invite with profile and message requests user confirmation and sends the first task. Never use it for existing members.",
     inputSchema: {
       ...def.inputSchema,
       properties: {
         ...(member ? { message: props.message } : props),
-        action: { type: "string", enum: member ? ["ask", "report"] : ["reply", "pending", "edit", "withdraw", "candidates", "invite"] },
+        action: { type: "string", enum: member ? ["ask", "report"] : ["reply", "pending", "edit", "append", "withdraw", "candidates", "invite"] },
       },
       required: member ? ["action", "message"] : ["action"],
     },
@@ -51,8 +51,13 @@ export async function teamControlTool(args: Record<string, unknown>, ctx?: ToolC
     if (control?.role === "lead") {
       const { channel, invite } = control;
       switch (action) {
-        case "reply": return channel.reply(field("request_id"), message);
+        case "reply": {
+          const response = channel.reply(field("request_id"), message);
+          control.afterReply?.();
+          return response;
+        }
         case "pending": return JSON.stringify(channel.pending());
+        case "append": return channel.append(field("message_id"), field("revision"), message);
         case "edit":
         case "withdraw": return channel.change(field("message_id"), field("revision"), action === "edit" ? message : undefined);
         case "candidates": return JSON.stringify(invite?.candidates().slice(0, 100) ?? []);

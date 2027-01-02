@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { ResultEnvelope, ResultEnvelopeDraft } from "../tool-system/builtin/agent-notifications.js";
-import type { RouteSessionMessageInput } from "./session-message.js";
+import type { RouteSessionMessageInput, SessionMessageTarget } from "./session-message.js";
+
+/** The originating lead removed its own unstarted assignment. No result will be due. */
+export class TeamWithdrawal extends Error {
+  override name = "AbortError";
+}
 
 /** Only in process. Never reconstruct these capabilities from a transcript or tool arguments. */
 export type MemberContact = (action: "ask" | "report", text: string, signal?: AbortSignal) => Promise<string>;
@@ -27,6 +32,8 @@ type Question = { entry: Entry; resolve(answer: string): void };
 /** A progress note and a question wake the coordinator but never settle a
  * dispatch. The original work id remains reserved until the actual result. */
 export class TeamCoordination {
+  targets: SessionMessageTarget[] = [];
+  readonly declined = new Set<string>();
   private entries = new Map<string, Entry>();
   private questions = new Map<string, Question>();
   private notices = new Map<string, string>();
@@ -100,13 +107,16 @@ export class TeamCoordination {
     };
   }
 
-  consume(result: ResultEnvelope, lead: string) {
+  matches(result: ResultEnvelope, lead: string) {
     const { correlationId: id, from, to, payload } = result;
     if (!id || payload.workId !== id || from.authority !== "agent" ||
         to.sessionId !== lead || to.authority !== "system" || this.notices.get(id) !== from.sessionId)
       return false;
-    this.notices.delete(id);
     return true;
+  }
+
+  consume(result: ResultEnvelope, lead: string) {
+    if (this.matches(result, lead)) this.notices.delete(result.payload.workId);
   }
 
   reply(id: string, message: string) {
@@ -128,6 +138,13 @@ export class TeamCoordination {
     };
   }
 
+  append(id: string, revision: string, message: string) {
+    const entry = this.entries.get(id);
+    const item = entry?.current() && entry.queue.snapshot();
+    if (!item || !message.trim()) throw Error("Expected a queued assignment and text to append.");
+    return this.change(id, revision, item.message + "\n\n【补充要求】\n" + message);
+  }
+
   change(id: string, revision: string, replacement?: string) {
     if (replacement !== undefined && (!replacement.trim() || replacement.length > 48_000))
       throw Error("Replacement must contain 1–48000 characters.");
@@ -146,6 +163,6 @@ export class TeamCoordination {
 export type TeamControl =
   | { role: "member"; contact: MemberContact }
   | {
-      role: "lead"; channel: TeamCoordination;
+      role: "lead"; channel: TeamCoordination; afterReply?(): void;
       invite?: import("./team-invitation.js").TeamInvitation;
     };

@@ -67,7 +67,8 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
   } = host;
   const targetId = input.target.sessionId;
   const plugin = input.nativePlugin;
-  const messageId = `session-message-${nanoid(12)}`;
+  const { workOrder } = input;
+  const messageId = workOrder?.order.messageId ?? `session-message-${nanoid(12)}`;
   const publishMessage = () =>
     publishRoutedSessionMessage(input, messageId, (event) => {
       host.observeStream(event);
@@ -84,9 +85,11 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
   }
   // Neither the sending run's permission nor the target's own may be exceeded.
   const sent = sourceSession ? lastRunPermission(sourceSession, sourceSession.id) : "default";
+  workOrder?.admitting();
   const admitted = (await host.admitBackground?.(targetSession, sent)) ?? {
     permissionMode: heldRunPermission(targetSession, sent),
   };
+  workOrder?.admitted();
   assertStillAuthorized();
   // The background decision for an unregistered team member only has
   // defaults. Bind that member’s own approved model once, before publishing
@@ -182,6 +185,7 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
     approvalRouter: host.approvalRouter,
   });
   if (line) void run.then(line.close, line.close);
+  workOrder?.queued();
   const receipt = tracker.acknowledge(run);
   // A queued/started acknowledgement can precede the report by hours.
   // Release this exact lead only after the tracker has processed the turn.

@@ -41,7 +41,6 @@ const defaults = {
   setPanelBridge: () => {},
   setSessionMessageRouter: () => {},
   closeTeamCoordination: () => {},
-  waitingForTeamReports: () => false,
   enqueueSteer: unexpected("enqueueSteer"),
   unsteer: unexpected("unsteer"),
   setInjectCredential: () => {},

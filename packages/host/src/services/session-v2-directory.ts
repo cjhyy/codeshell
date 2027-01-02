@@ -1,4 +1,5 @@
 import { permitsQueuedInput } from "./session-turn-queue.js";
+import { registerTeamRun, SessionWorkOrders } from "./session-work-orders.js";
 import { SessionCleanup } from "./session-cleanup.js";
 import { QuickChatDirectory, type QuickChatAccess, type QuickChatGrant, type QuickChatParent } from "./session-quick-chats.js";
 import { importSessionHistory } from "./session-history-import.js";
@@ -128,6 +129,7 @@ export class SessionV2Directory {
   private readonly cleanup: SessionCleanup;
   private readonly archives: DirectoryArchives;
   private readonly restore: DirectoryRestore;
+  readonly workOrders: SessionWorkOrders;
 
   constructor(
     directory: string,
@@ -148,9 +150,14 @@ export class SessionV2Directory {
     this.db = db;
     this.hostId = ledger.hostId;
     this.cleanup = new SessionCleanup(db, directory, root, (id) => this.draftChoices.delete(id));
+    this.workOrders = new SessionWorkOrders(db, now, (id) => this.cleanup.pending(id), {
+      botGroupInTransaction: (command) => this.directory.botGroupInTransaction(command),
+      run: (command) => this.directory.run(command),
+    });
     if (!offline) {
       try {
         this.cleanup.resume();
+        this.workOrders.recover();
       } catch (error) {
         ledger.close();
         throw error;
@@ -420,7 +427,10 @@ export class SessionV2Directory {
       incarnation,
     ]);
     advanceSessionRevision(this.db, sessionId);
-    if (!this.offline) registerBotPeers(this.db, row, state);
+    if (!this.offline) {
+      registerBotPeers(this.db, row, state);
+      registerTeamRun(this.db, row, state, this.now());
+    }
     if (source) recordSessionSource(this.db, sessionId, incarnation, source);
     if (settings) recordInitialSettings(this.db, sessionId, settings, this.now());
     this.directory.refreshState(sessionId, false);

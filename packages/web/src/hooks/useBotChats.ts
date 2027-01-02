@@ -16,6 +16,7 @@ import {
   type BotTranscript,
 } from "../lib/botChats.js";
 import { remotePlatform } from "../lib/platform.js";
+import { useTeamRun } from "./useTeamRun.js";
 
 const empty: BotCatalog = { contacts: [], teams: [] };
 type Group = Awaited<ReturnType<SessionClient["botGroup"]>>;
@@ -180,6 +181,7 @@ export function useBotChats({
     };
   }, [client, epoch, hello, ready, groupKey]);
 
+  const run = useTeamRun(client, enabled && ready ? selected : undefined);
   const group = detail?.value?.group;
   const library = catalog?.value ?? empty;
   const groupContacts = useMemo(
@@ -198,7 +200,8 @@ export function useBotChats({
           group: group ?? undefined,
           unavailable: detail?.value?.unavailable,
           excerpt: (row) => client.cachedReplyExcerpt(row),
-        })
+          // On the list entry itself: the draft list rebuilds the open chat from it.
+        }).map((chat) => (chat.active && chat.row?.team ? { ...chat, run } : chat))
       : [];
   const [expanded, setExpanded] = useState<{ epoch?: symbol; key: string }>();
   const currentChat = chats.find((chat) => chat.active) ?? botMemberChat(chats, activeId);
@@ -216,6 +219,7 @@ export function useBotChats({
     ? {
         people: current.people,
         receipts: current.receipts,
+        run: current.run,
         ...(current.leadOnly && { activityHidden }),
       }
     : awaiting && !hello && !client?.isRevoked(activeId)

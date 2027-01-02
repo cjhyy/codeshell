@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { SessionMessagePlan } from "./session-message-plan.js";
+import { SessionMessagePlan, type SessionMessageTurn } from "./session-message-plan.js";
 import { validSessionMessagePlan } from "./validate-message-plan.js";
 import { BackgroundResultDelivery } from "./background-continuation.js";
 import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { sessionMessageResultNotification } from "../protocol/session-message-result.js";
+import { createWorkOrderHost } from "./work-order.fixture.js";
+import {
+  deliveredReports,
+  SourceSessionCancelled,
+  type WorkOrderDispatch,
+} from "./work-order-dispatch.js";
 import type { SessionState } from "../types.js";
 import type { SessionMessageRouter } from "./session-message.js";
 
@@ -23,21 +29,38 @@ const input = (id: string) => ({
   message: "return evidence",
   catalog,
 });
-const queued: SessionMessageRouter = async ({ target }) => ({
-  status: "queued",
-  messageId: "message-" + target.sessionId,
-});
-const reply = (
-  id: string,
-  status: "completed" | "failed" | "cancelled" = "completed",
-  messageId = "message-" + id,
-) => {
-  const mailbox = new NotificationQueue();
-  mailbox.enqueue(
-    sessionMessageResultNotification(input(id), messageId, { status, text: "evidence" }),
-  );
-  return new BackgroundResultDelivery(mailbox.claimResults("lead")!);
+const queued: SessionMessageRouter = async ({ workOrder }) => {
+  workOrder!.queued();
+  return { status: "queued", messageId: workOrder!.order.messageId };
 };
+
+/** One user turn of the lead over a record that outlives it. */
+function turn(
+  sessionMessagePlan = owner.sessionMessagePlan!,
+  host = createWorkOrderHost(sessionMessagePlan),
+  fields: Partial<SessionMessageTurn> = {},
+) {
+  let waits = 0;
+  const plan = new SessionMessagePlan({ ...owner, sessionMessagePlan }, host.port, {
+    runId: "run-1",
+    trigger: "user",
+    received: [],
+    waitForReports: () => waits++,
+    ...fields,
+  });
+  const reply = (id: string, status: "completed" | "failed" = "completed") => {
+    const order = host.orders.findLast(
+      (row) => row.targetSessionId === id && row.status !== "refused",
+    )!;
+    const end = status === "failed" ? { status, reason: "run_failed" as const } : { status };
+    host.notify({
+      kind: "reported",
+      sourceSessionId: "lead",
+      reports: [{ messageId: order.messageId, targetSessionId: id, ...end }],
+    });
+  };
+  return { host, plan, reply, waits: () => waits };
+}
 
 describe("native Session message plan", () => {
   test("validates bounded stages of distinct peers, allowing later reuse", () => {
@@ -67,27 +90,28 @@ describe("native Session message plan", () => {
   });
 
   test("a flexible lead can follow up with the same member after a matching reply", async () => {
-    const state = { ...owner, sessionMessagePlan: { members: ["a", "review"] } };
-    expect(validSessionMessagePlan(state.sessionMessagePlan, "lead")).toBe(true);
-    const plan = new SessionMessagePlan(state);
-    const team = plan.select(catalog);
-    expect(team.map((peer) => peer.sessionId)).toEqual(["a", "review"]);
+    const team = { members: ["a", "review"] };
+    expect(validSessionMessagePlan(team, "lead")).toBe(true);
+    const { plan, reply } = turn(team);
+    const peers = plan.select(catalog);
+    expect(peers.map((peer) => peer.sessionId)).toEqual(["a", "review"]);
     const route = plan.wrap(queued);
-    const send = (id: string) => route({ ...input(id), catalog: team });
-    await expect(send("b")).rejects.toThrow(/outside/);
+    const send = (id: string, list = peers) => route({ ...input(id), catalog: list });
+    await expect(send("b", catalog)).rejects.toThrow("Session is outside the team.");
     await send("a");
-    await expect(send("a")).rejects.toThrow(/Wait/);
-    expect(plan.resume(state, reply("a"))).toEqual(team);
+    await expect(send("a")).rejects.toThrow("Wait for this member's reply before following up.");
+    reply("a");
     await send("a");
     await send("review");
-    expect(plan.resume(state, reply("review"))).toEqual(team);
-    expect(plan.resume(state, reply("a", "cancelled"))).toBeUndefined();
-    await expect(send("review")).rejects.toThrow(/blocked/);
+    reply("a", "failed");
+    await expect(send("review")).rejects.toThrow(
+      "Workflow blocked. Report the failed step to the user.",
+    );
   });
 
-  test("reserves concurrent sends, matches both sender and receipt and waits for the complete group", async () => {
-    const plan = new SessionMessagePlan(owner);
-    expect(plan.select([...catalog, { ...catalog[0], sessionId: "another" }])).toEqual(catalog);
+  test("reserves concurrent sends and waits for the complete group", async () => {
+    const { plan, reply, host } = turn();
+    expect(plan.select([...catalog, { ...catalog[0]!, sessionId: "another" }])).toEqual(catalog);
     const sent: string[] = [];
     const route = plan.wrap(async (request) => {
       expect(request.catalog).toEqual([]);
@@ -95,122 +119,177 @@ describe("native Session message plan", () => {
       return queued(request);
     });
     await expect(route(input("review"))).rejects.toThrow(/Step 1/);
-    const first = route(input("a"));
+    const first = route({ ...input("a"), toolCallId: "call-a" });
     await expect(route(input("a"))).rejects.toThrow(/Step 1/);
     await Promise.all([first, route(input("b"))]);
-    expect(plan.resume({ ...owner, startedAt: 2 }, reply("a"))).toBeUndefined();
-    expect(plan.resume(owner, reply("b", "completed", "message-a"))).toBeUndefined();
-    expect(plan.resume(owner, reply("b"))).toEqual(catalog);
-    expect(plan.resume(owner, reply("b"))).toBeUndefined();
+    reply("b");
     await expect(route(input("review"))).rejects.toThrow(/Step 1/);
-    expect(plan.resume(owner, reply("a"))).toEqual(catalog);
+    reply("a");
     await route(input("review"));
-    plan.resume(owner, reply("review"));
+    reply("review");
     await route(input("a"));
-    plan.resume(owner, reply("a"));
-    expect(plan.isActive(owner)).toBe(false);
+    reply("a");
     await expect(route(input("a"))).rejects.toThrow(/finished/);
     expect(sent).toEqual(["a", "b", "review", "a"]);
+    expect(host.events.find(({ kind }) => kind === "queued")).toMatchObject({
+      toolCallId: "call-a",
+      sourceRunId: "run-1",
+      sourceSessionId: "lead",
+      targetSessionId: "a",
+    });
   });
 
   test("only parks a full step after its last outstanding dispatch is confirmed", async () => {
-    const plan = new SessionMessagePlan(owner);
+    const { plan, reply, waits } = turn();
     const gate = Promise.withResolvers<void>();
-    let waits = 0;
-    const route = plan.wrap(
-      async (request) => {
-        if (request.target.sessionId === "a") await gate.promise;
-        return queued(request);
-      },
-      () => waits++,
-    );
+    const route = plan.wrap(async (request) => {
+      if (request.target.sessionId === "a") await gate.promise;
+      return queued(request);
+    });
     const a = route(input("a"));
     await route(input("b"));
-    expect(waits).toBe(0);
+    expect(waits()).toBe(0);
     gate.resolve();
     await a;
-    expect(waits).toBe(1);
-    plan.resume(owner, reply("a"));
-    expect(plan.stepProgress()).toEqual({ finished: 0, total: 3, unassigned: 0, pending: 1 });
-    plan.resume(owner, reply("b"));
-    expect(plan.stepProgress()).toEqual({ finished: 1, total: 3, unassigned: 1, pending: 0 });
+    expect(waits()).toBe(1);
+    reply("a");
+    reply("b");
     await route(input("review"));
-    expect(waits).toBe(2);
-  });
-
-  test("batches only current successful partial results in a fully dispatched lead-only step", async () => {
-    const state = {
-      ...owner,
-      sessionMessagePlan: { ...owner.sessionMessagePlan!, group: { leadOnly: true } },
-    } as SessionState;
-    const plan = new SessionMessagePlan(state);
-    const send = plan.wrap(queued);
-    const [a, b] = [reply("a").results[0]!, reply("b").results[0]!];
-    await send(input("a"));
-    expect(plan.waitingForReports(state, [a])).toBe(false);
-    await send(input("b"));
-    expect(plan.waitingForReports(state, [])).toBe(false);
-    expect(plan.waitingForReports(state, [a])).toBe(true);
-    expect(plan.waitingForReports(state, [b])).toBe(true);
-    expect(plan.waitingForReports({ ...state, startedAt: 2 }, [a])).toBe(false);
-    for (const other of [
-      b,
-      ...reply("b", "failed").results,
-      ...reply("b", "cancelled").results,
-      ...reply("b", "completed", "old").results,
-      ...reply("review").results,
-    ]) {
-      expect(plan.waitingForReports(state, [a, other])).toBe(false);
-    }
-    expect(plan.stepProgress()?.pending).toBe(2);
-    const group = new SessionMessagePlan(owner);
-    await group.wrap(queued)(input("a"));
-    await group.wrap(queued)(input("b"));
-    expect(group.waitingForReports(owner, [a])).toBe(false);
+    expect(waits()).toBe(2);
   });
 
   test("does not park for inline answers, failed sends or unplanned groups", async () => {
-    const plan = new SessionMessagePlan(owner);
-    let waits = 0;
-    const park = () => waits++;
-    const route = plan.wrap(async () => ({ messageId: "ok", status: "completed" }), park);
-    await Promise.all([route(input("a")), route(input("b"))]);
-    await expect(plan.wrap(async () => undefined, park)(input("review"))).rejects.toThrow(
+    const { plan, waits } = turn();
+    const inline: SessionMessageRouter = async ({ workOrder }) => {
+      workOrder!.finished({ status: "completed" }, true);
+      return { messageId: workOrder!.order.messageId, status: "completed" };
+    };
+    await Promise.all([plan.wrap(inline)(input("a")), plan.wrap(inline)(input("b"))]);
+    await expect(plan.wrap(async () => undefined)(input("review"))).rejects.toThrow(
+      "No workflow receipt. Do not resend.",
+    );
+    expect(waits()).toBe(0);
+    const free = turn({ members: ["a"] });
+    await free.plan.wrap(queued)(input("a"));
+    expect(free.waits()).toBe(0);
+  });
+
+  test("another turn, or another worker, goes on from the same record", async () => {
+    const { plan, host, reply } = turn();
+    await Promise.all(["a", "b"].map((id) => plan.wrap(queued)(input(id))));
+    const question = turn(owner.sessionMessagePlan, host, { runId: "run-2" });
+    await expect(question.plan.wrap(queued)(input("a"))).rejects.toThrow(/Step 1/);
+    reply("a");
+    reply("b");
+    const wake = turn(owner.sessionMessagePlan, host, { runId: "run-3", trigger: "wake" });
+    await wake.plan.wrap(queued)(input("review"));
+    reply("review", "failed");
+    await expect(wake.plan.wrap(queued)(input("a"))).rejects.toThrow(/blocked/);
+    const next = turn(owner.sessionMessagePlan, host, { runId: "run-4" });
+    await next.plan.wrap(queued)(input("a"));
+  });
+
+  test("a narrowed catalog never substitutes a peer, and a refusal is recorded", async () => {
+    const { plan, host } = turn();
+    await expect(plan.wrap(queued)({ ...input("a"), catalog: [catalog[0]!] })).rejects.toThrow(
+      "A required workflow Session is unavailable. Do not substitute another Session.",
+    );
+    await plan.refuse("b", ["a"]);
+    expect(host.orders).toMatchObject([
+      { targetSessionId: "a", reason: "step_member_unavailable" },
+      { targetSessionId: "b", reason: "not_allowed" },
+    ]);
+    await plan.wrap(queued)(input("a"));
+  });
+
+  test("an unknown dispatch cannot be retried", async () => {
+    const { plan, host } = turn();
+    await expect(plan.wrap(async () => undefined)(input("a"))).rejects.toThrow(
       /No workflow receipt/,
     );
-    const free = new SessionMessagePlan({ ...owner, sessionMessagePlan: { members: ["a"] } });
-    await free.wrap(queued, park)(input("a"));
-    expect(waits).toBe(0);
+    expect(host.orders[0]).toMatchObject({ status: "failed", reason: "start_failed" });
+    await expect(plan.wrap(queued)(input("b"))).rejects.toThrow(/blocked/);
   });
 
-  test.each(["failed", "cancelled"] as const)("a %s peer blocks later stages", async (status) => {
-    const plan = new SessionMessagePlan(owner);
-    const route = plan.wrap(queued);
-    await Promise.all([route(input("a")), route(input("b"))]);
-    expect(plan.resume(owner, reply("a", status))).toBeUndefined();
-    expect(plan.stepProgress()).toBeUndefined();
-    expect(plan.resume(owner, reply("b"))).toBeUndefined();
-    await expect(route(input("review"))).rejects.toThrow(/blocked/);
+  test("without a Host record, or without its answer, nothing is sent", async () => {
+    const sent: string[] = [];
+    const router: SessionMessageRouter = async (request) => {
+      sent.push(request.target.sessionId);
+      return queued(request);
+    };
+    const fields = { runId: "run", trigger: "user", received: [] } as const;
+    const alone = new SessionMessagePlan(owner, undefined, fields);
+    await expect(alone.wrap(router)(input("a"))).rejects.toThrow(/no verifiable record/);
+    await alone.refuse("b", []);
+
+    const events: object[] = [];
+    const silent = new SessionMessagePlan(
+      owner,
+      { decide: () => new Promise(() => {}), notify: (event) => events.push(event) },
+      fields,
+    );
+    const stop = new AbortController();
+    const sending = silent.wrap(router)({ ...input("a"), signal: stop.signal });
+    stop.abort();
+    await expect(sending).rejects.toMatchObject({ name: "AbortError" });
+    // The Host may still have accepted it, so the order is called off by name.
+    expect(events).toEqual([
+      {
+        kind: "finished",
+        status: "cancelled",
+        reason: "source_cancelled",
+        messageId: expect.any(String),
+        sourceSessionId: "lead",
+        targetSessionId: "a",
+        sourceRunId: "run",
+      },
+    ]);
+    expect(sent).toEqual([]);
   });
 
-  test("a cold or narrowed catalog never reconstructs peers from saved ids", async () => {
-    const plan = new SessionMessagePlan(owner);
-    expect(plan.resume(owner, reply("a"))).toBeUndefined();
-    const route = plan.wrap(queued);
-    await expect(route({ ...input("a"), catalog: [catalog[0]] })).rejects.toThrow(/unavailable/);
-    await route(input("a"));
-    plan.select([catalog[0]]);
-    expect(plan.resume(owner, reply("a"))).toEqual([catalog[0]]);
+  test("an error after the ruling says whether the member or its admission refused", async () => {
+    for (const [fail, status, reason] of [
+      [() => {}, "refused", "member_unavailable"],
+      [(order: WorkOrderDispatch) => order.admitting(), "refused", "admission_refused"],
+    ] as const) {
+      const { plan, host } = turn();
+      const router: SessionMessageRouter = async ({ workOrder }) => {
+        fail(workOrder!);
+        throw Error("no");
+      };
+      await expect(plan.wrap(router)(input("a"))).rejects.toThrow("no");
+      expect(host.orders[0]).toMatchObject({ status, reason });
+    }
+    const { plan, host } = turn();
+    const cancelled: SessionMessageRouter = async () => {
+      throw new SourceSessionCancelled("gone");
+    };
+    await expect(plan.wrap(cancelled)(input("a"))).rejects.toThrow("gone");
+    expect(host.orders[0]).toMatchObject({ status: "cancelled", reason: "source_cancelled" });
   });
 
-  test("fast completion unlocks the next step, but unknown dispatch cannot be retried", async () => {
-    const plan = new SessionMessagePlan(owner);
-    const route = plan.wrap(async ({ target }) => {
-      if (target.sessionId === "review") return;
-      return { messageId: "immediate", status: "completed" };
-    });
-    await Promise.all([route(input("a")), route(input("b"))]);
-    await expect(route(input("review"))).rejects.toThrow(/No workflow receipt/);
-    await expect(route(input("review"))).rejects.toThrow(/blocked/);
+  test("only an envelope addressed to this lead counts as a received result", () => {
+    const mailbox = new NotificationQueue();
+    for (const [id, status] of [
+      ["a", "completed"],
+      ["b", "failed"],
+      ["review", "cancelled"],
+    ] as const)
+      mailbox.enqueue(
+        sessionMessageResultNotification(input(id), "message-" + id, { status, text: "evidence" }),
+      );
+    const delivery = new BackgroundResultDelivery(mailbox.claimResults("lead")!);
+    expect(deliveredReports("lead", delivery)).toEqual([
+      { messageId: "message-a", targetSessionId: "a", status: "completed" },
+      { messageId: "message-b", targetSessionId: "b", status: "failed", reason: "run_failed" },
+      {
+        messageId: "message-review",
+        targetSessionId: "review",
+        status: "cancelled",
+        reason: "stopped",
+      },
+    ]);
+    expect(deliveredReports("other", delivery)).toEqual([]);
+    expect(deliveredReports("lead", undefined)).toEqual([]);
   });
 });

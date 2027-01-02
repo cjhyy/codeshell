@@ -27,7 +27,7 @@ import {
   type SupportedSessionVersion,
 } from "@cjhyy/code-shell-core/session-v2";
 import { hubQuickChats } from "./hub-quick-chat.js";
-import { BotSelectionError, teamCreationModel, prepareBotTurn, type BotRunFields, nativeSessionCapabilities, goalRunFields, isHostQuickChatId, type QuickChatGrant, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { BotSelectionError, teamCreationModel, prepareBotTurn, type BotRunFields, nativeSessionCapabilities, goalRunFields, isHostQuickChatId, type QuickChatGrant, SessionV2Directory, TeamWorkOrders } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionIndex } from "../session-index.js";
 import { createHubSessionHistory } from "./hub-session-history.js";
 import { hubDirectory } from "./hub-session-directory.js";
@@ -186,6 +186,18 @@ export function createHubSessionInput(
     isFresh,
     settingDefaults,
   );
+  const observeFirstInput = (sessionId: string) => {
+    if (current() && !directory.registeredProject(sessionId)) recover(sessionId);
+  };
+  const teams = new TeamWorkOrders({
+    run(command) {
+      if ((command.kind === "decide" || command.kind === "wake") && !current()) return;
+      const { answer, changed } = directory.workOrders.apply(command);
+      void connectDirectory?.follow(changed).catch(() => {});
+      return answer;
+    },
+    register: observeFirstInput,
+  });
   const quick = hubQuickChats({ sessions, directory, projectId, workspace, current, runSettings });
   type Idle = (sessionId: string) => Promise<boolean>;
   let bindIdle!: (idle: Idle) => void;
@@ -306,10 +318,13 @@ export function createHubSessionInput(
       };
     },
     ownsSession: (id: string) => directory.ownsSession(id),
-    observeFirstInput(sessionId: string) {
-      if (current() && !directory.registeredProject(sessionId)) recover(sessionId);
+    observeFirstInput,
+    teams,
+    close() {
+      // Its storage is synchronous: what the worker still has out is recorded first.
+      void teams.close();
+      directory.close();
     },
-    close: () => directory.close(),
     /** Trusted Host commands. Sockets enter through connectDirectory. */
     settings: {
       record: (sessionId: string) =>

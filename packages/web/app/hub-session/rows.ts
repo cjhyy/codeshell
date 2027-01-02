@@ -1,22 +1,19 @@
-import type { BotChat } from "../../src/lib/botChats.js";
-import {
-  teamExchange,
-  type SessionItem,
-  type SessionItemOf,
-  type SessionTurn,
-} from "@cjhyy/code-shell-core/session-v2";
+import type { SessionItem, SessionItemOf, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import {
   missingReplies,
+  teamEntries,
   turnParts,
   turnState,
   unplacedSteps,
   type StepsPart,
+  type TeamEntry,
+  type TeamScope,
   type TurnState,
 } from "../../src/session/client.js";
 import type { HubOptimisticInput, HubSessionFeed } from "./types.js";
 
 export type HubSessionRow =
-  | { kind: "item"; id: string; item: SessionItem; incoming?: true }
+  | { kind: "item"; id: string; item: SessionItem; incoming?: true; team?: TeamEntry }
   /** Neighbouring steps, folded behind one line where they happened. */
   | { kind: "steps"; id: string; turnId: string; part: StepsPart }
   /** The files the whole turn changed. `item` holds their diffs once it was read. */
@@ -37,10 +34,7 @@ export const hubItemKey = (item: { turnId: string; itemId: string }) =>
 const byId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Display order only; the controlled feed remains the single history. */
-export function hubSessionRows(
-  feed: HubSessionFeed,
-  receipts?: BotChat["receipts"],
-): HubSessionRow[] {
+export function hubSessionRows(feed: HubSessionFeed, team?: TeamScope): HubSessionRow[] {
   const turns = [...feed.turns].sort((a, b) => a.ordinal - b.ordinal || byId(a.turnId, b.turnId));
   const items = feed.items
     .filter((item) => item.parentItemId === undefined)
@@ -51,6 +45,7 @@ export function hubSessionRows(
         byId(a.itemId, b.itemId) ||
         byId(a.turnId, b.turnId),
     );
+  const entries = team && teamEntries(items, team);
   const grouped = new Map<string, SessionItem[]>();
   for (const turn of turns) grouped.set(turn.turnId, []);
   for (const item of items) {
@@ -76,7 +71,7 @@ export function hubSessionRows(
       ? turnParts(
           turn,
           list.filter((item) => item !== changes),
-          receipts ? (item) => (teamExchange(item, receipts) ? "entry" : undefined) : undefined,
+          entries && ((item) => (entries.has(item) ? "entry" : undefined)),
         )
       : list.map((item) => ({ kind: "item" as const, id: item.itemId, item }));
     const count = turn && feed.expandTurn ? missingReplies(turn, list) : 0;
@@ -87,11 +82,13 @@ export function hubSessionRows(
     const after = count || unplaced ? (list[0]?.itemId === turn?.firstUserItemId ? 1 : 0) : -1;
     if (after === 0) missing();
     for (const [index, part] of parts.entries()) {
+      const entry = part.kind === "item" ? entries?.get(part.item) : undefined;
       if (part.kind === "item")
         rows.push({
           kind: "item",
           id: hubItemKey(part.item),
           item: part.item,
+          ...(entry && { team: entry }),
           ...(turn?.trigger === "hostMessage" &&
             turn.firstUserItemId === part.item.itemId && { incoming: true as const }),
         });

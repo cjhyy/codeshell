@@ -53,11 +53,13 @@ test("a lead can edit and withdraw only its own unstarted messages, preserving u
   expect(first.input.message).toBe("revised");
   expect(() => lead.change("one", one!.revision, "stale")).toThrow();
   const version = lead.pending().queued[0]!.revision;
+  lead.append("one", version, "keep QA");
+  expect(() => lead.append("one", version, "stale")).toThrow();
   lead.change("two", two!.revision);
   await expect(other.turn).rejects.toMatchObject({ name: "AbortError" });
   gate.resolve();
   await Promise.all([busy, first.turn, user]);
-  expect(received).toEqual(["busy", "revised", "private"]);
+  expect(received).toEqual(["busy", "revised\n\n【补充要求】\nkeep QA", "private"]);
   expect(lead.pending().queued).toEqual([]);
   expect(() => lead.change("one", version)).toThrow();
 });

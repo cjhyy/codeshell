@@ -32,17 +32,3 @@ export function teamMessagePreview(text: string, report: boolean): string | unde
   if (head.length === text.length) return;
   return (report ? plainReply(head) : head).trimEnd() + "…";
 }
-
-/** No status inference from translated text. These actions already have native receipts. */
-export function teamCoordinationLabel(
-  kind: NonNullable<import("@cjhyy/code-shell-core/session-v2").Exchange["coordination"]>,
-  translate: (zh: string, en: string) => string,
-) {
-  const labels = {
-    ask: ["内部求助", "Internal question"], report: ["进展", "Progress"],
-    answer: ["团长答复", "Lead reply"], edit: ["更新派单", "Task updated"],
-    withdraw: ["撤回派单", "Task withdrawn"], invite: ["邀请并派单", "Invited and assigned"],
-  } as const;
-  const [zh, en] = labels[kind];
-  return translate(zh, en);
-}

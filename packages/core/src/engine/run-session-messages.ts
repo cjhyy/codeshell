@@ -1,21 +1,28 @@
 import { teamInvitation } from "../session/team-invitation.js";
-import type { TeamControl } from "../session/team-coordination.js";
+import { TeamCoordination, type TeamControl } from "../session/team-coordination.js";
 import type { SessionMessageToolService } from "../session/session-message.js";
+import { randomUUID } from "node:crypto";
 import type { SessionManager } from "../session/session-manager.js";
 import type { SessionMessageRouter } from "../session/session-message.js";
 import { SessionMessagePlan } from "../session/session-message-plan.js";
 import { validSessionMessagePlan } from "../session/validate-message-plan.js";
-import type { NotificationEnvelope } from "../tool-system/builtin/agent-notifications.js";
+import { deliveredReports } from "../session/work-order-dispatch.js";
+import type { WorkOrderPort } from "../session/work-order.js";
 import type { SessionState } from "../types.js";
 import { createAuthorizedSessionMessageService } from "./engine-workspace-authority.js";
 import type { EngineRunOptions } from "./run-types.js";
+import type { EngineResult } from "./types.js";
 
-/** Per Engine. A result wake may continue only this Engine's live workflow. */
+/** Per Engine. Holds the current turn only: a team's progress is the Host's record. */
 export class RunSessionMessages {
+  private orders?: WorkOrderPort;
+  private lead?: string;
   private messagePlan?: SessionMessagePlan;
-
+  // Only live reply/queue capabilities cross turns. The Host owns all dispatch decisions.
+  private channel?: TeamCoordination;
   close() {
-    this.messagePlan?.coordination?.close();
+    this.channel?.close();
+    this.channel = undefined;
     this.messagePlan = undefined;
   }
 
@@ -33,7 +40,7 @@ export class RunSessionMessages {
     if (!service || !router || !plan?.coordination || !state.sessionMessagePlan?.group?.leadOnly)
       return;
     const root = manager.readSessionMainRoot(state.sessionId);
-    const targets = service.targets;
+    const targets = plan.coordination.targets;
     const invite = root && state.sessionMessagePlan.inviteSlots?.length
       ? teamInvitation(state, plan, root,
         id => this.messagePlan === plan && !manager.exists(id), persist,
@@ -42,11 +49,13 @@ export class RunSessionMessages {
           router: plan.wrap(router), rawTargets: [...targets, target],
         }))
       : undefined;
-    return { role: "lead", channel: plan.coordination, invite };
+    return { role: "lead", channel: plan.coordination, invite, afterReply: () => plan.afterReply() };
   }
 
-  waitingForReports(state: SessionState, items: readonly NotificationEnvelope[]) {
-    return this.messagePlan?.waitingForReports(state, items) ?? false;
+
+
+  setOrders(orders: WorkOrderPort | undefined) {
+    this.orders = orders;
   }
 
   /** Direct turns, assignments and wakes can share a Session. Never persist
@@ -54,7 +63,7 @@ export class RunSessionMessages {
   briefForTurn(state: SessionState, options: EngineRunOptions | undefined, routed: boolean) {
     const notice = [
       routed && state.sessionMessagePlan?.group?.leadOnly
-        ? "你是唯一对接用户的团长。内部问题和阶段进展都不是最终交付。TeamControl 的 ask 是成员在等你答复，先核实群内已知事实，必要时找其他成员补充，用 reply 带原 request_id 和 message 回复。优先解决内部问题，不要把它原样转问用户。仅需用户决策的事项使用 AskUserQuestion，绝不代批操作。不要向用户播报内部沟通。pending 可查内部问题和未开始的派单，edit 或 withdraw 只针对自己未开始的派单。新成员仅通过 candidates 和 invite 邀请，邀请需确认，已经派单不要重复发送。"
+        ? "你是唯一对接用户的团长。内部问题和阶段进展都不是最终交付。TeamControl 的 ask 是成员在等你答复，先核实群内已知事实，必要时找其他成员补充，用 reply 带原 request_id 和 message 回复。优先解决内部问题，不要把它原样转问用户。仅需用户决策的事项使用 AskUserQuestion，绝不代批操作。不要向用户播报内部沟通。pending 可查内部问题和未开始的派单，edit、append 或 withdraw 只针对自己未开始的派单。新成员仅通过 candidates 和 invite 邀请，邀请需确认，已经派单不要重复发送。"
         : undefined,
       this.turnNotice(options, routed),
     ].filter(Boolean).join("\n") || undefined;
@@ -75,12 +84,14 @@ export class RunSessionMessages {
       );
     // forTurn exposes a router on wake only after validating the sender and receipt.
     if (options?.trigger !== "background_wake" || !routed) return;
-    const step = this.messagePlan?.stepProgress();
-    if (!step) return;
+    const step = options.teamWake?.progress;
+    if (!step?.total || step.blocked) return;
     if (step.finished === step.total) return "所有步骤均已收到回报。请汇总结果，不再派单。";
     const stage = `当前工作流第 ${step.finished + 1}/${step.total} 步。`;
     if (!step.unassigned)
-      return stage + `本轮开始时已派单，仍有 ${step.pending} 份回报未到。请等候，不重复派单。`;
+      return (
+        stage + `本轮开始时已派单，仍有 ${step.pending.length} 份回报未到。请等候，不重复派单。`
+      );
     return (
       stage +
       `本轮开始时有 ${step.unassigned} 位成员未派单。请按本步分工调用 SendMessageToSession。后续进展以本轮工具回执为准，已派发的不要重发。` +
@@ -95,39 +106,72 @@ export class RunSessionMessages {
     state: SessionState,
     options: EngineRunOptions | undefined,
     waitForReports: () => void,
+    runId: string = state.runId ?? randomUUID(),
   ) {
     let rawTargets = options?.sessionMessageTargets;
+    let plan: SessionMessagePlan | undefined;
+    this.lead = undefined;
+    this.messagePlan = undefined;
     if (state.sessionMessagePlan !== undefined) {
-      if (!router || !validSessionMessagePlan(state.sessionMessagePlan, state.sessionId)) return;
-      if (options?.trigger === "background_wake") {
-        rawTargets = this.messagePlan?.resume(state, options.backgroundDelivery);
-        if (!this.messagePlan || !rawTargets) return;
-      } else {
-        if (options?.injected || options?.trigger === "host_message") return;
-        if (!Array.isArray(rawTargets)) {
-          this.close();
-          return;
-        }
-        if (!this.messagePlan?.isActive(state)) {
-          this.close();
-          this.messagePlan = new SessionMessagePlan(state);
-        }
-        // A foreground input can drain results left by a stopped background wake.
-        this.messagePlan.resume(state, options?.backgroundDelivery);
-        rawTargets = this.messagePlan.select(rawTargets);
+      const { orders } = this;
+      const { sessionId: sourceSessionId } = state;
+      this.lead = sourceSessionId;
+      const delivery = options?.backgroundDelivery;
+      const received = deliveredReports(sourceSessionId, delivery);
+      if (received.length)
+        delivery!.whenAccepted(() =>
+          orders?.notify({ kind: "reported", sourceSessionId, reports: received }),
+        );
+      if (!router || !validSessionMessagePlan(state.sessionMessagePlan, sourceSessionId)) return;
+      const wake = options?.trigger === "background_wake";
+      const channel = state.sessionMessagePlan.group?.leadOnly
+        ? (this.channel ??= new TeamCoordination()) : undefined;
+      const internal = delivery?.results.filter(item => channel?.matches(item, sourceSessionId));
+      if (internal?.length)
+        delivery!.whenAccepted(() => internal.forEach(item => channel?.consume(item, sourceSessionId)));
+      if (wake) {
+        rawTargets = options.teamWake?.targets ?? (internal?.length ? channel?.targets : undefined);
+        if (!rawTargets?.length) return;
+      } else if (options?.injected || options?.trigger === "host_message") return;
+      plan = new SessionMessagePlan(state, orders, {
+        runId,
+        trigger: wake ? "wake" : "user",
+        received,
+        waitForReports: state.sessionMessagePlan.group?.leadOnly ? waitForReports : undefined,
+      }, channel);
+      if (!wake) {
+        const allowed = Array.isArray(rawTargets) ? plan.select(rawTargets) : undefined;
+        // This input may leave out a member. A later wake must not bring that
+        // member back, even when this turn dispatches nothing.
+        orders?.notify({
+          kind: "scope",
+          sourceSessionId,
+          allowed: (allowed ?? []).slice(0, 100).map(({ sessionId }) => sessionId),
+        });
+        channel?.declined.clear();
+        if (channel) channel.targets = allowed?.slice(0, 100) ?? [];
+        if (!allowed) return;
+        rawTargets = allowed;
       }
-      router = this.messagePlan.wrap(
-        router,
-        state.sessionMessagePlan.group?.leadOnly ? waitForReports : undefined,
-      );
-    } else {
-      this.close();
+      this.messagePlan = plan;
+      router = plan.wrap(router);
     }
-    return createAuthorizedSessionMessageService({
+    const service = createAuthorizedSessionMessageService({
       sessionManager,
       router,
       sourceSessionId: state.sessionId,
       rawTargets,
+      refuse: plan?.refuse.bind(plan),
     });
+    if (service && plan?.coordination) plan.coordination.targets = [...service.targets];
+    return service;
+  }
+
+  /** The lead's own answer. Whether it closes the round is for the Host to say. */
+  endTurn(result: Pick<EngineResult, "reason" | "text" | "replayed">) {
+    const sourceSessionId = this.lead;
+    this.lead = undefined;
+    if (sourceSessionId && !result.replayed && result.reason === "completed" && result.text.trim())
+      this.orders?.notify({ kind: "replied", sourceSessionId });
   }
 }

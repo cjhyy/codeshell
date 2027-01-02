@@ -4,7 +4,11 @@ import { interruptSessionTurn, isHostQuickChatId, nativeQuickChatStopResult, tea
 import { randomUUID } from "node:crypto";
 import { creationMount } from "@cjhyy/code-shell-core/internal";
 import type { NativeRetryScope } from "./native-creation-retry.js";
-import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import {
+  unassignedSessionProject,
+  WORK_ORDER_NOTIFICATION,
+  WORKER_EPOCH_ENV,
+} from "@cjhyy/code-shell-core/session-v2";
 import type { NativeCreation, RuntimeConfirmation } from "./session-creation.js";
 import type {
   SessionV2Registration,
@@ -72,6 +76,10 @@ export function bindHostWorker(
     sessionLive?: Pick<
       import("@cjhyy/code-shell-host/session-v2").SessionLiveSource,
       "background" | "workerExited" | "updateSubagents"
+    >;
+    teamWorkOrders?: Pick<
+      import("@cjhyy/code-shell-host/session-v2").TeamWorkOrders,
+      "workerStarted" | "workerExited" | "observe"
     >;
     dispatchApproval: ReturnType<typeof workerApprovalDispatch>;
     observeWorkerLine?(line: ParsedWorkerLine): void | "stale";
@@ -167,7 +175,11 @@ export function bindHostWorker(
       operationLedger: (req, current) => runs.run(req, current),
     }),
     ...launch,
-    buildEnv: () => env,
+    // Every process gets its own name, so an older one can no longer be heard.
+    buildEnv: () => ({
+      ...env,
+      [WORKER_EPOCH_ENV]: observers.teamWorkOrders?.workerStarted(generation),
+    }),
     onWorkerStarted: ({ pid }) => {
       post({ type: "started", generation, pid });
       observers.onStarted?.();
@@ -185,6 +197,7 @@ export function bindHostWorker(
       privateRuns.clear();
       runs?.close();
       try {
+        void observers.teamWorkOrders?.workerExited(generation);
         observers.workerExited?.(generation);
         observers.sessionLive?.workerExited();
         observers.petProjection?.workerState(generation, info.clean ? "reclaimed" : "disconnected");
@@ -218,6 +231,11 @@ export function bindHostWorker(
     }
     if (notification?.method === "host/sessionBackground" && notification.id === undefined) {
       observers.sessionLive?.background(notification.params);
+      return;
+    }
+    if (notification?.method === WORK_ORDER_NOTIFICATION) {
+      if (notification.id === undefined)
+        void observers.teamWorkOrders?.observe(generation, notification.params);
       return;
     }
     if (notification?.method === "host/teamSessionCreated") {

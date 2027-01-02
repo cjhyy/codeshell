@@ -8,6 +8,9 @@ import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archi
 import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import { workbenchDirectoryOperation } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { desktopTeamWorkOrders } from "./team-work-orders.js";
+import { desktopMimiWorkOrders } from "./mimi-work-orders.js";
+import { outputRecoveryRegistrations } from "./output-recovery-registration.js";
 import { adoptDelegatedSessions } from "./delegated-session-adoption.js";
 import { SessionTitles } from "./session-title.js";
 import { mountedProject, SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
@@ -350,6 +353,7 @@ const mimiTasks = new HostedMimiTasks(
     const text = mimiCorrectedResult(task);
     if (text) void mimiChat.updateQuietly(mimiClosureRowId(task), { text, edited: true });
   },
+  desktopMimiWorkOrders(storage, async () => (await readMimiList(storage, "metadata")).petSessionId),
 );
 const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
   parent.postMessage({ type: "mimi-records-changed", domain }),
@@ -510,38 +514,11 @@ const directoryService = new SessionDirectoryService({
   },
   idle: (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
 });
-/**
- * Private Main pipe only. Prepare and settle require the output-history write
- * fence Main holds for this exact recovery; no client supplies these fields.
- */
-async function outputRecoveryRegistration(params: unknown) {
-  const { action, sessionId, token, projectId, planId } = (params ?? {}) as Record<string, unknown>;
-  if (typeof sessionId !== "string") throw new Error("Invalid output recovery registration");
-  const db = await storage;
-  if (action === "repair") return directoryService.refresh([sessionId]);
-  if (action === "pending")
-    return (await db.request<boolean>("session-v2/recoveryRebindPending", sessionId)) === true;
-  if (
-    typeof token !== "string" ||
-    !historyFence.owns(sessionId, token) ||
-    (projectId !== null && typeof projectId !== "string")
-  )
-    throw new Error("Output recovery fence is not held");
-  const project = projectId ?? unassignedSessionProject;
-  if (action === "prepare") {
-    if (typeof planId !== "string") throw new Error("Invalid output recovery registration");
-    return db.request("session-v2/prepareRecoveryRebind", [sessionId, project, planId]);
-  }
-  if (action !== "settle") throw new Error("Invalid output recovery registration");
-  const result = await db.request<string>("session-v2/settleRecoveryRebind", [sessionId, project]);
-  if (!historyFence.owns(sessionId, token)) throw new Error("Output recovery fence is not held");
-  if (result === "rebound") {
-    // Old views, cursors and live state all belong to the replaced identity.
-    sessionReads.liveSource?.invalidate(sessionId);
-    directoryService.announce(await sessionReadHostId(), project, sessionId);
-  }
-  return result;
-}
+const outputRecoveryRegistration = outputRecoveryRegistrations({
+  storage, historyFence, directory: directoryService, hostId: sessionReadHostId,
+  invalidate: (id) => sessionReads.liveSource?.invalidate(id),
+});
+const teamWorkOrders = desktopTeamWorkOrders(storage, directoryService);
 const quickChat = desktopQuickChats({
   onDesktopViewsGone: (id) => approvals.declineUnattendedQuickChat(id),
   storage, root: sessionsRoot(), creation, admissions: runAdmissions, worker: () => worker,
@@ -635,6 +612,7 @@ const business = new HostBusinessCalls({
   },
   "session/assertRunAdmission": ({ request, admission }) =>
     runAdmissions.assertCurrent(request, admission),
+  ...teamWorkOrders.operations,
   "session/archiveState": archiveState,
   "mobile/sessionV2Host": sessionReadHostId,
   ...workbenchDirectoryOperation(
@@ -1036,6 +1014,7 @@ parent.on("message", ({ data, ports }) => {
       runAdmission: runAdmissions,
       runOperations,
       output,
+      teamWorkOrders: teamWorkOrders.orders,
       sessionRegistration: {
         confirmRuntime,
         ...creation.workbench({

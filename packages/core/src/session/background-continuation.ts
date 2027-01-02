@@ -57,6 +57,13 @@ export class BackgroundResultDelivery {
   }
   private accepted = false;
   private finished = false;
+  private readonly listeners: (() => void)[] = [];
+
+  /** Runs once the model has really received these results. */
+  whenAccepted(listener: () => void): void {
+    if (this.accepted) listener();
+    else this.listeners.push(listener);
+  }
 
   constructor(
     private readonly claim:
@@ -79,6 +86,7 @@ export class BackgroundResultDelivery {
     if (this.finished || this.accepted) return;
     this.accepted = true;
     this.claim.acknowledge();
+    for (const listener of this.listeners.splice(0)) listener();
   }
 
   observe(event: StreamEvent): void {

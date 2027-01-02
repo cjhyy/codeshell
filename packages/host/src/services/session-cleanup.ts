@@ -4,6 +4,7 @@ import { isQuickChatSessionId } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver, type StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import { advanceProjectVersion } from "./session-directory-schema.js";
 import { assertSessionFileId } from "./session-files.js";
+import { purgeWorkOrders } from "./session-work-orders.js";
 import { deleteSessionHistory, SESSION_HISTORY_FILE } from "./session-history-store.js";
 
 /** Every directory table keyed by one Session id (`session_input_offsets` follows its inputs). */
@@ -137,6 +138,7 @@ export class SessionCleanup {
         [id],
       );
     this.db.run("DELETE FROM session_child_links WHERE childSessionId=?", [id]);
+    purgeWorkOrders(this.db, id);
     for (const table of purgedTables)
       this.db.run(`DELETE FROM ${table} WHERE sessionId=?`, [id]);
     if (project) advanceProjectVersion(this.db, project.projectId);

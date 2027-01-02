@@ -1,3 +1,4 @@
+import { TeamWithdrawal } from "../session/team-coordination.js";
 import { recordSessionStop, retrySessionStop, type StopStateStore } from "../session/stop-state.js";
 import { BackgroundResultDelivery } from "../session/background-continuation.js";
 import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
@@ -82,6 +83,8 @@ export interface TurnOpts {
    *  the disk reader skips it as a user bubble on replay. See Engine.run. */
   injected?: boolean;
   backgroundDelivery?: BackgroundResultDelivery;
+  /** The Host's own view of a team for the wake that delivers a member's result. Never from RPC. */
+  teamWake?: import("../session/work-order.js").TeamWake;
   /** Stable id for this user-intent; forwarded to Engine.run for idempotency. */
   clientMessageId?: string;
   prepareBackgroundPark?: EngineRunOptions["prepareBackgroundPark"];
@@ -352,7 +355,7 @@ export class ChatSession {
         if (!item || expected !== revision) return false;
         if (replacement === undefined) {
           this.queue.splice(this.queue.indexOf(item), 1);
-          item.reject(cancelledBeforeRun());
+          item.reject(new TeamWithdrawal("Withdrawn by the team lead."));
         } else {
           item.task = replacement;
           edited(replacement);
@@ -960,6 +963,7 @@ export class ChatSession {
         sessionBrief: next.opts.sessionBrief,
         sessionMessagePlan: next.opts.sessionMessagePlan,
         sessionMessageTeamId: next.opts.sessionMessageTeamId,
+        teamWake: next.opts.teamWake,
         teamAssignment: next.opts.teamAssignment ? true : undefined,
         teamContact: next.opts.teamContact,
         sessionMessageOrigin: next.opts.sessionMessageOrigin,

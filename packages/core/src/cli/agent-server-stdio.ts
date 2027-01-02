@@ -50,6 +50,7 @@ import { StdioTransport } from "../protocol/transport.js";
 import { createGoalControlClaimClient } from "../protocol/goal-control-admission.js";
 import { createPluginHostAuthority } from "../plugin-runtime/host-authority.js";
 import { createNotification, Methods } from "../protocol/types.js";
+import { WORK_ORDER_NOTIFICATION, WORKER_EPOCH_ENV } from "../session/work-order.js";
 import { setCronChangedSink, setCronCreateAuthority } from "../tool-system/builtin/cron.js";
 import { setModelCatalogChangedSink } from "../tool-system/builtin/edit-model-catalog.js";
 import { setCapabilityChangedSink } from "../tool-system/builtin/install-capability.js";
@@ -565,6 +566,7 @@ const goalDiskReader = new SessionManager(
   composition.engine.sessionWorkspaces[0]?.value,
 );
 
+const workerEpoch = process.env[WORKER_EPOCH_ENV];
 const agentServer = new AgentServer({
   chatManager,
   transport: stdioTransport,
@@ -575,6 +577,15 @@ const agentServer = new AgentServer({
     runsHostSessions && (workspaceBridgeEnabled || process.env.CODE_SHELL_HUB_TEAM_SESSIONS === "1") &&
     process.env.CODE_SHELL_BACKGROUND_ADMISSION === "1"
       ? (receipt) => stdioTransport.send(createNotification("host/teamSessionCreated", receipt))
+      : undefined,
+  // Only a Host that keeps the team record names this process. A standalone
+  // terminal has none, so its team leads cannot dispatch.
+  workOrders:
+    runsHostSessions && workerEpoch
+      ? {
+          epoch: workerEpoch,
+          notify: (message) => stdioTransport.send(createNotification(WORK_ORDER_NOTIFICATION, message)),
+        }
       : undefined,
   workspaceBridge: workspaceBridgeEnabled,
   panelBridge: true,

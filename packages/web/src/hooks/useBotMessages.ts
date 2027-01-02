@@ -1,23 +1,21 @@
 import { useEffect } from "react";
-import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
-import type { SessionClient } from "../session/client.js";
-import type { BotChat } from "../lib/botChats.js";
+import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import { teamEntries, type SessionClient, type TeamScope } from "../session/client.js";
+import { botTeam, type BotChat } from "../lib/botChats.js";
 import type { WorkSelection } from "./mobileSessionReads.js";
 
-type Receipts = NonNullable<BotChat["receipts"]>;
-
-/** Keep the summary and its pending cards, plus proven group deliveries. Use
+/** Keep the summary and its pending cards, plus the group's recorded deliveries. Use
  * the same Session item order and the reader's already-expanded message text. */
 export function withBotMessages(
   selection: WorkSelection | undefined,
-  receipts?: Receipts,
+  team?: TeamScope,
 ): WorkSelection | undefined {
   const state = selection?.session;
   if (
     !selection ||
     !state ||
-    !receipts ||
-    selection.sessionId !== receipts.leadSessionId ||
+    !team ||
+    selection.sessionId !== team.leadSessionId ||
     state.phase !== "ready" ||
     selection.phase !== "ready"
   )
@@ -28,41 +26,33 @@ export function withBotMessages(
     turn.set(item.itemId, item);
     byTurn.set(item.turnId, turn);
   }
+  const entries = teamEntries(state.items, team);
   const visibleItems: SessionItem[] = [];
   for (const item of state.items) {
     const known = byTurn.get(item.turnId)?.get(item.itemId);
     if (known) visibleItems.push(known);
-    else if (!item.parentItemId && teamExchange(item, receipts)) visibleItems.push(item);
+    else if (entries.has(item)) visibleItems.push(item);
   }
   return visibleItems.length > state.visibleItems.length
     ? { ...selection, session: { ...state, visibleItems } }
     : selection;
 }
 
-function isDispatch(item: SessionItem) {
-  if (item.type !== "toolCall" || item.withheld || !item.args || !("value" in item.args))
-    return false;
-  return (
-    item.toolName === "SendMessageToSession" || item.toolName === "TeamControl" ||
-    (item.toolName === "CallTool" &&
-      (item.args.value.name === "SendMessageToSession" || item.args.value.name === "TeamControl"))
-  );
-}
-
 /** A deferred list page can omit the member's result as well as the
- * dispatch. Only fetch replies addressed to this group's verified roster. */
-export function botReceiptIds(items: readonly SessionItem[], receipts: Receipts) {
+ * dispatch. Only fetch the reports this team's record names. */
+export function botReceiptIds(items: readonly SessionItem[], team: TeamScope) {
+  const entries = teamEntries(items, team);
   const dispatches: string[] = [];
   const replies: string[] = [];
   for (const item of items) {
-    if (item.parentItemId) continue;
-    if (dispatches.length < 8 && isDispatch(item)) dispatches.push(item.itemId);
+    const kind = entries.get(item)?.kind;
+    if (kind === "dispatch" && dispatches.length < 8) dispatches.push(item.itemId);
     else if (
+      kind === "report" &&
       replies.length < 8 &&
       item.type === "subAgent" &&
       !item.result?.text &&
-      !item.error?.text &&
-      teamExchange(item, receipts)?.report
+      !item.error?.text
     )
       replies.push(item.itemId);
   }
@@ -74,8 +64,8 @@ export function botReceiptIds(items: readonly SessionItem[], receipts: Receipts)
  * No subscription changes, no new reader, no full results of unrelated tools. */
 export function useBotMessages(client: SessionClient, selection?: WorkSelection, chat?: BotChat) {
   const state = selection?.session;
-  const receipts = chat?.receipts;
-  const id = receipts?.leadSessionId;
+  const team = botTeam(chat);
+  const id = team?.leadSessionId;
   const ready =
     id &&
     selection?.sessionId === id &&
@@ -85,6 +75,8 @@ export function useBotMessages(client: SessionClient, selection?: WorkSelection,
   const epoch = client.authorityEpoch;
   const turns =
     ready &&
+    // An unverifiable team has no cards to fill.
+    team.run !== null &&
     state.turns
       .slice(-6)
       .reverse()
@@ -97,16 +89,20 @@ export function useBotMessages(client: SessionClient, selection?: WorkSelection,
   const key =
     turns &&
     JSON.stringify([
-      receipts?.roster.map((actor) => actor.sessionId),
+      team?.roster.map((actor) => actor.sessionId),
       turns.map((turn) => [
         turn.turnId,
         turn.stats.subAgents,
         turn.stats.backgroundRunning,
         turn.status,
+        // A report is only known by its order, which can arrive after the turn.
+        team?.run?.orders
+          .filter((order) => order.turnId === turn.turnId)
+          .map((order) => [order.messageId, order.reportedAt !== undefined]),
       ]),
     ]);
   useEffect(() => {
-    if (!receipts || !turns || !turns.length || client.selectedSessionId !== id) return;
+    if (!team || !turns || !turns.length || client.selectedSessionId !== id) return;
     const view = client.current;
     if (!view) return;
     let live = true;
@@ -119,7 +115,7 @@ export function useBotMessages(client: SessionClient, selection?: WorkSelection,
       for (const { turnId } of turns) {
         if (!current()) break;
         const page = await view.listItems({ turnId, deferOutput: true });
-        const itemIds = botReceiptIds(page.data, receipts);
+        const itemIds = botReceiptIds(page.data, team);
         if (current() && itemIds.length) await view.readItems({ turnId, itemIds });
       }
     };
@@ -130,5 +126,5 @@ export function useBotMessages(client: SessionClient, selection?: WorkSelection,
       live = false;
     };
   }, [client, epoch, key, id, state?.incarnation]);
-  return withBotMessages(selection, receipts);
+  return withBotMessages(selection, team);
 }

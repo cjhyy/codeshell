@@ -1,8 +1,9 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
-import { teamCoordinationLabel, teamMessagePreview } from "@cjhyy/code-shell-session-client";
+import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import { teamMessagePreview, type TeamEntry } from "@cjhyy/code-shell-session-client";
+import { teamEntryWords } from "@codeshell/web/lib/teamWords";
 import { type BotChats, type BotStartAction } from "@codeshell/web/hooks/useBotChats";
 import {
   botListInfo,
@@ -608,7 +609,12 @@ function GroupDetails({
   close,
 }: Navigation & { chat: BotChat; close(): void }) {
   const t = useCopy();
-  const { members, steps, tasks } = groupInfo(chat, bots.chats, bots.unavailable, t);
+  const { members, steps, tasks, finished, progress } = groupInfo(
+    chat,
+    bots.chats,
+    bots.unavailable,
+    t,
+  );
   return (
     <>
       <View style={styles.infoHeading}>
@@ -663,6 +669,11 @@ function GroupDetails({
           );
         })}
       </View>
+      {!!progress && (
+        <Text style={styles.hint} accessibilityLiveRegion="polite">
+          {progress}
+        </Text>
+      )}
       {!!steps?.length && (
         <>
           <View style={styles.infoHeading}>
@@ -672,7 +683,7 @@ function GroupDetails({
           </View>
           {steps.map((step, i) => (
             <View key={i} style={[ui.row, { marginHorizontal: 18, marginBottom: 8, gap: 10 }]}>
-              <Text style={[styles.highlight, styles.role]}>{i + 1}</Text>
+              <Text style={[styles.highlight, styles.role]}>{i < finished ? "✓" : i + 1}</Text>
               <Text style={[ui.text, { flexShrink: 1 }]}>{step}</Text>
             </View>
           ))}
@@ -962,15 +973,27 @@ function ExchangeText({ body, report }: { body: string; report: boolean }) {
   );
 }
 
-export function BotItem({ item, children }: { item: SessionItem; children: ReactNode }) {
+/** A member without a seat in the public roster still goes by its name. */
+const speaker = (chat: BotTranscript, actor: TeamEntry["sender"]): BotPerson =>
+  botSpeaker(chat, actor) ?? { name: actor.profileName, label: actor.label };
+
+export function BotItem({
+  item,
+  entry,
+  children,
+}: {
+  item: SessionItem;
+  /** The card the Host's team record makes of this item. */
+  entry?: TeamEntry;
+  children: ReactNode;
+}) {
   const t = useCopy();
   const chat = useContext(BotContext);
   const [show, details] = useState(false);
   if (!chat) return <>{children}</>;
-  const receipt = chat.receipts && teamExchange(item, chat.receipts);
-  if (chat.activityHidden && (receipt || item.type === "toolCall" || item.type === "subAgent"))
+  if (chat.activityHidden && (entry || item.type === "toolCall" || item.type === "subAgent"))
     return null;
-  if (!receipt && item.type === "subAgent" && item.agentId?.startsWith("session-message-"))
+  if (!entry && item.type === "subAgent" && item.agentId?.startsWith("session-message-"))
     return (
       <View style={{ paddingHorizontal: 16 }}>
         <Pressable
@@ -986,9 +1009,12 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
         {show && children}
       </View>
     );
-  const person = botSpeaker(chat, receipt?.sender);
-  const target = receipt?.target && botSpeaker(chat, receipt.target);
-  if (!person || (!receipt && item.type !== "agentMessage")) return <>{children}</>;
+  const person = entry ? speaker(chat, entry.sender) : botSpeaker(chat);
+  const dispatch = entry?.kind === "dispatch" ? entry : undefined;
+  const target = dispatch?.target && speaker(chat, dispatch.target);
+  const words = entry && teamEntryWords(entry, t);
+  const outcome = dispatch?.outcome && dispatch.item[dispatch.outcome]?.text;
+  if (!person || (!entry && item.type !== "agentMessage")) return <>{children}</>;
   return (
     <View style={styles.message}>
       <Portrait people={[person]} size={34} />
@@ -996,33 +1022,30 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
         <Text style={ui.muted}>
           {person.label}
           {target ? " → " + target.label : ""}
-          {receipt?.coordination ? " · " + teamCoordinationLabel(receipt.coordination, t) : ""}
+          {dispatch && words?.status ? " · " + words.status : ""}
           {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
         </Text>
         <View style={styles.bubble}>
-          {receipt ? (
+          {entry && words ? (
             <View style={{ padding: 10, gap: 6 }}>
-              {["failed", "denied", "cancelled"].includes(receipt.status) && (
+              {words.unfinished && (
                 <Text style={{ color: colors.err }}>{t("未完成", "Not completed")}</Text>
               )}
-              {receipt.body ? (
-                <ExchangeText body={receipt.body} report={receipt.status === "reply"} />
-              ) : receipt.status === "reply" ? (
+              {entry.body ? (
+                <ExchangeText body={entry.body} report={entry.status === "reply"} />
+              ) : entry.status === "reply" ? (
                 <Text style={ui.chatText}>{t("成员已回复", "Member replied")}</Text>
               ) : null}
-              {!!receipt.handoff && (
+              {!!dispatch?.handoff && (
                 <View style={{ borderLeftWidth: 2, borderColor: colors.ok, paddingLeft: 8 }}>
                   <Text style={ui.muted}>{t("交接背景", "Handoff")}</Text>
                   <Text selectable style={ui.chatText}>
-                    {receipt.handoff}
+                    {dispatch.handoff}
                   </Text>
                 </View>
               )}
-              {!!receipt.immediate && (
-                <Text selectable style={ui.chatText}>
-                  {receipt.target?.label} {receipt.immediate}
-                </Text>
-              )}
+              {!!words.detail && <Text style={{ color: colors.warn }}>{words.detail}</Text>}
+              {!!outcome && <ExchangeText body={outcome} report={false} />}
               <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ expanded: show }}

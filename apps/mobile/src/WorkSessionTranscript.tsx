@@ -16,6 +16,7 @@ import { ActivityIndicator, StyleSheet, FlatList, Pressable, Text, View } from "
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { usePhoneLanguage } from "./phone-language";
 import { ReadStatus } from "./ReadStatus";
+import { botTeam } from "@codeshell/web/lib/botChats";
 import { BotContext, BotItem, botOutgoing } from "./BotChats";
 import { WorkItem, type WorkItemProps } from "./WorkItemView";
 import { workScreen } from "./work-session-state";
@@ -249,7 +250,7 @@ function Turns({
       )
       .reverse()
       .map((input) => ({ key: "input:" + input.clientMessageId, input })),
-    ...workTurns(state, bot?.receipts).map((turn) => ({ key: turn.turn.turnId, turn })),
+    ...workTurns(state, botTeam(bot)).map((turn) => ({ key: turn.turn.turnId, turn })),
   ];
   const preview = selection.phase !== "ready";
   const failed = state.phase === "failed";
@@ -456,7 +457,7 @@ const Turn = memo(function Turn({
         )}
         {parts.map((part) =>
           part.kind === "item" ? (
-            <BotItem item={part.item} key={part.id}>
+            <BotItem item={part.item} entry={view.team?.get(part.item)} key={part.id}>
               <WorkItem item={part.item} {...shared} />
             </BotItem>
           ) : bot?.activityHidden ? null : (

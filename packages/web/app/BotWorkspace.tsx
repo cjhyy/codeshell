@@ -1,6 +1,7 @@
 import React from "react";
-import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
-import { teamCoordinationLabel, teamMessagePreview } from "../src/session/client.js";
+import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import { teamMessagePreview, type TeamEntry } from "../src/session/client.js";
+import { teamEntryWords } from "../src/lib/teamWords.js";
 import {
   botNameLimit,
   botSize,
@@ -479,7 +480,12 @@ export function BotTaskBar({ bots, open }: Go) {
 
 function GroupDetails({ bots, start, open, chat, close }: Go & { chat: BotChat; close(): void }) {
   const t = useCopy();
-  const { members, steps, tasks } = groupInfo(chat, bots.chats, bots.unavailable, t);
+  const { members, steps, tasks, finished, progress } = groupInfo(
+    chat,
+    bots.chats,
+    bots.unavailable,
+    t,
+  );
   return (
     <>
       <h3 className="bc-info-heading">
@@ -520,12 +526,17 @@ function GroupDetails({ bots, start, open, chat, close }: Go & { chat: BotChat; 
           ),
         )}
       </div>
+      {progress && (
+        <p className="bc-note" role="status" data-team-progress="">
+          {progress}
+        </p>
+      )}
       {steps?.length ? (
         <>
           <h3 className="bc-info-heading">{t("协作顺序", "Workflow")}</h3>
           <ol className="bc-steps">
             {steps.map((step, i) => (
-              <li key={i}>
+              <li key={i} data-done={i < finished || undefined}>
                 <span aria-hidden="true">{i + 1}</span>
                 {step}
               </li>
@@ -898,21 +909,26 @@ function ExchangeText({ body, report }: { body: string; report: boolean }) {
   );
 }
 
+/** A member without a seat in the public roster still goes by its name. */
+const speaker = (chat: BotTranscript, actor: TeamEntry["sender"]): BotPerson =>
+  botSpeaker(chat, actor) ?? { name: actor.profileName, label: actor.label };
+
 export function BotBubble({
   item,
+  entry,
   chat,
   children,
 }: {
   item: SessionItem;
+  /** The card the Host's team record makes of this item. */
+  entry?: TeamEntry;
   chat: BotTranscript;
   children: React.ReactNode;
 }) {
   const t = useCopy();
-  const exchange = chat.receipts && teamExchange(item, chat.receipts);
-  if (chat.activityHidden && (exchange || item.type === "toolCall" || item.type === "subAgent"))
+  if (chat.activityHidden && (entry || item.type === "toolCall" || item.type === "subAgent"))
     return null;
-  const sender = exchange?.sender;
-  if (!exchange && item.type === "subAgent" && item.agentId?.startsWith("session-message-"))
+  if (!entry && item.type === "subAgent" && item.agentId?.startsWith("session-message-"))
     return (
       <details className="bc-process">
         <summary>{t("成员任务记录", "Member task details")}</summary>
@@ -920,7 +936,7 @@ export function BotBubble({
       </details>
     );
   if (
-    !exchange &&
+    !entry &&
     item.type === "toolCall" &&
     item.status === "completed" &&
     !item.error &&
@@ -938,42 +954,47 @@ export function BotBubble({
       </details>
     );
   }
-  if (!exchange && item.type !== "agentMessage") return <>{children}</>;
-  const person = botSpeaker(chat, sender);
-  const target = exchange?.target && botSpeaker(chat, exchange.target);
+  if (!entry && item.type !== "agentMessage") return <>{children}</>;
+  const person = entry ? speaker(chat, entry.sender) : botSpeaker(chat);
+  const dispatch = entry?.kind === "dispatch" ? entry : undefined;
+  const target = dispatch?.target && speaker(chat, dispatch.target);
   if (!person) return <>{children}</>;
-  const failed = exchange && ["failed", "denied", "cancelled"].includes(exchange.status);
+  const words = entry && teamEntryWords(entry, t);
+  const outcome = dispatch?.outcome && dispatch.item[dispatch.outcome]?.text;
   return (
     <div className="bc-bubble">
       <BotAvatar people={[person]} />
       <div>
         <small>
           {person.label}
-          {chat.receipts && !exchange && chat.activityHidden === undefined && (
+          {chat.receipts && !entry && chat.activityHidden === undefined && (
             <span className="bc-lead-badge">{t("团长", "Lead")}</span>
           )}
           {target ? " → " + target.label : ""}
-          {exchange?.coordination ? " · " + teamCoordinationLabel(exchange.coordination, t) : ""}
+          {dispatch && words?.status && (
+            <span data-team-status={dispatch.status}>{" · " + words.status}</span>
+          )}
           {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
         </small>
-        {exchange ? (
-          <div className="bc-exchange" data-kind={exchange.status}>
-            {failed && <strong>{t("未完成", "Not completed")}</strong>}
-            {exchange.body && !failed ? (
-              <ExchangeText body={exchange.body} report={exchange.status === "reply"} />
+        {entry && words ? (
+          <div className="bc-exchange" data-kind={entry.status ?? "plain"}>
+            {words.unfinished && <strong>{t("未完成", "Not completed")}</strong>}
+            {entry.body && !words.unfinished ? (
+              <ExchangeText body={entry.body} report={entry.kind === "report"} />
             ) : (
-              exchange.body || (!failed && t("成员已回复", "Member replied"))
+              entry.body || (entry.status === "reply" && t("成员已回复", "Member replied"))
             )}
-            {exchange.handoff && (
+            {dispatch?.handoff && (
               <details className="bc-handoff">
                 <summary>{t("交接背景", "Handoff")}</summary>
-                {exchange.handoff}
+                {dispatch.handoff}
               </details>
             )}
-            {exchange.immediate && (
-              <p>
-                {exchange.target?.label} {exchange.immediate}
-              </p>
+            {words.detail && <p data-team-detail={dispatch?.detail}>{words.detail}</p>}
+            {outcome && (
+              <div data-team-outcome="">
+                <ExchangeText body={outcome} report={false} />
+              </div>
             )}
             <details>
               <summary>{t("查看记录", "Details")}</summary>

@@ -26,7 +26,7 @@ export function teamInvitation(
       .map(p => ({ profile: p.name, label: p.label.trim() }));
   };
   let prompting = false;
-  const declined = new Set<string>();
+  const declined = plan.coordination!.declined;
   return {
     candidates,
     async invite(name: string, task: string, ask?: AskUserFn, signal?: AbortSignal) {
