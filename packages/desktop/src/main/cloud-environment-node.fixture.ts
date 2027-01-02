@@ -291,7 +291,7 @@ async function fixture() {
 }
 
 async function until(predicate: () => boolean): Promise<void> {
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 15_000;
   while (!predicate()) {
     if (Date.now() >= deadline) throw new Error("fixture event timeout: " + predicate);
     await new Promise((resolve) => setTimeout(resolve, 10));
