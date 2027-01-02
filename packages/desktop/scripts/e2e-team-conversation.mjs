@@ -1272,7 +1272,10 @@ async function launch(fixture) {
 
 async function openRegisteredGroup(page) {
   const sidebar = page.locator("aside");
-  const project = sidebar.getByRole("button", { name: "注册体验", exact: true });
+  // A session can have the project's name. Only the project button expands the list.
+  const project = sidebar
+    .getByRole("button", { name: "注册体验", exact: true })
+    .and(sidebar.locator("button[aria-expanded]"));
   await project.waitFor();
   if ((await project.getAttribute("aria-expanded")) === "false") await project.click();
   await sidebar.locator('[data-sidebar-team="group"]').click({ timeout: 25_000 });

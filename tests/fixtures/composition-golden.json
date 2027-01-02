@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "ea7070a4fb34063bab54bd0f02666d393efaf792",
+  "baselineCommit": "6f8b0949fe84ba4b2cadaac4aec344659999c092",
   "snapshot": {
     "version": 1,
     "modules": [
@@ -509,6 +509,15 @@
         "moduleId": "core",
         "exposure": "preset-tags",
         "presetTags": [
+          "general"
+        ]
+      },
+      {
+        "name": "TeamControl",
+        "moduleId": "core",
+        "exposure": "preset-tags",
+        "presetTags": [
+          "harness-min",
           "general"
         ]
       },

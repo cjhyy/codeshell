@@ -141,8 +141,8 @@ export class SessionWorkOrders {
     private readonly db: StorageDatabase,
     private readonly now: () => number,
     private readonly deleting: (sessionId: string) => boolean,
-    /** Proves each current peer of a lead again, against its own registration. */
-    private readonly directory: Pick<SessionDirectoryQuery, "run" | "botGroupInTransaction">,
+    /** The directory is initialized after recovery. Only live orders need peer checks. */
+    private readonly directory: () => Pick<SessionDirectoryQuery, "run" | "botGroupInTransaction">,
   ) {}
 
   /** Leads whose record moved while `apply` ran. */
@@ -341,7 +341,7 @@ export class SessionWorkOrders {
       !botProfileExists(name)
     )
       return false;
-    const result = this.directory.botGroupInTransaction({
+    const result = this.directory().botGroupInTransaction({
       kind: "botGroup",
       projectId: row.projectId,
       sessionId: row.sessionId,
@@ -520,7 +520,7 @@ export class SessionWorkOrders {
     });
     const now = progress(team);
     if (!matched || now.blocked) return;
-    const group = this.directory.run({ kind: "botGroup", projectId: row.projectId, sessionId });
+    const group = this.directory().run({ kind: "botGroup", projectId: row.projectId, sessionId });
     if (group.kind !== "botGroup") return;
     const { conversation, lead } = group;
     const allowed = allowedMembers(team) ?? team.members;

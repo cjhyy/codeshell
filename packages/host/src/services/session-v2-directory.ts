@@ -150,10 +150,8 @@ export class SessionV2Directory {
     this.db = db;
     this.hostId = ledger.hostId;
     this.cleanup = new SessionCleanup(db, directory, root, (id) => this.draftChoices.delete(id));
-    this.workOrders = new SessionWorkOrders(db, now, (id) => this.cleanup.pending(id), {
-      botGroupInTransaction: (command) => this.directory.botGroupInTransaction(command),
-      run: (command) => this.directory.run(command),
-    });
+    const deleting = (id: string) => this.cleanup.pending(id);
+    this.workOrders = new SessionWorkOrders(db, now, deleting, () => this.directory);
     if (!offline) {
       try {
         this.cleanup.resume();
@@ -175,7 +173,7 @@ export class SessionV2Directory {
     this.restore = new DirectoryRestore(db, root, now, {
       project: (state) => this.project(state),
       excluded: (id) =>
-        !SESSION_ID.test(id) || isQuickChatSessionId(id) || this.cleanup.pending(id) || !!this.draft(id),
+        !SESSION_ID.test(id) || isQuickChatSessionId(id) || deleting(id) || !!this.draft(id),
       current: (row) => this.current(row),
       refresh: (id) => this.directory.refreshState(id, false),
       recordCreation: (...args) => this.recordCreation(...args),
@@ -189,7 +187,7 @@ export class SessionV2Directory {
       this.archives,
       now,
       selfHeal?.heal.bind(selfHeal),
-      offline ? undefined : (id) => this.cleanup.pending(id),
+      offline ? undefined : deleting,
       offline ? undefined : this.restore,
     );
   }
