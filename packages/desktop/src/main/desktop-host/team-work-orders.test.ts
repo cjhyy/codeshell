@@ -147,10 +147,14 @@ test("a desktop worker's dispatches are decided, followed and closed by the Host
     const request = { identity, id: `workbench:${++calls}`, method: "agent/query", params };
     return (await worker.rendererCommand(request as never, () => {})) as { epoch: string };
   };
-  const database = sqliteDriver()!(join(root, "home", "session-v2", "directory.sqlite"));
-  cleanup.push(() => database.close());
-  const order = (id: string) =>
-    database.get<Record<string, unknown>>("SELECT * FROM work_orders WHERE messageId=?", [id]);
+  const order = (id: string) => {
+    const database = sqliteDriver()!(join(root, "home", "session-v2", "directory.sqlite"), true);
+    try {
+      return database.get<Record<string, unknown>>("SELECT * FROM work_orders WHERE messageId=?", [id]);
+    } finally {
+      database.close();
+    }
+  };
 
   // What Main does with the worker's loopback requests: pass them on.
   const actions = new HostActionHandlers();
@@ -210,10 +214,11 @@ test("a desktop worker's dispatches are decided, followed and closed by the Host
   };
   await tell({ event: { kind: "started", targetRunId: "target", ...event }, epoch: "another" });
   await tell({ event: { kind: "queued", ...event } });
-  await until(() => order("m1")?.status === "queued");
-  expect(order("m1")).toMatchObject({ targetRunId: null, toolCallId: "call-m1" });
+  // Read the committed row only after the Host announced the change. Polling
+  // SQLite on a separate connection races the storage worker's write lock.
   // The registration, two rulings and one event: only the last three are announced.
   await until(() => followed === 3);
+  expect(order("m1")).toMatchObject({ status: "queued", targetRunId: null, toolCallId: "call-m1" });
   expect(await teamVersion()).toBe(4);
   expect(await record()).toMatchObject({
     kind: "run",
@@ -241,13 +246,15 @@ test("a desktop worker's dispatches are decided, followed and closed by the Host
   expect(await ask("session.backgroundRun", {})).not.toHaveProperty("team");
 
   await tell({ exit: true }).catch(() => {});
-  await until(() => order("m1")?.reason === "worker_lost");
+  await until(() => followed === 4);
+  expect(order("m1")).toMatchObject({ status: "failed", reason: "worker_lost" });
   await start(2);
   expect((await tell({})).epoch).not.toBe(epoch);
   // The old process is no longer heard, and its reply still arrives by envelope.
   expect(await ask("session.workOrder", dispatch("m3", "member-web"))).toMatchObject({ ok: false });
   await tell({ event: { kind: "reported", sourceSessionId: "lead", reports: received } });
-  await until(() => order("m1")?.status === "completed");
+  await until(() => followed === 5);
+  expect(order("m1")?.status).toBe("completed");
   expect(posted.join()).not.toContain("host/workOrder");
 }, 30_000);
 
