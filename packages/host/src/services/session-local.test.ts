@@ -225,7 +225,7 @@ test("when no slot can be freed the displayed session stays selected", async () 
 });
 
 test("local Stop includes only the requested session's original agents on Ctrl+C", async () => {
-  const { port, reply } = fixture();
+  const { port, reply, calls } = fixture();
   const cancelled: string[] = [];
   const register = (sessionId: string, agentId: string) =>
     asyncAgentRegistry.register({
@@ -250,6 +250,11 @@ test("local Stop includes only the requested session's original agents on Ctrl+C
     reply(1, { ok: true });
     await stop;
     expect(cancelled).toEqual(["local"]);
+    const children = await port.control("A", { kind: "stop" }, "user-cancel-children");
+    expect(children.kind).toBe("completed");
+    expect(cancelled).toEqual(["local", "later"]);
+    // A children-only gesture cannot send an unscoped cancel to the engine.
+    expect(calls).toHaveLength(2);
   } finally {
     port.close();
     asyncAgentRegistry.reset();

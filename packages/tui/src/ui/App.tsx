@@ -1736,9 +1736,8 @@ export function App({
           handleTransportResponse,
         );
 
-        // ESC / Ctrl+C took us through the optimistic-cancel path — UI is
-        // already idle, history rewound. Don't append turn-duration / status
-        // entries from this resolution (would arrive 1–7s after ESC).
+        // turn_complete already finalized the interrupted turn. Its transport
+        // reply must not append a second status or duration.
         if (runWasCancelled()) return { accepted: true };
         turnResult = result;
 

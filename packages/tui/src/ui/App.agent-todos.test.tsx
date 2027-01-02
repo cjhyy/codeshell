@@ -136,7 +136,9 @@ describe("App sub-agent TodoWrite snapshots", () => {
       expect(screen(h)).toContain("own");
       expect(screen(h)).not.toContain("other-project");
       await key(h, "\x03");
-      expect(client.stopped).toEqual([["session", "user-cancel-all"]]);
+      // Only the child is visible. A new foreground turn may start before
+      // the Host receives Ctrl+C, so it must be outside the stop scope.
+      expect(client.stopped).toEqual([["session", "user-cancel-children", undefined]]);
       expect(asyncAgentRegistry.hasRunningForSession("elsewhere")).toBe(true);
     } finally {
       await settle(() => h.unmount());
