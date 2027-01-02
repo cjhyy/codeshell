@@ -195,9 +195,10 @@ export function MentionPopover({
     [visibleMembers, filteredSkills, visibleFiles, visibleFolders, visibleRecent],
   );
 
-  // Notify parent whenever the flat list changes so the cursor stays in range.
+  // Publish the keyboard choices before painting the list. A fast Enter
+  // must use the visible member, never an old list or the send fallback.
   const lastSentRef = useRef<MentionItem[] | null>(null);
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     // Cheap identity check — if the list is the same reference, skip.
     if (lastSentRef.current === items) return;
     lastSentRef.current = items;

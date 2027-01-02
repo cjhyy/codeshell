@@ -43,6 +43,7 @@ import { BranchPicker } from "./chat/BranchPicker";
 import { useComposerCaretRestore } from "./chat/useComposerCaretRestore";
 import { AskUserMessageView } from "./messages/AskUserMessageView";
 import { ApprovalCard } from "./approvals/ApprovalCard";
+import type { QuestionDrafts } from "./app/useQuestionDrafts";
 import { BrowserTakeoverCard } from "./tool-cards/BrowserTakeoverCard";
 import type { PendingBrowserTakeover } from "../shared/pending-notices";
 import type { ApproveChoice, ApprovePathScope } from "./approvals/approvalDecision";
@@ -254,6 +255,7 @@ interface Props {
   /** Provider-agnostic image clarity; drives renderer-side downscale before send. */
   imageDetail?: ImageDetail;
   leadRequests?: React.ReactNode;
+  questionDrafts?: QuestionDrafts;
   pendingApproval?: ApprovalRequestEnvelope | null;
   browserTakeovers?: readonly PendingBrowserTakeover[];
   approvalEpoch?: number;
@@ -392,6 +394,7 @@ export function ChatView({
   onBeginAttachmentSelection,
   imageDetail,
   leadRequests,
+  questionDrafts,
   pendingApproval,
   browserTakeovers,
   approvalEpoch = 0,
@@ -812,10 +815,10 @@ export function ChatView({
   // @-mention state. `mention` is non-null while the caret sits inside
   // an @-token (no whitespace between the `@` and caret); `start` marks
   // the position of the `@` itself, `query` is everything typed after it.
-  // `selected` is the index into the popover's flat item list and is
-  // clamped by `mentionItems` (the popover bubbles its list back up).
-  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
-  const [mentionItems, setMentionItems] = useState<MentionItem[]>([]);
+  // The popover publishes the visible choices and clamps the keyboard
+  // selection in the same commit, including when an async search returns.
+  const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
+  const mentionChoices = useRef<MentionItem[]>([]);
   const [mentionSelected, setMentionSelected] = useState(0);
   const [slash, setSlash] = useState<{ query: string } | null>(null);
   const [slashSelected, setSlashSelected] = useState(0);
@@ -990,7 +993,7 @@ export function ChatView({
     // A mode change keeps the field mounted. Never carry an open file
     // search or its keyboard selection over into the group picker.
     setMention(null);
-    setMentionItems([]);
+    mentionChoices.current = [];
     setMentionSelected(0);
   }, [inBotMode]);
   const sessionModelError = modelError ?? (teamChat?.dispatchUnavailable && teamChat.team.steps
@@ -1028,6 +1031,7 @@ export function ChatView({
             );
 
   const closeMention = (): void => {
+    mentionChoices.current = [];
     setMention(null);
     setMentionSelected(0);
   };
@@ -1071,7 +1075,7 @@ export function ChatView({
       : detectMention(value, caret);
     if (nextMention) {
       if (!mention || mention.query !== nextMention.query) setMentionSelected(0);
-      setMention({ start: nextMention.start, query: nextMention.query });
+      setMention({ start: nextMention.start, end: caret, query: nextMention.query });
       if (slash) closeSlash();
       return;
     }
@@ -1143,10 +1147,12 @@ export function ChatView({
     if (item.kind === "member") {
       const actor = teamChat?.canMention &&
         teamChat.recipients.find((m) => m.sessionId === item.member.sessionId);
-      if (!actor) return closeMention();
+      if (!actor || !ta || ta.value !== draft) return closeMention();
+      // The picker owns the query range. Restoring textarea focus can move
+      // the native caret (even to 0) between displaying and accepting a row.
+      const { end } = mention;
       if (bot) {
-        if (!ta || ta.value !== draft || ta.selectionEnd !== caret) return closeMention();
-        const current = completeTeamMember(teamChat, draft, caret);
+        const current = completeTeamMember(teamChat, draft, end);
         const edit = current?.start === mention.start && current.query === mention.query
           ? current.pick(actor.profileName)
           : undefined;
@@ -1157,7 +1163,8 @@ export function ChatView({
         }
         return;
       }
-      const next = insertTeamText(draft, mention.start, caret, {
+      if (draft.slice(mention.start, end) !== "@" + mention.query) return closeMention();
+      const next = insertTeamText(draft, mention.start, end, {
         mention: actor.label,
       });
       setDraft(next.text);
@@ -1689,6 +1696,7 @@ export function ChatView({
         closeMention();
         return;
       }
+      const mentionItems = mentionChoices.current;
       if (mentionItems.length > 0) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -2133,12 +2141,13 @@ export function ChatView({
               {[...(openAsk ? [openAsk] : []), ...openAsyncAsks].map((question) => (
                 <div
                   className="contents"
-                  key={question.requestId}
+                  key={JSON.stringify([sendBucket, question.engineSessionId, question.requestId])}
                   data-question-request={question.requestId}
                 >
                   <AskUserMessageView
                     embedded
                     message={question}
+                    {...questionDrafts?.(sendBucket, question)}
                     onAnswer={answerQuestion}
                     onKeepWaiting={
                       question.engineSessionId && question.source !== "external-runtime"
@@ -2480,7 +2489,7 @@ export function ChatView({
                   selected={mentionSelected}
                   onPick={applyMentionPick}
                   onItemsChange={(items) => {
-                    setMentionItems(items);
+                    mentionChoices.current = items;
                     // Clamp selection if the list shrank under us.
                     setMentionSelected((s) =>
                       items.length === 0 ? 0 : Math.min(s, items.length - 1),

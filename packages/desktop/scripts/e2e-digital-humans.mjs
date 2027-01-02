@@ -1492,12 +1492,24 @@ require("node:module").syncBuiltinESMExports();
   const mentioned = "Check the evidence @Critical Reviewer ";
   assert(await composer.inputValue() === mentioned, "mention changed or sent the lead's draft");
   await screenshot(win, "digital-human-team-mention.png");
+  // Accept immediately when the option is visible, then open a fresh query.
+  await composer.fill("Read @Rev");
+  const reviewOption = win.getByRole("option", { name: /Critical Reviewer/i });
+  await reviewOption.waitFor();
+  // A focus restoration can reset the native caret without changing the
+  // visible picker. Accept the range the user actually sees highlighted.
+  await composer.evaluate(field => field.setSelectionRange(0, 0));
+  await composer.press("Tab");
+  const tabChoice = await composer.inputValue();
+  assert(tabChoice === "Read @Critical Reviewer ", "Tab missed a visible member: " + JSON.stringify(tabChoice));
+  await reviewOption.waitFor({ state: "hidden" });
   await composer.fill("Verify @Crit");
   await win.getByRole("option", { name: /Critical Reviewer/i }).waitFor();
   await screenshot(win, "digital-human-team-picker.png");
   await composer.press("Enter");
   const selectedMember = "Verify @Critical Reviewer ";
-  assert(await composer.inputValue() === selectedMember, "keyboard mention did not insert the role");
+  const enterChoice = await composer.inputValue();
+  assert(enterChoice === selectedMember, "keyboard mention did not insert the role: " + JSON.stringify(enterChoice));
   await roster.click();
   await reviewer.click();
   await panel.locator("[data-team-open-private]").click();

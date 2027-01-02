@@ -1,4 +1,5 @@
 import { DecisionHandledError } from "../approvals/decisionHandled";
+import { approvalIdentity } from "../approvals/approvalRecords";
 import React, { memo, useEffect, useId, useRef, useState } from "react";
 import type { AskUserAnswerHandler, AskUserMessage } from "../types";
 import { questionAnswerTooLong } from "../../shared/structured-question-answer";
@@ -479,5 +480,6 @@ function AskUserMessageViewImpl({
 
 export const AskUserMessageView = memo(function AskUserMessageView(props: Props) {
   // A new request owns fresh draft/selection state even if a caller reuses its slot.
-  return <AskUserMessageViewImpl key={props.message.requestId} {...props} />;
+  const { engineSessionId, requestId } = props.message;
+  return <AskUserMessageViewImpl key={approvalIdentity(engineSessionId, requestId)} {...props} />;
 });

@@ -170,5 +170,9 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
     approvalRouter: host.approvalRouter,
   });
   workOrder?.queued();
-  return tracker.acknowledge(run);
+  const receipt = tracker.acknowledge(run);
+  // A queued/started acknowledgement can precede the report by hours.
+  // Release this exact lead only after the tracker has processed the turn.
+  if (input.teamId && !plugin) sourceSession?.trackMemberTurn(run);
+  return receipt;
 }
