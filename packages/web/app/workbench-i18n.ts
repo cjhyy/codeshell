@@ -493,6 +493,11 @@ const messages = {
     "送达未确认，请核对记录。移除不会撤销已执行的操作。",
     "Delivery unknown. Check history. Removing this entry cannot undo an action.",
   ],
+  queueInserting: ["当前步骤结束后读取", "Read after the current step"],
+  queueNeedsWindow: [
+    "在电脑上打开 CodeShell 窗口后发送",
+    "Sent once a CodeShell window is open on the computer",
+  ],
   queueVerifying: ["等待核对送达记录", "Waiting to verify delivery"],
   queuePaused: ["已暂停", "Paused"],
   queueNext: ["下一条", "Next"],

@@ -9,6 +9,7 @@ import { ownerRunFieldsThrough, type AdmitRun } from "../run-admission-client.js
 import type { HostRequestContext } from "./authority.js";
 import { boundSessionInputs, openAnswer } from "./bound-session-inputs.js";
 import type { bindHostWorker } from "./host-worker.js";
+import type { DesktopSessionRuntime } from "./session-runtime.js";
 import type {
   NativeInputDispatch,
   SessionReadAuthority,
@@ -23,6 +24,9 @@ export function desktopQueues(deps: {
   idle(id: string): Promise<boolean>;
   admit: AdmitRun;
   window(id: string): HostRequestContext | undefined;
+  /** The turn this Session is running now. */
+  running(id: string): string | undefined;
+  append: DesktopSessionRuntime["append"];
   worker(): ReturnType<typeof bindHostWorker> | undefined;
   notify: Parameters<typeof boundSessionInputs>[0]["notify"];
 }) {
@@ -105,10 +109,28 @@ export function desktopQueues(deps: {
         async queue(action) {
           const snapshot = await sessions.boundQueue(
             local,
-            { hostId: await hostId(), sessionId, action },
+            { hostId: await hostId(), sessionId, action, waitInfo: 1 },
             idle,
           );
           return sessionV3["session-v2/sessions/queue"].result.parse(snapshot);
+        },
+        running: () => deps.running(sessionId),
+        async append({ id, inputId, text, payload }, expectedRunId, queueOnly) {
+          const reply = await deps.append(
+            sessionId,
+            {
+              kind: "append",
+              expectedRunId,
+              id,
+              inputId,
+              text,
+              ...(Array.isArray(payload?.attachments) && { attachments: payload.attachments }),
+              ...(queueOnly && { queueOnly: true }),
+            },
+            async (params) => deps.worker()?.steerWork(params),
+            window,
+          );
+          return reply.kind === "completed" ? "unknown" : reply.kind;
         },
         async submit({ text, inputId, payload }, hostId, dispatchToken) {
           const answer = payload?.goalReplyKey ? openAnswer(sessionId) : undefined;

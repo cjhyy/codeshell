@@ -1,4 +1,3 @@
-import type { SessionControlResult } from "@cjhyy/code-shell-core/session-v2";
 import type { QueueAction, QueueItem } from "@cjhyy/code-shell-session-client";
 import { expect, test } from "bun:test";
 import React, { act } from "react";
@@ -12,20 +11,17 @@ import { WorkbenchDirectoryGate } from "../WorkbenchDirectoryGate";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { useWorkQueue } from "./useWorkQueue";
 
-/** One message of this window waiting on the Host, and how its turn answers an offer. */
+/** One message of this window waiting on the Host. */
 async function withWaitingMessage(
-  answer: SessionControlResult,
   check: (message: {
     actions: QueueAction[];
-    returned: string[];
+    controls: object[];
     failures: number[];
     shown(): QueuedInputState[string];
     view(): NonNullable<ReturnType<ReturnType<typeof useWorkQueue>["get"]>>;
-    offer(): Promise<void>;
-    /** The Host puts it back: the run ended without reading it. */
-    unread(): void;
+    /** The Host handed it to the running turn. */
+    turnTakes(): void;
   }) => Promise<void>,
-  hostDispatch = false,
 ) {
   ensureMiniDom();
   const bridgeBefore = Object.getOwnPropertyDescriptor(window, "codeshell");
@@ -34,33 +30,35 @@ async function withWaitingMessage(
   let item: QueueItem = {
     id: "q", inputId: "m", text: "next", mine: true, createdAt: 1, status: "queued",
   };
-  let claimed = false;
   let cancelled = false;
   const actions: QueueAction[] = [];
-  const returned: string[] = [];
+  const controls: object[] = [];
   const failures: number[] = [];
   const row = { id: "A", title: "A", createdAt: 1, updatedAt: 1 };
   seedDirectory(null, { sessions: [row], activeSessionId: "A" });
   const host = historyBridge({
     projects: () => [project],
     rows: () => [{ ...row, projectId: project }],
-    control: async () => answer,
+    // The turn gives a message back, and the Host drops it from the queue.
+    control: async ({ action }) => {
+      controls.push(action);
+      cancelled = true;
+      version++;
+      return { kind: "completed", value: { removed: true } };
+    },
     queue({ hostId, sessionId, action }) {
       if (action.kind !== "read") {
         actions.push(action);
-        if (action.kind === "resolve" && !claimed) throw Error("no such claim");
         version++;
       }
       if (action.kind === "enqueue") item = { ...item, ...action.item };
-      if (action.kind === "claim") item = { ...item, status: "unconfirmed" };
-      if (action.kind === "resolve" && action.outcome === "queued")
-        item = { ...item, status: "queued" };
-      if (action.kind === "claim" || action.kind === "resolve") claimed = action.kind === "claim";
-      if (action.kind === "cancel") cancelled = true;
+      if (action.kind === "cancel") {
+        if (item.wait) throw Object.assign(Error("with the turn"), { code: -32022 });
+        cancelled = true;
+      }
       return {
         hostId, sessionId, generation: "g", version, paused: false, items: cancelled ? [] : [item],
-        ...(action.kind === "claim" && { token: "t" }),
-        ...(hostDispatch && { dispatchInfo: 1, hostDispatch: true }),
+        dispatchInfo: 1, hostDispatch: true, waitInfo: 1,
       };
     },
   });
@@ -76,9 +74,7 @@ async function withWaitingMessage(
       shown = typeof next === "function" ? next(shown) : next;
     },
     injected: new Set<string>(),
-    returned: (id: string) => returned.push(id),
     failed: () => failures.push(1),
-    wake() {},
   };
   function Queue() {
     work = useWorkQueue(bucket, shown, options);
@@ -92,16 +88,11 @@ async function withWaitingMessage(
     });
     expect(shown[bucket]).toMatchObject([{ id: "q", hostQueued: true }]);
     await check({
-      actions, returned, failures,
+      actions, controls, failures,
       shown: () => shown[bucket],
       view: () => work.get(bucket)!,
-      offer: () => act(async () => {
-        expect(await work.get(bucket)!.offer(shown[bucket]![0]!, "turn", false)).toBe(answer.kind);
-        await flushMicrotasks();
-      }),
-      unread() {
-        item = { ...item, status: "queued" };
-        claimed = false;
+      turnTakes() {
+        item = { ...item, status: "unconfirmed", wait: "insert" };
         version++;
       },
     });
@@ -113,21 +104,8 @@ async function withWaitingMessage(
   }
 }
 
-test.each([
-  ["stale", "queued"],
-  ["unknown", "unconfirmed"],
-] as const)("a queued message whose turn answers %s is left %s", async (kind, outcome) => {
-  await withWaitingMessage({ kind }, async ({ actions, shown, offer }) => {
-    await offer();
-    expect(actions).toMatchObject([{ kind: "claim", mode: "offer" }, { kind: "resolve", outcome }]);
-    expect(!!shown()![0]!.unconfirmed).toBe(outcome === "unconfirmed");
-  });
-});
-
-const taken = { kind: "pending", turnId: "turn" } as const;
-
 test("an independently queued summary retains its Goal suppression on Host round trip", async () => {
-  await withWaitingMessage(taken, async ({ view, shown }) => {
+  await withWaitingMessage(async ({ view, shown }) => {
     await view().enqueue({
       id: "summary",
       text: "summarize",
@@ -138,40 +116,48 @@ test("an independently queued summary retains its Goal suppression on Host round
   });
 });
 
-test("a message its run never read is waiting again, no longer in flight", async () => {
-  await withWaitingMessage(taken, async ({ actions, returned, shown, view, offer, unread }) => {
-    await offer();
-    expect(view().occupied).toBeTruthy();
-    expect(returned).toEqual([]);
+test("a message the running turn holds is shown as waiting for it, not as uncertain", async () => {
+  await withWaitingMessage(async ({ shown, view, turnTakes, actions }) => {
     await act(async () => {
-      unread();
+      turnTakes();
       await view().queue.refresh();
     });
-    expect(returned).toEqual(["q"]);
-    expect(view().occupied).toBeFalsy();
-    expect(shown()).toHaveLength(1);
+    expect(shown()).toMatchObject([{ id: "q", wait: "insert" }]);
     expect(shown()![0]!.unconfirmed).toBeUndefined();
-    expect(actions.map((action) => action.kind)).toEqual(["claim"]);
+    // The window only looks: the Host alone claims and delivers.
+    expect(actions).toEqual([]);
   });
 });
 
-test("a message its run has just handed back can still be deleted", async () => {
-  await withWaitingMessage(taken, async ({ actions, failures, shown, view, offer, unread }) => {
-    await offer();
+test("removing a message the running turn has just taken asks that turn for it", async () => {
+  await withWaitingMessage(async ({ view, turnTakes, controls, actions, failures }) => {
+    // The window still shows it as waiting.
+    turnTakes();
     await act(async () => {
-      unread();
-      // This window has not heard of it yet.
-      view().cancel("q", true);
-      await flushMicrotasks();
+      view().cancel("q");
+      await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(actions.map((action) => action.kind)).toEqual(["claim", "resolve", "cancel"]);
-    expect(shown()).toBeUndefined();
+    expect(controls).toEqual([{ kind: "withdraw", id: "q" }]);
+    expect(actions.filter((action) => action.kind === "cancel")).toHaveLength(1);
     expect(failures).toEqual([]);
+    expect(view().queue.state?.items).toEqual([]);
+  });
+});
+
+test("an ordinary message may be read by the running turn, a Goal answer may not", async () => {
+  await withWaitingMessage(async ({ view, actions }) => {
+    await view().enqueue({ id: "x", clientMessageId: "x", text: "also this" });
+    await view().enqueue({ id: "y", clientMessageId: "y", text: "yes", goalReplyKey: "g" });
+    expect(actions).toMatchObject([
+      { kind: "enqueue", deliver: "current" },
+      { kind: "enqueue", priority: "goal" },
+    ]);
+    expect(actions[1]).not.toHaveProperty("deliver");
   });
 });
 
 test("desktop requests a targeted Host guide, never a separate Stop or client merge", async () => {
-  await withWaitingMessage(taken, async ({ actions, view }) => {
+  await withWaitingMessage(async ({ actions, view }) => {
     await view().enqueue({ id: "guide", clientMessageId: "input", text: "focus" }, "turn");
     view().guide("turn");
     await flushMicrotasks();
@@ -181,14 +167,4 @@ test("desktop requests a targeted Host guide, never a separate Stop or client me
       { kind: "guide", expected: 2, generation: "g", expectedRunId: "turn" },
     ]);
   });
-});
-
-test("a workbench observing a Host-dispatched item never takes its send claim", async () => {
-  await withWaitingMessage({ kind: "unsupported" }, async ({ view, shown, actions }) => {
-    let called = false;
-    view().send(shown()[0]!, async () => { called = true; });
-    await flushMicrotasks();
-    expect(actions.some(a => a.kind === "claim")).toBe(false);
-    expect(called).toBe(false);
-  }, true);
 });

@@ -56,9 +56,12 @@ function displayQueue(snapshot: QueueSnapshot): MobileTurnQueueState {
           })
         : [],
       status:
-        i.status === "unconfirmed" ? "uncertain" : i.status === "rejected" ? "failed" : "queued",
+        i.status === "unconfirmed" && i.wait !== "insert"
+          ? "uncertain"
+          : i.status === "rejected" ? "failed" : "queued",
       held: i.held,
       copyable: i.copyable,
+      wait: i.wait,
       removable: i.removable,
       retryable: i.retryable,
     })),

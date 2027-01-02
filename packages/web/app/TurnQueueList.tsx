@@ -21,6 +21,7 @@ function statusLabel(
   paused: boolean,
   translate: WorkbenchText,
 ): string {
+  if (entry.wait) return translate(entry.wait === "insert" ? "queueInserting" : "queueNeedsWindow");
   switch (entry.status) {
     case "dispatching":
       return translate("submitting");

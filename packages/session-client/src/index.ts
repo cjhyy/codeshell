@@ -615,6 +615,7 @@ export class SessionClient {
 
   private queueDispatch = new WeakSet<Connection>();
   private queueAccess = new WeakSet<Connection>();
+  private queueWait = new WeakSet<Connection>();
   /** `resend` marks an enqueue as a person sending a missing input again. */
   async queue(sessionId: string, action: QueueAction, resend = false): Promise<QueueSnapshot> {
     const c = this.connection();
@@ -628,6 +629,7 @@ export class SessionClient {
         ...request,
         ...((action.kind === "read" || this.queueDispatch.has(c)) && { dispatchInfo: 1 as const }),
         ...((action.kind === "read" || this.queueAccess.has(c)) && { accessInfo: 1 as const }),
+        ...((action.kind === "read" || this.queueWait.has(c)) && { waitInfo: 1 as const }),
       });
     } catch (error) {
       if (
@@ -636,15 +638,25 @@ export class SessionClient {
         (error as { code?: number })?.code !== -32602
       )
         throw error;
-      try {
-        result = await c.wire.request("session-v2/sessions/queue", { ...request, accessInfo: 1 });
-      } catch (legacy) {
-        if (c !== this.link || (legacy as { code?: number })?.code !== -32602) throw legacy;
-        result = await c.wire.request("session-v2/sessions/queue", request);
+      // What each older Host knew, newest first.
+      const known = [{ dispatchInfo: 1, accessInfo: 1 }, { accessInfo: 1 }, {}] as const;
+      for (let n = 0; ; n++) {
+        try {
+          result = await c.wire.request("session-v2/sessions/queue", { ...request, ...known[n] });
+          break;
+        } catch (legacy) {
+          if (
+            n === known.length - 1 ||
+            c !== this.link ||
+            (legacy as { code?: number })?.code !== -32602
+          )
+            throw legacy;
+        }
       }
     }
     if (result.dispatchInfo === 1) this.queueDispatch.add(c);
     if (result.accessInfo === 1) this.queueAccess.add(c);
+    if (result.waitInfo === 1) this.queueWait.add(c);
     check(
       c === this.link &&
         !this.isRevoked(sessionId) &&

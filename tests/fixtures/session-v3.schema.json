@@ -1721,6 +1721,10 @@
                   "type": "number",
                   "const": 1
                 },
+                "waitInfo": {
+                  "type": "number",
+                  "const": 1
+                },
                 "action": {
                   "oneOf": [
                     {
@@ -1769,6 +1773,10 @@
                         },
                         "guideRunId": {
                           "$ref": "#/$defs/__schema1"
+                        },
+                        "deliver": {
+                          "type": "string",
+                          "const": "current"
                         },
                         "expected": {
                           "$ref": "#/$defs/__schema0"
@@ -1986,6 +1994,10 @@
                 "hostDispatch": {
                   "type": "boolean",
                   "const": true
+                },
+                "waitInfo": {
+                  "type": "number",
+                  "const": 1
                 },
                 "hostId": {
                   "$ref": "#/$defs/__schema1"
@@ -6825,6 +6837,14 @@
         "copyable": {
           "type": "boolean",
           "const": true
+        },
+        "deliver": {
+          "type": "string",
+          "const": "current"
+        },
+        "wait": {
+          "type": "string",
+          "enum": ["insert", "window"]
         }
       },
       "required": ["id", "inputId", "text", "mine", "createdAt", "status"],

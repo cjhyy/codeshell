@@ -370,6 +370,10 @@ export class DesktopHostServer {
   }
 
   /** Preserve the runtime's window for UI tools, without asking its renderer to submit. */
+  appendWork(...args: Parameters<DesktopSessionRuntime["append"]>) {
+    return this.runtime.append(...args);
+  }
+
   queueWindow(sessionId: string) {
     if (!this.sessions.allowsSessionV2Read(sessionId)) throw new HostRevokedError();
     const owner = this.sessions.owner(sessionId);
