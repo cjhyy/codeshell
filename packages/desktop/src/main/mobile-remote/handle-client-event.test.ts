@@ -811,6 +811,9 @@ describe("mobile question answer acknowledgment", () => {
     expect(metas).toEqual([]);
     expect(replies).toHaveLength(5);
     expect(replies.every(reply => reply.type === "error")).toBe(true);
+    // Only the refused proof leaves the card open: the request can still be answered in the member's chat.
+    expect(replies.map(reply => (reply as {approvalRoute?: {status?: string}}).approvalRoute?.status))
+      .toEqual(["stale", "stale", "stale", "rejected", "stale"]);
     expect(pendingApprovals.find("peer","live")).toBeDefined();
   });
 
