@@ -82,7 +82,10 @@ async function host(rows: SessionItem[], old = false) {
     },
     listen: () => () => {},
   } as unknown as SessionTransport;
-  const client = new SessionClient({});
+  const client = new SessionClient({
+    clock: { schedule: () => () => {} },
+    profile: "desktop",
+  });
   await client.connect(wire, "device");
   return { view: await client.open("s"), calls, close: () => client.dispose() };
 }
