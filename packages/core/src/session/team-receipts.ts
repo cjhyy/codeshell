@@ -9,6 +9,8 @@ export type Exchange = {
   status: "sent" | "sending" | "queued" | "reply" | "cancelled" | "failed" | "denied";
   messageId?: string;
   body: string;
+  /** Interim correspondence does not advance a workflow step. */
+  coordination?: "ask" | "report" | "answer" | "edit" | "withdraw" | "invite";
   handoff?: string;
   report?: Extract<SessionItem, { type: "subAgent" }>;
   failure?: string;
@@ -38,6 +40,16 @@ function refusedBeforeSend(text: string): Exchange["refusal"] {
 export function teamExchange(item: SessionItem, team: TeamView): Exchange | undefined {
   if (item.parentItemId || item.source.channel !== "native") return;
   const member = (id: unknown) => team.roster.find((m) => m.sessionId === id);
+  if (item.type === "subAgent" && item.background && item.status === "completed" &&
+      /^team-(ask|report)-[a-f0-9-]{36}$/.test(item.agentId ?? "")) {
+    const id = /^Team note from Session ([\w.-]+): /.exec(item.description)?.[1];
+    const sender = id && member(id);
+    if (!sender || sender.sessionId === team.leadSessionId) return;
+    return {
+      sender, body: item.result?.text ?? "", report: item, status: "reply",
+      coordination: item.agentId!.startsWith("team-ask-") ? "ask" : "report",
+    };
+  }
   if (item.type === "subAgent" && item.background && item.agentId?.startsWith("session-message-")) {
     const origin = /^Reply to message (session-message-[\w-]+) from Session ([\w.-]+): /.exec(
       item.description,
@@ -59,6 +71,31 @@ export function teamExchange(item: SessionItem, team: TeamView): Exchange | unde
   }
   if (item.type !== "toolCall" || item.withheld || !item.args || !("value" in item.args)) return;
   const value = item.args.value;
+  const control = item.toolName === "TeamControl" ? value :
+    item.toolName === "CallTool" && value.name === "TeamControl" ? value.args : undefined;
+  if (control && typeof control === "object" && !Array.isArray(control) &&
+      item.status === "completed" && !item.isError && !item.error && !item.cancelled) {
+    const sender = member(team.leadSessionId);
+    const result = item.result?.text ?? "";
+    const receipt = /^(Reply delivered to|Replaced for|Withdrawn from) Session ([\w.-]+)\.(?: |$)/.exec(result);
+    const target = receipt && member(receipt[2]);
+    if (sender && target && sender !== target) {
+      const coordination = control.action === "reply" && receipt[1] === "Reply delivered to" ? "answer" :
+        control.action === "edit" && receipt[1] === "Replaced for" ? "edit" :
+        control.action === "withdraw" && receipt[1] === "Withdrawn from" ? "withdraw" : undefined;
+      if (coordination)
+        return { sender, target, coordination, status: "sent",
+          body: coordination !== "withdraw" && typeof control.message === "string" ? control.message : "" };
+    }
+    if (sender && control.action === "invite" && typeof control.message === "string") {
+      const match = /^Message (session-message-[\w-]+) (completed in|accepted by) "[^\n]*" \(([\w.-]+)\)/.exec(result);
+      const guest = match && member(match[3]);
+      if (guest && guest !== sender && guest.profileName === control.profile)
+        return { sender, target: guest, coordination: "invite", status: "sent",
+          messageId: match[1], body: control.message,
+          ...(match[2] === "completed in" && { immediate: result.slice(match[0].length + 3) }) };
+    }
+  }
   const args =
     item.toolName === "SendMessageToSession"
       ? value

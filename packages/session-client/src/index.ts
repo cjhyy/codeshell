@@ -17,7 +17,7 @@ import {
   type Hello,
 } from "./protocol.js";
 import { chatReplyExcerpt } from "./chat-preview.js";
-export { teamMessagePreview } from "./chat-preview.js";
+export { teamMessagePreview, teamCoordinationLabel } from "./chat-preview.js";
 import { Directory, type DirectoryOptions, type DirectoryView } from "./directory.js";
 import { Session, readSessionRow, type SessionView } from "./session.js";
 import { Inputs } from "./inputs.js";

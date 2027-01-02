@@ -5,6 +5,7 @@ import {
   readWorkspaceProfile,
 } from "@cjhyy/code-shell-core/internal";
 import {
+  DIGITAL_HUMAN_TEAM_MEMBER_MAX,
   botContact,
   botInput,
   botNeedsDesktop,
@@ -230,7 +231,13 @@ function bindLaunch(
     workspaceProfile: team.lead,
     profileChoice: { kind: "profile", name: team.lead },
     sessionBrief: lead.text,
-    sessionMessagePlan: { ...lead.sessionMessagePlan, group, teamId },
+    sessionMessagePlan: {
+      ...lead.sessionMessagePlan, group, teamId,
+      ...(leadOnly && !group.steps && {
+        inviteSlots: Array.from({ length: DIGITAL_HUMAN_TEAM_MEMBER_MAX - roster.length },
+          () => "s-bot-" + randomUUID()),
+      }),
+    },
     ...botRecipients({ teamId, sessionId, group, peers }, text, workspaceRoot),
   };
 }

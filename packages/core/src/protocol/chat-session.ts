@@ -93,6 +93,7 @@ export interface TurnOpts {
   sessionMessagePlan?: import("../types.js").SessionState["sessionMessagePlan"];
   sessionMessageTeamId?: string;
   teamAssignment?: import("./session-message-result.js").TeamDecisions;
+  teamContact?: import("../session/team-coordination.js").MemberContact;
   /** Private Host origin of a newly materialized group member. */
   sessionMessageOrigin?: "hub";
   onContextArchived?: EngineRunOptions["onContextArchived"];
@@ -333,6 +334,35 @@ export class ChatSession {
     });
   }
 
+  /** Only the originating dispatch holds this callback. Look up in the
+   * waiting queue on every operation, never the active or user turn. */
+  teamQueueHandle(contact: () => TurnOpts["teamContact"], edited: (message: string) => void) {
+    let revision = randomUUID();
+    const turn = () => {
+      const key = contact();
+      return key && this.queue.find((item) => item.opts.teamContact === key);
+    };
+    return {
+      snapshot: () => {
+        const item = turn();
+        return item && { message: item.task, revision };
+      },
+      change: (expected: string, replacement?: string) => {
+        const item = turn();
+        if (!item || expected !== revision) return false;
+        if (replacement === undefined) {
+          this.queue.splice(this.queue.indexOf(item), 1);
+          item.reject(cancelledBeforeRun());
+        } else {
+          item.task = replacement;
+          edited(replacement);
+          revision = randomUUID();
+        }
+        return true;
+      },
+    };
+  }
+
   withdrawQueuedInput(clientMessageId: string) {
     const withdrawn = this.queue.filter((turn) => turn.opts.clientMessageId === clientMessageId);
     this.queue = this.queue.filter((turn) => turn.opts.clientMessageId !== clientMessageId);
@@ -475,6 +505,7 @@ export class ChatSession {
   cancel(reason: "stop" | "shutdown" = "stop"): void {
     this.revokeBackgroundPark?.();
     this.cancellationGeneration += 1;
+    this.engine.closeTeamCoordination?.();
     // Mark the in-flight turn as user-cancelled so pump()'s catch resolves it
     // as a clean aborted result rather than rejecting (→ UI Error).
     if (this.active) this.cancelledActive = true;
@@ -930,6 +961,7 @@ export class ChatSession {
         sessionMessagePlan: next.opts.sessionMessagePlan,
         sessionMessageTeamId: next.opts.sessionMessageTeamId,
         teamAssignment: next.opts.teamAssignment ? true : undefined,
+        teamContact: next.opts.teamContact,
         sessionMessageOrigin: next.opts.sessionMessageOrigin,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
         onContextArchived: next.opts.onContextArchived,

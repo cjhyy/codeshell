@@ -1,6 +1,6 @@
 import React from "react";
 import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
-import { teamMessagePreview } from "../src/session/client.js";
+import { teamCoordinationLabel, teamMessagePreview } from "../src/session/client.js";
 import {
   botNameLimit,
   botSize,
@@ -953,6 +953,7 @@ export function BotBubble({
             <span className="bc-lead-badge">{t("团长", "Lead")}</span>
           )}
           {target ? " → " + target.label : ""}
+          {exchange?.coordination ? " · " + teamCoordinationLabel(exchange.coordination, t) : ""}
           {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
         </small>
         {exchange ? (

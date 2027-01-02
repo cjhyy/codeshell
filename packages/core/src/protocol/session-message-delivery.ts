@@ -134,6 +134,20 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
           proofId: randomUUID(),
         }
       : undefined;
+  const epoch = sourceSession?.cancellationEpoch;
+  let line: ReturnType<NonNullable<typeof input.teamPort>> | undefined;
+  if (sourceSession && input.teamId && !plugin && input.teamPort) {
+    line = input.teamPort({
+      messageId,
+      queue: targetSession.teamQueueHandle(() => line?.contact, message => { input.message = message; }),
+      current: () =>
+        manager.get(input.sourceSessionId) === sourceSession &&
+        sourceSession.cancellationEpoch === epoch &&
+        manager.get(targetId) === targetSession && !manager.isUnavailable(targetId) &&
+        !manager.isUnavailable(input.sourceSessionId),
+      publish: host.enqueueResult,
+    });
+  }
   const run = targetSession.enqueueTurn(input.message, {
     cwd: targetSlice.cwd,
     workspaceContext: targetSlice.workspaceContext,
@@ -144,6 +158,7 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
     // Only a newly materialized peer can acquire the launch's display group.
     sessionMessageTeamId: targetAlreadyExists ? undefined : input.teamId,
     teamAssignment: tracker.decisions,
+    teamContact: line?.contact,
     captureSessionV2Creation: creation?.proofId,
     sessionMessageOrigin: creation && !host.workspaceBridgeEnabled ? "hub" : undefined,
     sessionMessageTargets: input.catalog,
@@ -166,6 +181,7 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
     },
     approvalRouter: host.approvalRouter,
   });
+  if (line) void run.then(line.close, line.close);
   const receipt = tracker.acknowledge(run);
   // A queued/started acknowledgement can precede the report by hours.
   // Release this exact lead only after the tracker has processed the turn.

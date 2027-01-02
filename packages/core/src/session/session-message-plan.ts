@@ -4,6 +4,7 @@ import type {
   NotificationEnvelope,
   ResultEnvelope,
 } from "../tool-system/builtin/agent-notifications.js";
+import { TeamCoordination } from "./team-coordination.js";
 import type { SessionState } from "../types.js";
 
 /**
@@ -12,12 +13,13 @@ import type { SessionState } from "../types.js";
  * A live invocation can span multiple automatic result deliveries.
  */
 export class SessionMessagePlan {
+  readonly coordination?: TeamCoordination;
   private stage = 0;
   private sent = new Set<string>();
   /** A null receipt reserves a peer while its dispatch is running. */
   private pending = new Map<string, string | null>();
   private blocked = false;
-  private readonly identity: string;
+  private identity: string;
   private readonly groups?: string[][];
   private readonly teamId?: string;
   private readonly peers: Set<string>;
@@ -28,7 +30,15 @@ export class SessionMessagePlan {
     const { steps, members, teamId } = state.sessionMessagePlan!;
     this.teamId = teamId;
     this.groups = steps;
+    if (state.sessionMessagePlan?.group?.leadOnly) this.coordination = new TeamCoordination();
     this.peers = new Set(steps?.flat() ?? members);
+  }
+
+  /** Only the owning run may adopt a new Host-issued slot after confirmation. */
+  admitted(state: SessionState, peer: SessionMessageTarget) {
+    this.identity = SessionMessagePlan.key(state);
+    this.peers.add(peer.sessionId);
+    this.targets = [...this.targets, peer];
   }
 
   private static key(state: SessionState) {
@@ -104,6 +114,10 @@ export class SessionMessagePlan {
     if (!delivery || !this.isActive(state)) return;
     let matched = false;
     for (const result of delivery.results) {
+      if (this.coordination?.consume(result, state.sessionId)) {
+        matched = true;
+        continue;
+      }
       if (!this.matches(state, result)) continue;
       const { from, payload } = result;
       matched = true;
@@ -165,7 +179,10 @@ export class SessionMessagePlan {
       try {
         // A delegate returns its answer automatically. It cannot inherit the
         // coordinator's list and send an extra turn back or skip ahead.
-        const receipt = await router({ ...input, catalog: [], teamId: this.teamId });
+        const receipt = await router({
+          ...input, catalog: [], teamId: this.teamId,
+          ...(this.coordination && { teamPort: this.coordination.bind(input) }),
+        });
         if (!receipt) throw Error("No workflow receipt. Do not resend.");
         if (receipt.status === "completed") this.pending.delete(id);
         else this.pending.set(id, receipt.messageId);

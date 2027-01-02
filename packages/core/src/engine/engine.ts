@@ -2408,6 +2408,10 @@ export class Engine {
         this.sessionManager, this.sessionMessageRouter, session.state, options,
         () => toolCtx.runYield?.request("background_notification"),
       );
+      toolCtx.teamControl = this.runMessages.control(
+        this.sessionManager, this.sessionMessageRouter, session.state, options, toolCtx.sessionMessages,
+        next => this.persistOwnedRunState(session.state, { sessionMessagePlan: next }),
+      );
     }
   }
 
@@ -3926,6 +3930,10 @@ export class Engine {
 
   getHookRegistry(): HookRegistry {
     return this.hooks;
+  }
+
+  closeTeamCoordination() {
+    this.runMessages.close();
   }
 
   waitingForTeamReports(state: SessionState, items: readonly NotificationEnvelope[]) {

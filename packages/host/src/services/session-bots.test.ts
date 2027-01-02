@@ -88,6 +88,14 @@ test("the lead handles a team's conversation, including apparent mentions", () =
   });
   const plan = fields.sessionMessagePlan!;
   expect(plan.group?.leadOnly).toBe(true);
+  expect(plan.inviteSlots).toHaveLength(5);
+  for (const slot of plan.inviteSlots!) {
+    expect(fields.sessionMessageTargets?.some(peer => peer.sessionId === slot)).toBe(false);
+    expect(fields.sessionBrief).not.toContain(slot);
+  }
+  expect(validSessionMessagePlan({ ...plan, inviteSlots: [plan.members[0]] }, "lead")).toBe(false);
+  expect(validSessionMessagePlan({ ...plan, inviteSlots: [...plan.inviteSlots!, plan.inviteSlots![0]] }, "lead")).toBe(false);
+  expect(validSessionMessagePlan({ ...plan, group: { ...plan.group, leadOnly: undefined } }, "lead")).toBe(false);
   expect(fields.sessionBrief).toContain("不得代替用户授权");
   expect(fields.sessionBrief).toContain("handoff");
   expect(fields.sessionMessageTargets).toHaveLength(2);
@@ -103,6 +111,7 @@ test("a launch seals a lead-first, disambiguated roster, and only a named peer r
   const fields = prepareBotTurn({ ...draft, choice: group, text });
   const plan = fields.sessionMessagePlan!;
   expect(fields.profileChoice).toEqual({ kind: "profile", name: group.lead });
+  expect(plan.inviteSlots).toBeUndefined();
   expect(plan.group?.roster.map((p) => p.profileName)).toEqual(["owner", "web", "qa"]);
   expect(validSessionMessagePlan(plan, "lead")).toBe(true);
   expect(validSessionMessagePlan({ ...plan, group: { ...plan.group, roster: [] } }, "lead")).toBe(

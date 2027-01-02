@@ -473,6 +473,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
       configuredMcpHost: configuredMcp !== undefined,
       workspace: this.workspace,
       hasBrowserAutomation: this.browser !== undefined || this.delegatedBrowserAvailable === true,
+      teamRole: this.teamControl?.role,
       sessionMessageTargets: this.sessionMessages?.targets ?? liveVisibility.sessionMessageTargets,
     });
     const snapshot = prepareToolPolicySnapshot({

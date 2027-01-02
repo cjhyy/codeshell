@@ -290,6 +290,7 @@ export interface EngineRunOptions {
   sessionMessageTeamId?: string;
   /** One delivery by the team router, including follow-ups. Never a standing role or grant. */
   teamAssignment?: true;
+  teamContact?: import("../session/team-coordination.js").MemberContact;
   /** Private Host origin of a newly materialized group member. */
   sessionMessageOrigin?: "hub";
   /**

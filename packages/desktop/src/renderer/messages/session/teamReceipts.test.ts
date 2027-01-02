@@ -202,3 +202,21 @@ test("partial or inconsistent data cannot label a plan or an unseen activity", (
     expect(value?.assignments.some((delivery) => delivery.step !== undefined)).toBe(false);
   }
 });
+
+test("lead notes and replies stay in activity without advancing the step", () => {
+  const request = "team-ask-11111111-3333-4444-5555-666666666666";
+  const state = feed(...pair, {
+    type: "background_agent_completed",
+    agentId: request, workKind: "agent",
+    description: "Team note from Session web: Internal question",
+    originClientMessageId: "request", status: "completed", enqueuedAt: 2000,
+    finalText: "Which definition?",
+  }, {
+    type: "tool_use_start",
+    toolCall: { id: "answer", toolName: "CallTool",
+      args: { name: "TeamControl", args: { action: "reply", request_id: request, message: "v3" } } },
+  }, result("answer", "Reply delivered to Session web. Wait for their final result."), done("waiting"));
+  const entries = teamEntries(state.visibleItems, team);
+  expect([...entries.values()].flatMap(e => e.coordination ?? [])).toEqual(["ask", "answer"]);
+  expect(teamProgress(state, team, entries)?.reports).toBe(0);
+});

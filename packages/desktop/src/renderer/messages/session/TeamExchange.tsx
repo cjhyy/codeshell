@@ -160,6 +160,10 @@ function ExchangeStatus({ entry }: { entry: Exchange }) {
     (status === "queued" || status === "denied" || status === "cancelled") && "text-status-warn",
     target && status === "reply" && "text-status-ok",
   );
+  if (entry.coordination)
+    return <span className="rounded-md bg-primary/5 px-1.5 py-0.5 text-[11px] text-primary">
+      {t(`digitalHumans.chat.internal.${entry.coordination}`)}
+    </span>;
   if (!paired || !messageId) return <span className={color}>{label}</span>;
   const title = t(target ? "digitalHumans.chat.jumpReport" : "digitalHumans.chat.jumpTask", {
     name,
@@ -255,7 +259,8 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
   return (
     <section
       className="min-w-0 rounded-xl px-4 py-1.5 outline-none focus:bg-primary/5 focus:ring-1 focus:ring-inset focus:ring-primary/40"
-      data-team-exchange={status}
+      data-team-coordination={entry.coordination}
+      data-team-exchange={entry.coordination ?? status}
       data-team-anchor={entry.paired && `${entry.messageId}-${target ? "task" : "report"}`}
       tabIndex={entry.paired ? -1 : undefined}
     >

@@ -117,6 +117,7 @@ import {
   UNKNOWN_BROWSER_OUTCOME,
 } from "./browser-tools.js";
 import { browserInspectToolDef, browserInspectTool } from "./browser-inspect.js";
+import { teamControlDef, teamControlTool, rewriteTeamControl } from "./team-control.js";
 import { panelToolDef, panelTool } from "./panel.js";
 import {
   sendMessageToSessionToolDef,
@@ -1246,6 +1247,19 @@ const BUILTIN_CONTRIBUTIONS: Array<{
         },
       ],
       availability: (ctx) => ctx.host === "desktop" && ctx.isSubAgent !== true,
+    }),
+  },
+  {
+    definition: {
+      ...teamControlDef, source: "builtin", permissionDefault: "allow",
+      isReadOnly: false, isConcurrencySafe: false,
+    },
+    execute: teamControlTool,
+    exposure: expose(HARNESS_TAGS, {
+      defaultPermissionRules: allow(teamControlDef.name),
+      availability: (ctx) => !!ctx.teamRole && ctx.isSubAgent !== true &&
+        ctx.behaviorProfile !== "quickChatRestricted",
+      rewriteDefinition: rewriteTeamControl,
     }),
   },
   // Cross-Session coordination is one ordinary message send. The host supplies

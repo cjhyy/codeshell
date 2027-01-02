@@ -624,6 +624,7 @@ export function assembleRunToolDefs(args: {
     isSubAgent: args.isSubAgent,
     rootSessionId: toolCtx.rootSessionId,
     behaviorProfile: args.behaviorProfileId,
+    teamRole: toolCtx.teamControl?.role,
     sessionMessageTargets: toolCtx.sessionMessages?.targets,
     profileMeta: args.profileMeta,
   });

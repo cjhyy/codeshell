@@ -16,6 +16,8 @@ export interface RouteSessionMessageInput {
   catalog: readonly SessionMessageTarget[];
   /** Display grouping from the sender's admitted plan. Never supplied by a tool argument. */
   teamId?: string;
+  /** Worker-private binding for this exact team assignment. */
+  teamPort?: import("./team-coordination.js").TeamAssignmentPort;
   /** Worker-owned source and admission checks for a native plugin request. */
   nativePlugin?: {
     id: string;

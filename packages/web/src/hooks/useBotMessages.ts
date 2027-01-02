@@ -43,8 +43,9 @@ function isDispatch(item: SessionItem) {
   if (item.type !== "toolCall" || item.withheld || !item.args || !("value" in item.args))
     return false;
   return (
-    item.toolName === "SendMessageToSession" ||
-    (item.toolName === "CallTool" && item.args.value.name === "SendMessageToSession")
+    item.toolName === "SendMessageToSession" || item.toolName === "TeamControl" ||
+    (item.toolName === "CallTool" &&
+      (item.args.value.name === "SendMessageToSession" || item.args.value.name === "TeamControl"))
   );
 }
 

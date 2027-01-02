@@ -1,0 +1,98 @@
+import { expect, test } from "bun:test";
+import { ChatSession } from "./chat-session.js";
+import { createFakeEngine } from "../testing/create-fake-engine.js";
+import { TeamCoordination } from "../session/team-coordination.js";
+import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
+import { teamControlTool } from "../tool-system/builtin/team-control.js";
+import type { ToolContext } from "../tool-system/context.js";
+
+function setup() {
+  const gate = Promise.withResolvers<void>();
+  const received: string[] = [];
+  const engine = createFakeEngine({
+    async run(task) {
+      received.push(task);
+      if (task === "busy") await gate.promise;
+      return {
+        text: "done", reason: "completed", sessionId: "peer", turnCount: 1,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      };
+    },
+  });
+  const peer = new ChatSession({ id: "peer", engine });
+  const lead = new TeamCoordination();
+  const mailbox = new NotificationQueue();
+  let current = true;
+  function enqueue(id: string, message: string) {
+    const input = {
+      sourceSessionId: "lead", message, catalog: [],
+      target: { sessionId: "peer", title: "Peer", workspaceRoot: "/project" },
+    };
+    const line = lead.bind(input)({
+      messageId: id, current: () => current, publish: (note) => mailbox.enqueue(note),
+      queue: peer.teamQueueHandle(() => line.contact, (text) => { input.message = text; }),
+    });
+    const turn = peer.enqueueTurn(message, { trigger: "host_message", teamContact: line.contact });
+    void turn.then(line.close, line.close);
+    return { line, turn, input };
+  }
+  return { lead, peer, enqueue, received, gate, mailbox, revoke() { current = false; } };
+}
+
+test("a lead can edit and withdraw only its own unstarted messages, preserving user input and order", async () => {
+  const { lead, peer, enqueue, received, gate } = setup();
+  const busy = peer.enqueueTurn("busy", {});
+  const first = enqueue("one", "version one");
+  const user = peer.enqueueTurn("private", { clientMessageId: "id" });
+  const other = enqueue("two", "drop me");
+  const [one, two] = lead.pending().queued;
+  expect(lead.pending().queued.map(item => item.message_id)).toEqual(["one", "two"]);
+  expect(() => lead.change("id", one!.revision)).toThrow();
+  expect(() => new TeamCoordination().change("one", one!.revision)).toThrow();
+  lead.change("one", one!.revision, "revised");
+  expect(first.input.message).toBe("revised");
+  expect(() => lead.change("one", one!.revision, "stale")).toThrow();
+  const version = lead.pending().queued[0]!.revision;
+  lead.change("two", two!.revision);
+  await expect(other.turn).rejects.toMatchObject({ name: "AbortError" });
+  gate.resolve();
+  await Promise.all([busy, first.turn, user]);
+  expect(received).toEqual(["busy", "revised", "private"]);
+  expect(lead.pending().queued).toEqual([]);
+  expect(() => lead.change("one", version)).toThrow();
+});
+
+test("internal replies are once-only, independent of progress, user approvals and other leads", async () => {
+  const { lead, enqueue, gate, mailbox, revoke } = setup();
+  const { line, turn } = enqueue("active", "busy");
+  expect(lead.pending().queued).toHaveLength(0);
+  const member = { teamControl: { role: "member", contact: line.contact } } as ToolContext;
+  const supervisor = { teamControl: { role: "lead", channel: lead } } as ToolContext;
+  expect(await teamControlTool({action:"pending"}, member)).toContain("Error:");
+  expect(await teamControlTool({action:"ask", message:"leak"}, supervisor)).toContain("Error:");
+  await line.contact("report", "first check");
+  const reply = line.contact("ask", "which interface?");
+  const id = lead.pending().questions[0]!.request_id;
+  const notices = mailbox.getSnapshot("lead");
+  expect(notices).toHaveLength(2);
+  expect(notices.some(note => note.correlationId === "active")).toBe(false);
+  expect(() => new TeamCoordination().reply(id, "fake")).toThrow();
+  expect(() => lead.reply("active", "fake")).toThrow();
+  expect(await teamControlTool({ action:"reply", request_id:id, message:"v4" }, supervisor)).toContain("delivered");
+  expect(await reply).toContain("not user authorization");
+  expect(() => lead.reply(id, "reuse")).toThrow();
+  const controller = new AbortController();
+  const aborted = line.contact("ask", "follow up", controller.signal);
+  controller.abort();
+  await expect(aborted).rejects.toMatchObject({ name: "AbortError" });
+  expect(lead.pending().questions).toHaveLength(0);
+  const waiting = line.contact("ask", "open");
+  const pending = lead.pending().questions[0]!.request_id;
+  revoke();
+  expect(() => lead.reply(pending, "stale")).toThrow();
+  lead.close();
+  expect(await waiting).toContain("closed");
+  await expect(line.contact("report", "late")).rejects.toThrow();
+  gate.resolve();
+  await turn;
+});

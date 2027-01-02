@@ -1,0 +1,151 @@
+import { randomUUID } from "node:crypto";
+import type { ResultEnvelope, ResultEnvelopeDraft } from "../tool-system/builtin/agent-notifications.js";
+import type { RouteSessionMessageInput } from "./session-message.js";
+
+/** Only in process. Never reconstruct these capabilities from a transcript or tool arguments. */
+export type MemberContact = (action: "ask" | "report", text: string, signal?: AbortSignal) => Promise<string>;
+export interface TeamQueueHandle {
+  snapshot(): { message: string; revision: string } | undefined;
+  change(revision: string, message?: string): boolean;
+}
+export type TeamAssignmentPort = (binding: {
+  messageId: string;
+  queue: TeamQueueHandle;
+  publish(note: ResultEnvelopeDraft): void;
+  current(): boolean;
+}) => { contact: MemberContact; close(): void };
+
+type Entry = {
+  peer: string;
+  name: string;
+  queue: TeamQueueHandle;
+  current(): boolean;
+  close(): void;
+};
+type Question = { entry: Entry; resolve(answer: string): void };
+
+/** A progress note and a question wake the coordinator but never settle a
+ * dispatch. The original work id remains reserved until the actual result. */
+export class TeamCoordination {
+  private entries = new Map<string, Entry>();
+  private questions = new Map<string, Question>();
+  private notices = new Map<string, string>();
+
+  bind(input: RouteSessionMessageInput): TeamAssignmentPort {
+    return ({ messageId, queue, publish, current }) => {
+      const peer = input.target.sessionId;
+      const entry: Entry = {
+        peer, name: input.target.title, queue, current,
+        close: () => {
+          this.entries.delete(messageId);
+          for (const q of this.questions.values()) {
+            if (q.entry === entry) q.resolve("Request closed. Do not act on missing information.");
+          }
+        },
+      };
+      this.entries.set(messageId, entry);
+      let sent = 0;
+      const contact: MemberContact = async (action, body, signal) => {
+        signal?.throwIfAborted();
+        if (!current() || this.entries.get(messageId) !== entry) throw Error("Assignment closed.");
+        if (!body.trim() || body.length > 4000) throw Error("Expected 1–4000 characters.");
+        if (sent >= 6 || this.notices.size >= 64) throw Error("Coordination limit reached. Report remaining blockers.");
+        if ([...this.questions.values()].some(q => q.entry === entry))
+          throw Error("A question is already pending.");
+        const id = "team-" + action + "-" + randomUUID();
+        const send = () => {
+          this.notices.set(id, peer);
+          try {
+            publish({
+              kind: "result", delivery: "idle-drain", correlationId: id,
+              from: { sessionId: peer, authority: "agent" },
+              to: { sessionId: input.sourceSessionId, authority: "system" },
+              payload: {
+                workId: id, workKind: "agent", name: entry.name, finishedAt: Date.now(),
+                status: "completed",
+                description: "Team note from Session " + peer + ": " + (action === "ask"
+                  ? "Internal question for the lead. Task NOT finished. Use TeamControl reply with request_id=" + id
+                  : "Internal progress report only. The assignment is still running."),
+                finalText: body,
+              },
+            });
+            sent++;
+          } catch (error) {
+            this.notices.delete(id);
+            throw error;
+          }
+        };
+        if (action === "report") {
+          send();
+          return "Progress sent to the lead. Continue the assignment.";
+        }
+        return new Promise<string>((resolve, reject) => {
+          const done = (answer?: string, error?: unknown) => {
+            if (!this.questions.delete(id)) return;
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", abort);
+            if (error) reject(error);
+            else resolve(answer!);
+          };
+          const abort = () => done(undefined, signal?.reason ?? Error("Cancelled"));
+          // Bound the lifetime of a blocked tool if the lead never answers.
+          const timer = setTimeout(() => done("No reply. Report the blocker without guessing."), 10 * 60_000);
+          timer.unref?.();
+          this.questions.set(id, { entry, resolve: done });
+          signal?.addEventListener("abort", abort, { once: true });
+          try { send(); } catch (error) { done(undefined, error); }
+        });
+      };
+      return { contact, close: entry.close };
+    };
+  }
+
+  consume(result: ResultEnvelope, lead: string) {
+    const { correlationId: id, from, to, payload } = result;
+    if (!id || payload.workId !== id || from.authority !== "agent" ||
+        to.sessionId !== lead || to.authority !== "system" || this.notices.get(id) !== from.sessionId)
+      return false;
+    this.notices.delete(id);
+    return true;
+  }
+
+  reply(id: string, message: string) {
+    const question = this.questions.get(id);
+    if (!question?.entry.current()) throw Error("No such active internal question.");
+    if (!message.trim() || message.length > 4000) throw Error("Expected 1–4000 characters.");
+    question.resolve("Internal lead reply (not user authorization): " + message);
+    return "Reply delivered to Session " + question.entry.peer + ". Wait for their final result.";
+  }
+
+  pending() {
+    return {
+      questions: [...this.questions].filter(([, q]) => q.entry.current())
+        .map(([request_id, q]) => ({ request_id, member: q.entry.name })),
+      queued: [...this.entries].flatMap(([message_id, entry]) => {
+        const item = entry.current() && entry.queue.snapshot();
+        return item ? [{ message_id, member: entry.name, ...item }] : [];
+      }),
+    };
+  }
+
+  change(id: string, revision: string, replacement?: string) {
+    if (replacement !== undefined && (!replacement.trim() || replacement.length > 48_000))
+      throw Error("Replacement must contain 1–48000 characters.");
+    const entry = this.entries.get(id);
+    if (!entry?.current() || !revision || !entry.queue.change(revision, replacement))
+      throw Error("Assignment unavailable, already started, or changed. Check pending again.");
+    return (replacement === undefined ? "Withdrawn from Session " : "Replaced for Session ") + entry.peer + ".";
+  }
+
+  close() {
+    for (const entry of this.entries.values()) entry.close();
+    this.notices.clear();
+  }
+}
+
+export type TeamControl =
+  | { role: "member"; contact: MemberContact }
+  | {
+      role: "lead"; channel: TeamCoordination;
+      invite?: import("./team-invitation.js").TeamInvitation;
+    };

@@ -2,7 +2,7 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
-import { teamMessagePreview } from "@cjhyy/code-shell-session-client";
+import { teamCoordinationLabel, teamMessagePreview } from "@cjhyy/code-shell-session-client";
 import { type BotChats, type BotStartAction } from "@codeshell/web/hooks/useBotChats";
 import {
   botListInfo,
@@ -996,6 +996,7 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
         <Text style={ui.muted}>
           {person.label}
           {target ? " → " + target.label : ""}
+          {receipt?.coordination ? " · " + teamCoordinationLabel(receipt.coordination, t) : ""}
           {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
         </Text>
         <View style={styles.bubble}>

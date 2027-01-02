@@ -23,6 +23,7 @@ export {
   type SessionState,
   missingReplies,
   teamMessagePreview,
+  teamCoordinationLabel,
   turnLine,
   turnState,
   type TurnState,

@@ -74,7 +74,8 @@ export function teamProgress(
   for (let i = from + 1; i < items.length; i++) {
     const item = items[i]!;
     const exchange = entries ? entries.get(item) : teamExchange(item, team);
-    if (!exchange || exchange.status === "denied") continue;
+    if (!exchange || exchange.status === "denied" ||
+        (exchange.coordination && exchange.coordination !== "invite")) continue;
     if (!exchange.target) {
       replies.push({ exchange, at: item.updatedOrdinal });
       continue;

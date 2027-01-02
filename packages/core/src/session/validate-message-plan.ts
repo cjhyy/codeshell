@@ -7,7 +7,7 @@ const sessionId = sessionIdSchema();
 
 export function validSessionMessagePlan(plan: unknown, source?: string): plan is Plan {
   if (!plan || typeof plan !== "object" || Array.isArray(plan)) return false;
-  if (Object.keys(plan).some((key) => !["members", "steps", "teamId", "group"].includes(key)))
+  if (Object.keys(plan).some((key) => !["members", "steps", "teamId", "group", "inviteSlots"].includes(key)))
     return false;
   const { members, steps, teamId } = plan as Plan;
   if (
@@ -19,7 +19,13 @@ export function validSessionMessagePlan(plan: unknown, source?: string): plan is
   if (new Set(members).size !== members.length || (source && members.includes(source)))
     return false;
   if (members.some((id) => !sessionId.safeParse(id).success)) return false;
-  const { group } = plan as Plan;
+  const { group, inviteSlots } = plan as Plan;
+  if (inviteSlots !== undefined) {
+    if (!group?.leadOnly || steps !== undefined || !Array.isArray(inviteSlots) ||
+        members.length + inviteSlots.length > 7 || new Set(inviteSlots).size !== inviteSlots.length ||
+        inviteSlots.some(id => typeof id !== "string" || !/^s-bot-[a-f0-9-]{36}$/.test(id) ||
+          id === source || members.includes(id))) return false;
+  }
   if (group !== undefined) {
     const parsed = botGroup.safeParse(group);
     if (!parsed.success || !teamId || parsed.data.roster.length !== members.length + 1)
