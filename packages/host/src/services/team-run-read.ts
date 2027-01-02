@@ -42,7 +42,12 @@ export type OrderRow = {
   startedAt: number | null;
   finishedAt: number | null;
   reportedAt: number | null;
+  askedAt: number | null;
 };
+/** Every `OrderRow` is read with this. A question counts only on a started order. */
+export const SELECT_ORDERS = `SELECT *, (SELECT askedAt FROM work_order_questions
+  WHERE messageId=work_orders.messageId AND work_orders.status='started') AS askedAt
+  FROM work_orders`;
 export type Team = {
   row: TeamRow;
   /** The members in roster order, without the lead. */
@@ -63,6 +68,7 @@ export const roundOrder = (row: OrderRow): RoundOrder => ({
   ...(row.sourceRunId && { sourceRunId: row.sourceRunId }),
   ...current(row),
   reported: row.reportedAt !== null,
+  ...(row.askedAt !== null && { asking: true }),
 });
 
 export function readTeam(db: StorageDatabase, row: TeamRow): Team {
@@ -81,7 +87,7 @@ export function readTeam(db: StorageDatabase, row: TeamRow): Team {
     ),
     leadOnly: group.leadOnly === true,
     orders: db.all<OrderRow>(
-      "SELECT * FROM work_orders WHERE teamId=? AND round=? ORDER BY createdAt, rowid",
+      `${SELECT_ORDERS} WHERE teamId=? AND round=? ORDER BY createdAt, rowid`,
       [row.teamId, row.round],
     ),
   };
@@ -121,7 +127,7 @@ export function readTeamRun(
         );
   if (before !== undefined && !at) return;
   const page = db.all<OrderRow>(
-    `SELECT * FROM work_orders WHERE teamId=?
+    `${SELECT_ORDERS} WHERE teamId=?
      AND targetSessionId NOT IN (SELECT value FROM json_each(?))
      ${at ? "AND (round, createdAt, rowid) < (?, ?, ?)" : ""}
      ORDER BY round DESC, createdAt DESC, rowid DESC LIMIT ?`,
@@ -158,6 +164,7 @@ export function readTeamRun(
         ...current(order),
         createdAt: order.createdAt,
         ...(order.startedAt !== null && { startedAt: order.startedAt }),
+        ...(order.askedAt !== null && { askedAt: order.askedAt }),
         ...(order.finishedAt !== null && { finishedAt: order.finishedAt }),
         ...(order.reportedAt !== null && { reportedAt: order.reportedAt }),
       };

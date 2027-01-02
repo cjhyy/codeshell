@@ -212,6 +212,12 @@ const TABLES = `
   CREATE INDEX IF NOT EXISTS work_order_team ON work_orders(teamId, round, createdAt);
   CREATE INDEX IF NOT EXISTS work_order_source ON work_orders(sourceSessionId);
   CREATE INDEX IF NOT EXISTS work_order_target ON work_orders(targetSessionId, status);
+  -- A row while the member of a started order waits for its lead's answer. Not
+  -- a column: older releases insert work_orders by position. One of them can
+  -- end the order and leave the row, so readers also check the order's status.
+  CREATE TABLE IF NOT EXISTS work_order_questions (
+    messageId TEXT PRIMARY KEY, askedAt INTEGER NOT NULL
+  );
 `;
 
 /** Create what is missing and return the Host's stable id. Run inside one transaction. */

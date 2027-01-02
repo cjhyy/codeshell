@@ -61,7 +61,7 @@ export function salvageLedger(
     // A round that misses an order would let a lead send the same work again.
     const teams = ["team_runs", "team_run_members", "work_orders"];
     if (teams.some((name) => lost.includes(name)))
-      for (const name of teams) to.run(`DELETE FROM ${name}`);
+      for (const name of [...teams, "work_order_questions"]) to.run(`DELETE FROM ${name}`);
     dropUnusable(to);
     return { ...(hostId && UUID.test(hostId) && { hostId }), lost };
   } finally {

@@ -148,6 +148,7 @@ worker 必须在一次工具调用内拒绝越序派单。这不要求裁决在 
 | 放行后、送达前出错 | worker | 私有通知 `host/workOrder` | `refused` 和原因；无法确认时为 `failed/start_failed` |
 | 进入目标队列 | worker | 同上 | `queued` |
 | 目标启动 | worker，与创建证明同处 | 同上 | `started`、`targetRunId` |
+| 成员向团长提问、问题了结 | worker 的 `TeamCoordination` | 同上，`asked` / `answered` | 增删 `work_order_questions` 中的一行，见 `team-coordination.md` |
 | 目标结束 | worker 的 `finish` | 同上 | 终态和原因 |
 | 团长收到结果 | worker，确认投递时 | 同上；下次派单再带一遍 | `reportedAt` |
 | 团长答复 | worker，团长运行正常结束且有正文 | 同上 | 回报已收齐且无未完成单时写 `repliedAt` |
@@ -189,9 +190,9 @@ worker 必须在一次工具调用内拒绝越序派单。这不要求裁决在 
     version, round,
     phase: "idle" | "working" | "reports_complete" | "replied" | "blocked",
     steps?: { total, finished },
-    members: [{ profileName, state: "idle"|"queued"|"running"|"finished"|"reported"|"failed"|"cancelled"|"unavailable" }],
+    members: [{ profileName, state: "idle"|"queued"|"running"|"waiting"|"finished"|"reported"|"failed"|"cancelled"|"unavailable" }],
     orders: [{ messageId, turnId?, toolCallId?, member?, round, step?, status, reason?,
-               createdAt, startedAt?, finishedAt?, reportedAt? }],
+               createdAt, startedAt?, askedAt?, finishedAt?, reportedAt? }],
     before?: string } }
 ```
 
