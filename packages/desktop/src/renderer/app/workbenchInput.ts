@@ -1,13 +1,12 @@
-import { readRunDelivery } from "./runDeliveryReconcile";
+import { readRunDelivery } from "../../shared/agent-delivery";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { selectedTeamRecipients } from "../digital-humans/teamMentions";
 import { type SessionIndex } from "../transcripts";
 import { sessionProfileRunFields } from "../sessionProfileChoice";
 import { browserPartitionForBucket } from "./appUtils";
-import { toCorePermissionMode, toExternalRuntimePermission, type PermissionMode } from "../chat/PermissionPill";
+import { toCorePermissionMode, type PermissionMode } from "../chat/PermissionPill";
 import type { TrackedProject } from "../projects";
-import { externalRuntimeSessionInstructions } from "../../shared/external-runtime-session-instructions";
-import { buildItemHandoff, runExternalRuntimeTurn } from "../externalRuntimeRun";
+import { buildItemHandoff } from "../../shared/session-handoff";
 import type { SessionInput, SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 import type { InputAttachmentMeta } from "../../preload/types";
 import { captureWorkbenchPort } from "../session-connection";
@@ -83,7 +82,6 @@ export function readRetry(
   goal: ActiveGoal | null,
 ) {
   const port = captureWorkbenchPort();
-  if (!port) return;
   const original = port.client.retryInput(address(port, projectId, sessionId, inputId));
   if (!original) return;
   const payload = original.input as unknown as WorkbenchPayload;
@@ -215,57 +213,6 @@ export async function readSummary(
   } finally {
     reader.close();
   }
-}
-
-/** Compatibility only for a window without a Session protocol. */
-export async function submitWorkbenchExternal({
-  sessionId, clientMessageId, modelKey, text, opts, first, hasGoal,
-  replyKey, verify, publish,
-}: {
-  sessionId: string;
-  clientMessageId: string;
-  modelKey: string;
-  text: string;
-  opts: ReturnType<typeof workbenchOptions>;
-  first: boolean;
-  hasGoal: boolean;
-  replyKey?: string;
-  verify(): void;
-  publish(): void;
-}) {
-  const turn = {
-    sessionId, clientMessageId, text,
-    ...(opts.attachments && { attachments: opts.attachments }),
-    ...(opts.goal !== undefined && { goal: opts.goal }),
-    ...(opts.disableGoal !== undefined && { disableGoal: opts.disableGoal }),
-    ...(replyKey && { goalReplyKey: replyKey }),
-  };
-  const startup = {
-    modelKey, hasGoal,
-    ...(opts.permissionMode && toExternalRuntimePermission(opts.permissionMode)),
-    ...(opts.workspaceProfile && { workspaceProfile: opts.workspaceProfile }),
-    ...(opts.profileChoice && { profileChoice: opts.profileChoice }),
-    ...(first && opts.sessionBrief && { sessionBrief: opts.sessionBrief }),
-
-  };
-
-  return runExternalRuntimeTurn({
-    ...turn, ...startup, cwd: opts.cwd ?? "",
-    sessionContextKey: externalRuntimeSessionInstructions(sessionId, opts.sessionBrief, opts.sessionMessageTargets),
-    runtime: {
-      start(payload) {
-        verify();
-        return window.codeshell.externalRuntime.start({
-          ...payload, ...(startup.sessionBrief && { sessionBrief: startup.sessionBrief }),
-        });
-      },
-      send(payload) {
-        verify();
-        publish();
-        return window.codeshell.externalRuntime.send(payload);
-      },
-    },
-  });
 }
 
 /** Bind an explicit operation to the version the user actually saw.

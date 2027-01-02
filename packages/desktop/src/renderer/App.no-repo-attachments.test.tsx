@@ -4,6 +4,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
+import { connectDesktopSessions, hostAnswers } from "./test-utils/connectSessions.fixture";
 import type { RendererConfigurationTarget, SessionWorkspaceAuthority } from "../preload/types";
 
 // The real renderer and its real attachment handlers run against an inert bridge.
@@ -155,6 +156,7 @@ const staged: Array<{ input: Record<string, any>; result: ReturnType<typeof defe
 const noRepoCwd = "/fixture/no-repo";
 const unknownWorkspaceLookups: string[] = [];
 let root: Root | null = null;
+let sessions: Awaited<ReturnType<typeof connectDesktopSessions>>;
 let container: HTMLElement | null = null;
 function installBridge() {
   const off = () => () => undefined;
@@ -206,7 +208,7 @@ function installBridge() {
       getSessionWorkspaceAuthority: async (
         sessionId: string,
       ): Promise<SessionWorkspaceAuthority> => {
-        if (sessionId !== "engine-a" && sessionId !== "engine-b") {
+        if (sessionId !== "session-a" && sessionId !== "session-b") {
           unknownWorkspaceLookups.push(sessionId);
           throw new Error(`unknown session: ${sessionId}`);
         }
@@ -293,7 +295,7 @@ function imageMeta(input: Record<string, any>, index = 0) {
 }
 async function settle() {
   await flushMicrotasks();
-  await flushMicrotasks();
+  await hostAnswers();
 }
 async function pick(name = "from-A.png") {
   await act(async () => {
@@ -363,11 +365,12 @@ beforeEach(async () => {
   seedDirectory("repoA", {
     activeSessionId: "session-a",
     sessions: [
-      { id: "session-a", engineSessionId: "engine-a", title: "A", createdAt: 1, updatedAt: 2 },
-      { id: "session-b", engineSessionId: "engine-b", title: "B", createdAt: 1, updatedAt: 2 },
+      { id: "session-a", engineSessionId: "session-a", title: "A", createdAt: 1, updatedAt: 2 },
+      { id: "session-b", engineSessionId: "session-b", title: "B", createdAt: 1, updatedAt: 2 },
     ],
   });
   installBridge();
+  sessions = await connectDesktopSessions({ capabilities: () => ({ effort: true }) });
   chatProps = null;
   sidebarProps = null;
   container = document.createElement("div");
@@ -378,7 +381,7 @@ beforeEach(async () => {
   });
   expect(sidebarProps).not.toBeNull();
   expect(typeof sidebarProps?.onSelectSession).toBe("function");
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-a" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-a" });
   expect(chatProps?.configurationAvailable).toBe(true);
   expect(chatProps?.conversationRootStatus).toBe("ok");
   expect(chatProps?.conversationRoot).toBe("/fixture/repo-a");
@@ -391,6 +394,7 @@ afterEach(async () => {
   });
   root = null;
   container = null;
+  sessions.dispose();
   storage.clear();
   for (const [name, descriptor] of originals) {
     if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -618,7 +622,8 @@ test("a resolved corrupt no-repo Session authority rejects an existing prepare t
   const originalAuthority = window.codeshell.getSessionWorkspaceAuthority;
   Object.assign(window.codeshell, {
     getSessionWorkspaceAuthority: async (sessionId: string) => {
-      if (sessionId === "engine-a" || sessionId === "engine-b") return originalAuthority(sessionId);
+      if (sessionId === "session-a" || sessionId === "session-b")
+        return originalAuthority(sessionId);
       throw new Error("fixture Session exists but its state is invalid");
     },
   });

@@ -1,20 +1,15 @@
 import { seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
+import type { SessionControlResult } from "@cjhyy/code-shell-core/session-v2";
+import { connectDesktopSessions, hostAnswers } from "../test-utils/connectSessions.fixture";
+import { endAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { NO_REPO_KEY } from "../transcripts";
 import { useRunController } from "./useRunController";
+import type { QueuedItem } from "../queuedInput";
 import { mainChatReducer } from "./mainChatLocal";
 
-function deferred() {
-  let resolve!: (value: unknown) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise((accept, fail) => {
-    resolve = accept;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
 let cleanup: (() => Promise<void>) | undefined;
 let originalStorage: PropertyDescriptor | undefined;
 let originalBridge: PropertyDescriptor | undefined;
@@ -26,7 +21,7 @@ afterEach(async () => {
   if (originalBridge) Object.defineProperty(window, "codeshell", originalBridge);
 });
 
-test("recovery holds pending launch and steer payloads until explicit fresh-ID confirmation", async () => {
+async function mountSession(queued: QueuedItem[] = []) {
   ensureMiniDom();
   originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   originalBridge = Object.getOwnPropertyDescriptor(window, "codeshell");
@@ -42,14 +37,14 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
   const actions: unknown[] = [];
   const toasts: unknown[] = [];
   const noop = () => {};
-  const steer = deferred();
+  const offer = Promise.withResolvers<SessionControlResult>();
+  const offers: string[] = [];
   const runs: Array<{ text: string; opts: any }> = [];
   Object.assign(window, {
     codeshell: {
       log: noop,
       registerBrowserSessionBucket: noop,
       markAttachmentsSent: async () => {},
-      steer: () => steer.promise,
       run: (text: string, opts: unknown) => {
         runs.push({ text, opts });
         return new Promise(() => {});
@@ -102,11 +97,8 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
       },
       busy: true,
       busyKeys: new Set([bucket]),
-      relayingBuckets: new Set(),
-      setRelayingBuckets: noop,
       steeredIdsRef: { current: new Set() },
       injectedSteerIdsRef: { current: new Set() },
-      downgradeRunQueueRef: { current: { tail: Promise.resolve() } } as any,
       queuedSeqRef: { current: 0 },
       busySinceRef: { current: new Map() },
       compactingBucketsRef: { current: new Set() },
@@ -132,15 +124,35 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
     },
   };
 
+  if (queued.length) params.runtime.queuedInputs[bucket] = queued;
+  const sessions = await connectDesktopSessions({
+    rows: () => [{ id: "session", updatedAt: 1 }],
+    control: async ({ action }) => {
+      offers.push(action.kind);
+      return offer.promise;
+    },
+  });
+  sessions.list();
+  void untilTurnEnds(bucket, "turn");
+  const hook = await renderHook(() => useRunController(params));
+  cleanup = async () => {
+    endAcceptedTurn(bucket);
+    await hook.unmount();
+    sessions.dispose();
+  };
+  return { hook, params, runs, offer, offers, sessions, bucket };
+}
+
+test("recovery holds pending launch and offered payloads until explicit fresh-ID confirmation", async () => {
   const attachments = [
     { kind: "file", path: "owned-fixture.txt", mime: "text/plain", size: 4 },
   ] as any;
-  params.runtime.queuedInputs[bucket] = [
-    { id: "old-steer", clientMessageId: "old-client", text: "queued text", attachments },
-  ];
-  const hook = await renderHook(() => useRunController(params));
-  cleanup = hook.unmount;
-  expect(params.runtime.steeredIdsRef.current.has("old-steer")).toBe(true);
+  const view = await mountSession([
+    { id: "old-offer", clientMessageId: "old-client", text: "queued text", attachments },
+  ]);
+  const { hook, params, runs, offer, offers, sessions, bucket } = view;
+  await act(hostAnswers);
+  expect(offers).toEqual(["append"]);
   let launch!: Promise<void>;
   await act(async () => {
     launch = hook.result.current.send("pending text", {
@@ -148,9 +160,10 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
       attachments,
     });
     hook.result.current.beginOutputHistoryRecovery();
-    steer.resolve({ result: { accepted: false } });
+    // The turn ended first: a late answer must not release the held copy.
+    offer.resolve({ kind: "stale" });
     await launch;
-    await flushMicrotasks();
+    await hostAnswers();
   });
   expect(runs).toEqual([]);
   expect(hook.result.current.heldRecoveryInputs.map((item) => item.text)).toEqual([
@@ -174,6 +187,7 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
   await act(async () => {
     params.runtime.busy = false;
     params.runtime.busyKeys = new Set();
+    endAcceptedTurn(bucket);
     hook.result.current.finishOutputHistoryRecovery();
     await hook.rerender();
   });
@@ -184,25 +198,39 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
     await hook.rerender();
     await flushMicrotasks();
   });
-  expect(runs[0]?.text).toBe("queued text");
-  expect(runs[0]?.opts.attachments).toEqual(attachments);
-  expect(runs[0]?.opts.clientMessageId).not.toBe("old-client");
+  // They wait in the Host's queue as new messages, in the order they were held.
+  await act(hostAnswers);
+  const queued = sessions.waiting("session");
+  expect(queued.map((item) => item.text)).toEqual([
+    "queued text",
+    "pending text",
+    "late captured send",
+  ]);
+  expect((queued[0]!.payload as { attachments: unknown }).attachments).toEqual(attachments);
+  expect(queued.map((item) => item.inputId)).not.toContain("old-client");
+  expect(queued.map((item) => item.inputId)).not.toContain("pending-client");
+  expect(runs).toEqual([]);
   // Only inputs this window still owns are held; nothing is rebuilt from a cache.
   expect(hook.result.current.heldRecoveryInputs).toEqual([]);
-  const allPayloads = [
-    ...runs.map((run) => run.text),
-    ...(params.runtime.queuedInputs[bucket] ?? []).map((item) => item.text),
-  ];
-  expect(allPayloads).toEqual(["queued text", "pending text", "late captured send"]);
-  const sentId = runs[0]?.opts.clientMessageId;
+});
+
+test("a message already handed over when recovery begins is kept for review, never sent again", async () => {
+  const { hook, runs } = await mountSession();
+  let launch!: Promise<void>;
+  await act(async () => {
+    launch = hook.result.current.send("in flight", { clientMessageId: "sent" });
+    void launch;
+    await hostAnswers();
+  });
+  expect(runs).toHaveLength(1);
   await act(async () => {
     hook.result.current.beginOutputHistoryRecovery();
     hook.result.current.finishOutputHistoryRecovery();
     hook.result.current.confirmHeldRecoveryInputs();
-    await flushMicrotasks();
+    await hostAnswers();
   });
-  expect(hook.result.current.heldRecoveryInputs).toContainEqual(
-    expect.objectContaining({ clientMessageId: sentId, manualReviewOnly: "unconfirmed" }),
-  );
-  expect(runs.filter((run) => run.text === "queued text")).toHaveLength(1);
+  expect(hook.result.current.heldRecoveryInputs).toMatchObject([
+    { clientMessageId: "sent", manualReviewOnly: "unconfirmed" },
+  ]);
+  expect(runs).toHaveLength(1);
 });

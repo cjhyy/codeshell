@@ -48,18 +48,7 @@
   },
   "packages/desktop/src/renderer/App.tsx": {
     "bridge": {
-      "forkSession": 1,
-      "goalClear": 1,
-      "goalDelete": 1
-    }
-  },
-  "packages/desktop/src/renderer/app/sessionControls.ts": {
-    "bridge": {
-      "cancel": 1,
-      "goalDelete": 1,
-      "goalExtend": 1,
-      "goalUpdate": 1,
-      "unsteer": 1
+      "forkSession": 1
     }
   },
   "packages/desktop/src/renderer/app/submitAskUserAnswer.ts": {
@@ -84,12 +73,7 @@
   "packages/desktop/src/renderer/app/useRunController.ts": {
     "bridge": {
       "approve": 1,
-      "externalRuntime": 4,
-      "run": 1,
-      "steer": 1
-    },
-    "repeats": {
-      "codeshell.steer": "Each pass sends another waiting message, and steeredIdsRef lets every id through once."
+      "run": 1
     }
   },
   "packages/desktop/src/renderer/app/useSessionCapabilities.ts": {
@@ -98,11 +82,6 @@
     }
   },
   "packages/desktop/src/renderer/app/useWorkbenchModelSelection.ts": {
-    "bridge": {
-      "externalRuntime": 2
-    }
-  },
-  "packages/desktop/src/renderer/app/workbenchInput.ts": {
     "bridge": {
       "externalRuntime": 2
     }

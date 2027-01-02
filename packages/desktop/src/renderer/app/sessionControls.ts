@@ -11,18 +11,10 @@ async function completed<T>(sessionId: string, action: SessionControl): Promise<
   return result.value as T;
 }
 
-// Legacy bridges are chosen before dispatch. Never retry a failed command
-// through the old bridge: the first request may already have taken effect.
 export const goalControls: Pick<GoalControlApi, "goalUpdate" | "goalDelete" | "goalExtend"> = {
-  goalUpdate: (id, patch) => window.codeshell.sessionV3
-    ? completed(id, { kind: "goalUpdate", ...patch })
-    : window.codeshell.goalUpdate(id, patch),
-  goalDelete: (id, expected) => window.codeshell.sessionV3
-    ? completed(id, { kind: "goalDelete", ...expected })
-    : window.codeshell.goalDelete(id, expected),
-  goalExtend: (id, limits) => window.codeshell.sessionV3
-    ? completed(id, { kind: "goalExtend", ...limits })
-    : window.codeshell.goalExtend(id, limits),
+  goalUpdate: (id, patch) => completed(id, { kind: "goalUpdate", ...patch }),
+  goalDelete: (id, expected) => completed(id, { kind: "goalDelete", ...expected }),
+  goalExtend: (id, limits) => completed(id, { kind: "goalExtend", ...limits }),
 };
 
 /** Settles with the Host's answer, so the button never claims an extension it does not know of. */
@@ -45,15 +37,11 @@ export function guideTarget(sessionId: string | undefined, bucket: string) {
   )?.expectedRunId;
 }
 
-export async function stopWork(id: string, options?: Parameters<typeof window.codeshell.cancel>[1]) {
-  if (!window.codeshell.sessionV3) return window.codeshell.cancel(id, options);
-  return { result: await completed<unknown>(id, { kind: "stop", ...options }), error: undefined };
-}
+export const stopWork = (id: string, expectedRunId: string) =>
+  completed<unknown>(id, { kind: "stop", expectedRunId });
 
-export async function withdrawWork(sessionId: string, id: string) {
-  if (!window.codeshell.sessionV3) return window.codeshell.unsteer(sessionId, id);
-  return { result: await completed<unknown>(sessionId, { kind: "withdraw", id }) };
-}
+export const withdrawWork = (sessionId: string, id: string) =>
+  completed<{ removed?: boolean } | undefined>(sessionId, { kind: "withdraw", id });
 
 export async function offerWork(sessionId: string, turnId: string, item: QueuedItem, queueOnly: boolean) {
   const client = workbenchClient();

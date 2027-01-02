@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { buildItemHandoff, MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
+import { buildItemHandoff, MAX_HANDOFF_CHARS } from "../shared/session-handoff";
 
 type Items = Parameters<typeof buildItemHandoff>[0];
 const user = (id: string, text: string, clientMessageId?: string) => ({

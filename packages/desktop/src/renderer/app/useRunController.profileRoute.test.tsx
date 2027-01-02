@@ -1,5 +1,6 @@
 import { directoryProject, seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { connectDesktopSessions, hostAnswers } from "../test-utils/connectSessions.fixture";
 import { act, useRef } from "react";
 import type { RendererConfigurationTarget } from "../../preload/types";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
@@ -103,6 +104,8 @@ async function mount(options: {
   overrides?: Record<string, string>;
   /** Mutable per render: list refresh key and the visible Session's handoff wait. */
   live?: { refreshKey: string; externalHandoffPending: boolean };
+  /** Holds a launch at the point where the Host is asked what its engine supports. */
+  capabilities?: () => Promise<void>;
 }) {
   const live = options.live ?? { refreshKey: "chat", externalHandoffPending: false };
   let queued: Record<string, Array<{ text: string; clientMessageId: string }>> = {};
@@ -155,6 +158,14 @@ async function mount(options: {
     });
   };
   const noop = () => {};
+  const sessions = await connectDesktopSessions({
+    rows: () => options.sessions.map(({ id }) => ({ id, updatedAt: 1 })),
+    createDraftId: () => `draft-${++sequence}`,
+    capabilities: async () => {
+      await options.capabilities?.();
+      return { effort: true };
+    },
+  });
   const hook = await renderHook(() => {
     const profiles = useSessionWorkspaceProfiles({
       configurationAvailable: true,
@@ -203,11 +214,8 @@ async function mount(options: {
         },
         busy: false,
         busyKeys: new Set(),
-        relayingBuckets: new Set(),
-        setRelayingBuckets: noop,
         steeredIdsRef: { current: new Set() },
         injectedSteerIdsRef: { current: new Set() },
-        downgradeRunQueueRef: { current: Promise.resolve() } as any,
         queuedSeqRef: { current: 0 },
         busySinceRef: { current: new Map() },
         compactingBucketsRef: { current: new Set() },
@@ -228,19 +236,26 @@ async function mount(options: {
     });
     return { profiles, controller };
   });
-  cleanup = hook.unmount;
+  cleanup = async () => {
+    await hook.unmount();
+    sessions.dispose();
+  };
   // A launched run never settles here; only whether and how it started matters.
   const send = async (text: string) => {
     await act(async () => {
       void hook.result.current.controller.send(text);
-      await flushMicrotasks();
+      await hostAnswers();
     });
   };
   const switchView = async (next: View) => {
     view = next;
     await hook.rerender();
   };
-  return { hook, send, latest, switchView, queued: () => queued };
+  const local = (id: string) =>
+    sessions.client
+      .localInputs(id, sessions.bridge.unassignedProject)
+      .map((row) => [(row.input as { text: string }).text, row.status]);
+  return { hook, send, latest, switchView, queued: () => queued, local };
 }
 
 function pendingSession(id: string, choice?: SessionProfileChoice) {
@@ -576,72 +591,49 @@ test("bound Sessions that do not depend on a profile effort send at once while t
 });
 
 /*
- * External bound turn: runtime.start is pending while the visible Session's
- * handoff wait begins (transcript not ready). The wait wins over the held
- * profile route exactly as it does without a list refresh.
+ * A bound turn on another engine: the Host is still answering what it supports
+ * when the visible Session's handoff wait begins (transcript not ready). The
+ * wait wins over the held profile route exactly as it does without a refresh.
  */
 for (const refresh of [false, true]) {
   for (const pending of [false, true]) {
-    test(`external start → handoff ${pending ? "waiting" : "clear"}, list ${refresh ? "refreshing" : "ready"} → send ${pending ? "held back" : "sent"}`, async () => {
+    test(`launch asked → handoff ${pending ? "waiting" : "clear"}, list ${refresh ? "refreshing" : "ready"} → send ${pending ? "held back" : "sent"}`, async () => {
       const id = `ext-${refresh}-${pending}-${sequence}`;
       const bucket = bucketKey(null, id);
-      const started = deferred<{ ok: true }>();
-      let starts = 0;
-      const sends: unknown[] = [];
-      Object.assign(window.codeshell, {
-        externalRuntime: {
-          start: () => {
-            starts += 1;
-            return started.promise;
-          },
-          send: (payload: unknown) => {
-            sends.push(payload);
-            return new Promise(() => {});
-          },
-        },
-      });
+      const answered = deferred<void>();
       let reads = 0;
       listProfiles = async () => (++reads === 1 ? [highWriter] : new Promise(() => {}));
       const live = { refreshKey: "chat", externalHandoffPending: false };
-      const { hook, send, latest, queued } = await mount({
+      const { hook, send, latest, queued, local } = await mount({
         sessions: [boundProfileSession(id)],
         view: { activeSessionId: id, target: { sessionId: id } },
         overrides: { [bucket]: "codex/gpt-test" },
         live,
+        capabilities: () => answered.promise,
       });
       expect(latest.current!.routing.status).toBe("ready");
       await send("review");
-      expect(starts).toBe(1);
+      expect(runs).toEqual([]);
       live.externalHandoffPending = pending;
       if (refresh) live.refreshKey = "settings";
       await hook.rerender();
       expect(latest.current!.routing.status).toBe(refresh ? "loading" : "ready");
       await act(async () => {
-        started.resolve({ ok: true });
-        await flushMicrotasks();
+        answered.resolve();
+        await hostAnswers();
       });
-      expect(sends).toHaveLength(pending ? 0 : 1);
-      expect(runs).toEqual([]);
-      // Held back: returned once to this Session's queue, never lost or doubled.
-      expect((queued()[bucket] ?? []).map((item) => item.text)).toEqual(pending ? ["review"] : []);
+      expect(runs.map((run) => run.text)).toEqual(pending ? [] : ["review"]);
+      // Held back: kept once where it was sent, never lost, queued or doubled.
+      expect(local(id)).toEqual([["review", pending ? "unsent" : "sending"]]);
+      expect(queued()).toEqual({});
     });
   }
 }
 
-test("another Session's handoff wait does not hold back a confirmed external turn of the one left", async () => {
+test("another Session's handoff wait does not hold back a confirmed turn of the one left", async () => {
   const a = `ext-left-${sequence}`;
   const b = `ext-shown-${sequence}`;
-  const started = deferred<{ ok: true }>();
-  const sends: unknown[] = [];
-  Object.assign(window.codeshell, {
-    externalRuntime: {
-      start: () => started.promise,
-      send: (payload: unknown) => {
-        sends.push(payload);
-        return new Promise(() => {});
-      },
-    },
-  });
+  const answered = deferred<void>();
   listProfiles = async (target) =>
     "sessionId" in target && target.sessionId === a ? [highWriter] : new Promise(() => {});
   const live = { refreshKey: "chat", externalHandoffPending: false };
@@ -650,16 +642,17 @@ test("another Session's handoff wait does not hold back a confirmed external tur
     view: { activeSessionId: a, target: { sessionId: a } },
     overrides: { [bucketKey(null, a)]: "codex/gpt-test" },
     live,
+    capabilities: () => answered.promise,
   });
   expect(latest.current!.routing.status).toBe("ready");
   await send("from a");
   live.externalHandoffPending = true;
   await switchView({ activeSessionId: b, target: { sessionId: b } });
   await act(async () => {
-    started.resolve({ ok: true });
-    await flushMicrotasks();
+    answered.resolve();
+    await hostAnswers();
   });
-  expect(sends).toHaveLength(1);
+  expect(runs.map((run) => run.text)).toEqual(["from a"]);
   expect(queued()).toEqual({});
   expect(toasts).toEqual([]);
 });

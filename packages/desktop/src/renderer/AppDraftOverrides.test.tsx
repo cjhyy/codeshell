@@ -3,7 +3,8 @@ import { seedDirectory, mockDirectoryModel } from "./test-utils/directory.fixtur
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
+import { ensureMiniDom } from "./test-utils/renderHook";
+import { connectDesktopSessions, hostAnswers } from "./test-utils/connectSessions.fixture";
 import { saveProjects } from "./projects";
 import { bucketKey } from "./transcripts";
 
@@ -195,11 +196,16 @@ function installCodeshellStub(): void {
 let root: Root | null = null;
 let restoreWindowProperties: (() => void) | undefined;
 
+let sessions: Awaited<ReturnType<typeof connectDesktopSessions>> | undefined;
+async function connect() {
+  sessions = await connectDesktopSessions({ capabilities: () => ({ effort: true }) });
+}
 async function renderApp(): Promise<void> {
+  await connect();
   root = createRoot(document.createElement("div"));
   await act(async () => {
     root?.render(<App />);
-    await flushMicrotasks();
+    await hostAnswers();
   });
 }
 
@@ -218,10 +224,12 @@ describe("App send draft overrides", () => {
     if (root) {
       await act(async () => {
         root?.unmount();
-        await flushMicrotasks();
+        await hostAnswers();
       });
       root = null;
     }
+    sessions?.dispose();
+    sessions = undefined;
     restoreWindowProperties?.();
     restoreWindowProperties = undefined;
     restoreGlobalProperty("localStorage", originalLocalStorageDescriptor);
@@ -276,7 +284,7 @@ describe("App send draft overrides", () => {
     trusted = true;
     await act(async () => {
       decideTrust!("trusted");
-      await flushMicrotasks();
+      await hostAnswers();
     });
     expect(chatProps!.repoStatus).toMatchObject({ clean: true, needsTrust: false });
   });
@@ -338,7 +346,7 @@ describe("App send draft overrides", () => {
         { key: "draft-model", label: "Draft", provider: "openai" },
         new AbortController().signal,
       );
-      await flushMicrotasks();
+      await hostAnswers();
     });
     expect(chatProps).not.toBeNull();
     await chatProps!.onSend("draft goal");
@@ -384,7 +392,7 @@ describe("App send draft overrides", () => {
           <App />
         </ToastProvider>,
       );
-      await flushMicrotasks();
+      await hostAnswers();
     });
     const models = () => chatProps!.modelOptions!.map((option) => option.key);
     expect(models()).toContain("user-default");
@@ -395,7 +403,7 @@ describe("App send draft overrides", () => {
     const visit = () =>
       act(async () => {
         window.dispatchEvent(new Event("focus"));
-        await flushMicrotasks();
+        await hostAnswers();
       });
     const userSettings = bridge.getSettings;
     const projectSettings = bridge.getConfigurationSettings;
@@ -471,7 +479,7 @@ describe("App send draft overrides", () => {
       expect(chatProps!.permissionMode).toBe("default");
       await act(async () => {
         chatProps!.onPermissionChange("default");
-        await flushMicrotasks();
+        await hostAnswers();
       });
       await chatProps!.onSend("picked by hand");
       expect(runCalls.map(({ opts }) => opts.permissionMode)).toEqual(["default"]);
@@ -536,7 +544,7 @@ describe("App send draft overrides", () => {
       // Past the navigation debounce that gates secondary reads.
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 245));
-        await flushMicrotasks();
+        await hostAnswers();
       });
       expect(chatProps!.sendBucket).toBe(bucketKey("repoA", sessionId));
     }
@@ -545,7 +553,7 @@ describe("App send draft overrides", () => {
       let sent: unknown;
       await act(async () => {
         sent = await chatProps!.onSend(text);
-        await flushMicrotasks();
+        await hostAnswers();
       });
       return sent;
     }
@@ -560,7 +568,7 @@ describe("App send draft overrides", () => {
       expect(runCalls).toHaveLength(0);
       await act(async () => {
         accept([highWriter]);
-        await flushMicrotasks();
+        await hostAnswers();
       });
       expect(chatProps!.sessionModelError).toBeUndefined();
       await sendNow("after load");
@@ -580,7 +588,7 @@ describe("App send draft overrides", () => {
       expect(runCalls).toHaveLength(0);
       await act(async () => {
         chatProps!.onModelPickerOpenChange!(true);
-        await flushMicrotasks();
+        await hostAnswers();
       });
       expect(calls).toBe(2);
       await sendNow("after retry");

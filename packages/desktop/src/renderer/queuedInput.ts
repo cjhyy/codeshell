@@ -160,46 +160,6 @@ export function removeQueuedInputById(
   return next;
 }
 
-/**
- * Drain the ENTIRE queue for a bucket as one merged string (blank-line
- * separated), clearing the slot. Used by the 打断重发 path (全部引导 / forceSend):
- * everything queued lands in the next turn at once. Returns the merged text,
- * the ids that were drained, and the new state. `{ text: null, ids: [] }` when
- * empty.
- */
-export function drainQueuedInput(
-  state: QueuedInputState,
-  bucket: string,
-): {
-  text: string | null;
-  displayText?: string;
-  attachments?: InputAttachmentMeta[];
-  ids: string[];
-  state: QueuedInputState;
-} {
-  const list = state[bucket] ?? [];
-  if (list.length === 0) return { text: null, ids: [], state };
-  const merged = list
-    .map((item) => item.text)
-    .filter(Boolean)
-    .join("\n\n");
-  const displayText = list
-    .map((item) => item.displayText ?? item.text)
-    .filter(Boolean)
-    .join("\n\n");
-  const attachments = list.flatMap((item) => item.attachments ?? []);
-  const ids = list.map((item) => item.id);
-  const next = { ...state };
-  delete next[bucket];
-  return {
-    text: merged,
-    ...(displayText && displayText !== merged ? { displayText } : {}),
-    ...(attachments.length > 0 ? { attachments } : {}),
-    ids,
-    state: next,
-  };
-}
-
 export function promoteQueuedInputAt(
   state: QueuedInputState,
   bucket: string,

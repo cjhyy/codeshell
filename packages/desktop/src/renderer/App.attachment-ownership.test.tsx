@@ -12,6 +12,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
+import { connectDesktopSessions, hostAnswers } from "./test-utils/connectSessions.fixture";
 import type { RendererConfigurationTarget, SessionWorkspaceAuthority } from "../preload/types";
 
 // The real renderer and its real attachment handlers run against an inert bridge.
@@ -170,6 +171,7 @@ const originals = new Map(
 const staged: Array<{ input: Record<string, any>; result: ReturnType<typeof deferred<any>> }> = [];
 const imageReads: Array<{ input: unknown[]; result: ReturnType<typeof deferred<string>> }> = [];
 let root: Root | null = null;
+let sessions: Awaited<ReturnType<typeof connectDesktopSessions>>;
 let container: HTMLElement | null = null;
 function installBridge() {
   const off = () => () => undefined;
@@ -221,7 +223,7 @@ function installBridge() {
       getSessionWorkspaceAuthority: async (
         sessionId: string,
       ): Promise<SessionWorkspaceAuthority> => {
-        if (sessionId !== "engine-a" && sessionId !== "engine-b")
+        if (sessionId !== "session-a" && sessionId !== "session-b")
           throw new Error(`unknown session: ${sessionId}`);
         return {
           workspace: { root: project.roots[0].path, kind: "main" },
@@ -310,7 +312,7 @@ function imageMeta(input: Record<string, any>, index = 0) {
 }
 async function settle() {
   await flushMicrotasks();
-  await flushMicrotasks();
+  await hostAnswers();
 }
 async function selectB() {
   const onSelectSession = sidebarProps?.onSelectSession;
@@ -319,7 +321,7 @@ async function selectB() {
     onSelectSession("repoA", "session-b");
     await settle();
   });
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-b" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-b" });
   expect(chatProps?.configurationAvailable).toBe(true);
   expect(chatProps?.conversationRootStatus).toBe("ok");
   expect(chatProps?.conversationRoot).toBe("/fixture/repo-a");
@@ -423,7 +425,7 @@ beforeEach(async () => {
   });
   missing = false;
   restoreModel = mockDirectoryModel((id) =>
-    id === "engine-a" ? "native-a" : missing ? null : "native-b",
+    id === "session-a" ? "native-a" : missing ? null : "native-b",
   );
   spyOn(view, "meta").mockImplementation(async (project, id, patch) => {
     view.edit(project, id, (s) => ({
@@ -448,11 +450,12 @@ beforeEach(async () => {
   seedDirectory("repoA", {
     activeSessionId: "session-a",
     sessions: [
-      { id: "session-a", engineSessionId: "engine-a", title: "A", createdAt: 1, updatedAt: 2 },
-      { id: "session-b", engineSessionId: "engine-b", title: "B", createdAt: 1, updatedAt: 2 },
+      { id: "session-a", engineSessionId: "session-a", title: "A", createdAt: 1, updatedAt: 2 },
+      { id: "session-b", engineSessionId: "session-b", title: "B", createdAt: 1, updatedAt: 2 },
     ],
   });
   installBridge();
+  sessions = await connectDesktopSessions({ capabilities: () => ({ effort: true }) });
   chatProps = null;
   sidebarProps = null;
   container = document.createElement("div");
@@ -463,7 +466,7 @@ beforeEach(async () => {
   });
   expect(sidebarProps).not.toBeNull();
   expect(typeof sidebarProps?.onSelectSession).toBe("function");
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-a" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-a" });
   expect(chatProps?.configurationAvailable).toBe(true);
   expect(chatProps?.conversationRootStatus).toBe("ok");
   expect(chatProps?.conversationRoot).toBe("/fixture/repo-a");
@@ -478,6 +481,7 @@ afterEach(async () => {
   });
   root = null;
   container = null;
+  sessions.dispose();
   storage.clear();
   for (const [name, descriptor] of originals) {
     if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -503,7 +507,7 @@ test("an A-owned staged result cannot enter the selected B composer", async () =
     await settle();
   });
   expect(staged).toHaveLength(1);
-  expect(staged[0].input.sessionId).toBe("engine-a");
+  expect(staged[0].input.sessionId).toBe("session-a");
   await selectB();
   await act(async () => {
     staged[0].result.resolve(imageMeta(staged[0].input));
@@ -549,7 +553,7 @@ test("the actual file-panel image handler cannot append A's delayed read to B", 
   expect(imageReads).toHaveLength(1);
   expect(imageReads[0].input).toEqual([
     "/fixture/repo-a/from-A.png",
-    { cwd: "/fixture/repo-a", sessionId: "engine-a" },
+    { cwd: "/fixture/repo-a", sessionId: "session-a" },
   ]);
   await selectB();
   await act(async () => {
@@ -604,7 +608,7 @@ test("a current A staging failure stays visible in A", async () => {
     staged[0].result.reject(new Error("current-A-stage-error"));
     await settle();
   });
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-a" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-a" });
   expect(renderedText()).toContain("current-A-stage-error");
   expect(chatProps?.attachments).toEqual([]);
 });
@@ -691,8 +695,8 @@ test("valid draft staging materializes only its own session and preserves its co
   expect(owner).toBeDefined();
   expect(owner.pendingFirstRun).toBe(true);
   expect(index.activeSessionId).toBe(owner.id);
-  expect(staged[0].input.sessionId).not.toBe("engine-a");
-  expect(staged[0].input.sessionId).not.toBe("engine-b");
+  expect(staged[0].input.sessionId).not.toBe("session-a");
+  expect(staged[0].input.sessionId).not.toBe("session-b");
   await act(async () => {
     staged[0].result.resolve(imageMeta(staged[0].input));
     await settle();
@@ -745,11 +749,11 @@ test("navigation's live owner fences a late A stage before React commits B", asy
     await flushMicrotasks();
     const index = structuredClone(directoryProject("repoA"));
     expect(index.activeSessionId).toBe("session-b");
-    expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-b" });
+    expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-b" });
     staged[0].result.resolve(imageMeta(staged[0].input));
     await settle();
   });
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-b" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-b" });
   expect(chatProps?.configurationAvailable).toBe(true);
   expect(chatProps?.attachments).toEqual([]);
 });
@@ -757,7 +761,7 @@ test("navigation's live owner fences a late A stage before React commits B", asy
 test("a completed A PDF selection is not displayed as a B composer chip", async () => {
   const path = "/fixture/repo-a/selected-A.pdf";
   await dropPdf(path);
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-a" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-a" });
   await selectB();
   expect(descendants(container).filter((node) => propsOf(node).title === path)).toHaveLength(0);
 });
@@ -772,7 +776,7 @@ test("B's real Enter submit contains neither A's selected path nor its structure
   expect(bBucket).not.toBe(aBucket);
   await submitText("B own text");
   expect(sendCalls[0]).toMatchObject({
-    configurationTarget: { sessionId: "engine-b" },
+    configurationTarget: { sessionId: "session-b" },
     sendBucket: bBucket,
     opts: { bucket: bBucket },
   });
@@ -804,8 +808,8 @@ test("a PDF remains with B while its directory identity requires reselection", a
   });
   await submitText("B pending PDF");
   expect(sendCalls[0]).toMatchObject({
-    configurationTarget: { sessionId: "engine-b" },
-    opts: { attachments: [expect.objectContaining({ absPath: path, sessionId: "engine-b" })] },
+    configurationTarget: { sessionId: "session-b" },
+    opts: { attachments: [expect.objectContaining({ absPath: path, sessionId: "session-b" })] },
   });
   expect(sendCalls[0].text).not.toContain("selected-A.pdf");
 });
@@ -836,7 +840,7 @@ test("A can submit its own completed PDF selection through the real composer", a
   };
   await submitText("A own text");
   expect(sendCalls[0]).toMatchObject({
-    configurationTarget: { sessionId: "engine-a" },
+    configurationTarget: { sessionId: "session-a" },
     sendBucket: aBucket,
     opts: { bucket: aBucket },
   });
@@ -844,7 +848,7 @@ test("A can submit its own completed PDF selection through the real composer", a
   expect(sendCalls[0].opts?.displayText).toContain(path);
   expect(sendCalls[0].opts?.attachments).toHaveLength(1);
   expect(sendCalls[0].opts?.attachments[0]).toMatchObject({
-    sessionId: "engine-a",
+    sessionId: "session-a",
     kind: "file",
     origin: "os-drop",
     path: "selected-A.pdf",
@@ -876,7 +880,7 @@ test("returning to A restores its own selected paths, references, and unsent con
   const aMetadata = JSON.parse(JSON.stringify(chatProps?.composerMetadata));
   expect(aMetadata.localFilePaths).toEqual([aPath]);
   expect(aMetadata.inputReferences).toHaveLength(1);
-  expect(aMetadata.inputReferences[0].sessionId).toBe("engine-a");
+  expect(aMetadata.inputReferences[0].sessionId).toBe("session-a");
   await selectB();
   await dropPdf(bPath);
   expect(chatProps?.composerMetadata.localFilePaths).toEqual([bPath]);
@@ -886,7 +890,7 @@ test("returning to A restores its own selected paths, references, and unsent con
     select("repoA", "session-a");
     await settle();
   });
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-a" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-a" });
   expect(chatProps?.composerMetadata).toEqual(aMetadata);
   expect(chatProps?.draft).toBe("A unsent text");
   expect(chatProps?.activeModelKey).toBe("fixture-text");
@@ -962,14 +966,14 @@ test("B independently submits only its own selected PDF after A's selection", as
   const bBucket = chatProps?.sendBucket;
   await submitText("B own PDF");
   expect(sendCalls[0]).toMatchObject({
-    configurationTarget: { sessionId: "engine-b" },
+    configurationTarget: { sessionId: "session-b" },
     opts: { bucket: bBucket },
   });
   expect(sendCalls[0].text).toContain(bPath);
   expect(sendCalls[0].text).not.toContain(aPath);
   expect(sendCalls[0].opts?.attachments).toHaveLength(1);
   expect(sendCalls[0].opts?.attachments[0]).toMatchObject({
-    sessionId: "engine-b",
+    sessionId: "session-b",
     absPath: bPath,
     origin: "os-drop",
   });
@@ -1020,7 +1024,11 @@ test("an image stage error after its own draft materialization stays with that n
 
 test("a restored pending UI row without this App's creation pin cannot stage an image", async () => {
   const index = structuredClone(directoryProject("repoA"));
-  const restored = index.sessions.find((session: any) => session.id === "session-b");
+  const restored = {
+    ...index.sessions.find((session: any) => session.id === "session-b"),
+    id: "restored-draft",
+  };
+  index.sessions.push(restored);
   // A restored draft has neither an engine binding nor a registered Host row.
   delete restored.directory;
   delete restored.engineSessionId;
@@ -1029,12 +1037,12 @@ test("a restored pending UI row without this App's creation pin cannot stage an 
   const select = sidebarProps?.onSelectSession;
   expect(typeof select).toBe("function");
   await act(async () => {
-    select("repoA", "session-b");
+    select("repoA", "restored-draft");
     await settle();
   });
   expect(chatProps?.configurationTarget).toEqual({ projectId: "repoA" });
   expect(chatProps?.conversationRootStatus).toBe("loading");
-  expect(chatProps?.engineSessionId).toBe("session-b");
+  expect(chatProps?.engineSessionId).toBe("restored-draft");
   await pick("unowned-pending.png");
   await act(async () => {
     ControlledFileReader.reads[0].finish();
@@ -1120,7 +1128,8 @@ test("a resolved corrupt Session authority cannot reuse an App-created pending s
   const originalAuthority = window.codeshell.getSessionWorkspaceAuthority;
   Object.assign(window.codeshell, {
     getSessionWorkspaceAuthority: async (sessionId: string) => {
-      if (sessionId === "engine-a" || sessionId === "engine-b") return originalAuthority(sessionId);
+      if (sessionId === "session-a" || sessionId === "session-b")
+        return originalAuthority(sessionId);
       throw new Error("fixture Session exists but its state is invalid");
     },
   });
@@ -1157,13 +1166,13 @@ async function selectAWhileLoading() {
     sidebarProps?.onSelectSession("repoA", "session-a");
     await settle();
   });
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-a" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-a" });
   expect(chatProps?.conversationRootStatus).toBe("loading");
 }
 
 test("A→B→A: an image picked while A's workspace loads stages once into A when ready", async () => {
   await selectB();
-  const authority = holdAuthorityFor("engine-a");
+  const authority = holdAuthorityFor("session-a");
   await selectAWhileLoading();
   await pick("while-loading.png");
   await act(async () => {
@@ -1181,19 +1190,19 @@ test("A→B→A: an image picked while A's workspace loads stages once into A wh
   });
   expect(chatProps?.conversationRootStatus).toBe("ok");
   expect(staged).toHaveLength(1);
-  expect(staged[0].input).toMatchObject({ cwd: "/fixture/repo-a", sessionId: "engine-a" });
+  expect(staged[0].input).toMatchObject({ cwd: "/fixture/repo-a", sessionId: "session-a" });
   await act(async () => {
     staged[0].result.resolve(imageMeta(staged[0].input));
     await settle();
   });
   expect(chatProps?.attachments).toHaveLength(1);
-  expect(chatProps?.attachments[0].sessionId).toBe("engine-a");
+  expect(chatProps?.attachments[0].sessionId).toBe("session-a");
   expect(staged).toHaveLength(1);
 });
 
 test("leaving A while its image waits for A's workspace stages nothing anywhere", async () => {
   await selectB();
-  const authority = holdAuthorityFor("engine-a");
+  const authority = holdAuthorityFor("session-a");
   await selectAWhileLoading();
   await pick("left-behind.png");
   await act(async () => {
@@ -1216,7 +1225,7 @@ test("leaving A while its image waits for A's workspace stages nothing anywhere"
 
 test("an unreadable A workspace retries its lookup once and keeps the image retryable", async () => {
   await selectB();
-  const authority = holdAuthorityFor("engine-a");
+  const authority = holdAuthorityFor("session-a");
   await selectAWhileLoading();
   await act(async () => {
     authority.held[0].reject(new Error("Desktop Host request timed out (-32011)"));
@@ -1258,6 +1267,6 @@ test("an unreadable A workspace retries its lookup once and keeps the image retr
     await settle();
   });
   expect(staged).toHaveLength(1);
-  expect(staged[0].input).toMatchObject({ sessionId: "engine-a", name: "unreadable.png" });
+  expect(staged[0].input).toMatchObject({ sessionId: "session-a", name: "unreadable.png" });
   expect(renderedText()).not.toContain("尚未保存到当前会话");
 });

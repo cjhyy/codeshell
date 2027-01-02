@@ -1,6 +1,5 @@
 /**
- * Persistent Goal controls on the preload bridge. Every method is a typed
- * agent/* RPC; persistence, revision fencing and authorization stay in the
+ * Persistent Goal controls. Methods on the preload bridge are typed agent/* RPCs; persistence, revision fencing and authorization stay in the
  * worker/main handlers. Extracted from preload/index.ts and types.d.ts so the
  * declaration and implementation of one contract live together.
  */
@@ -42,8 +41,6 @@ export interface GoalControlApi {
       maxStopBlocks: number;
     };
   }>;
-  /** Clear a session's persisted active goal (CC /goal clear). */
-  goalClear(sessionId: string): Promise<{ ok: boolean; cleared: boolean }>;
   /** Edit or pause/resume a session's persisted active goal. */
   goalUpdate(
     sessionId: string,
@@ -63,7 +60,7 @@ export interface GoalControlApi {
     paused?: boolean;
     revision?: number;
   }>;
-  /** Delete a session's persisted active goal. `goalClear` remains for compatibility. */
+  /** Delete a session's persisted active goal. */
   goalDelete(
     sessionId: string,
     expected: { expectedGoalId: string; expectedRevision: number },
@@ -105,14 +102,14 @@ export interface GoalControlApi {
   }>;
 }
 
-export function createGoalControlApi(rpc: Rpc): GoalControlApi {
+/** What the window calls itself; extending and deleting go through the Session Client. */
+export type GoalWindowApi = Pick<GoalControlApi, "goalUpdate" | "goalGet">;
+
+export function createGoalControlApi(rpc: Rpc): GoalWindowApi {
   const call = <T>(method: string, params: Record<string, unknown>) =>
     rpc(method, params).then((msg) => rpcResult<T>(msg));
   return {
-    goalExtend: (sessionId, opts) => call("agent/goalExtend", { sessionId, ...opts }),
-    goalClear: (sessionId) => call("agent/goalClear", { sessionId }),
     goalUpdate: (sessionId, update) => call("agent/goalUpdate", { sessionId, ...update }),
-    goalDelete: (sessionId, expected) => call("agent/goalDelete", { sessionId, ...expected }),
     goalGet: (sessionId) => call("agent/goalGet", { sessionId }),
   };
 }

@@ -24,7 +24,6 @@ import type { PermissionMode } from "../chat/PermissionPill";
 import type { RunSummary } from "../../preload/types";
 import type { ViewState } from "../view";
 import { revealSidebarProject } from "../sidebarSessionVisibility";
-import { forgetExternalRuntimeSession } from "../externalRuntimeRun";
 import { forgetSessionTerminals } from "../panels/terminalLifecycle";
 
 import { useT } from "../i18n/I18nProvider";
@@ -334,10 +333,6 @@ export function useSessionNavigation({
       delete rest[deletedBucket];
       return rest;
     });
-    // Drop the renderer's "already started on this runtime" binding. Main
-    // stops the runtime itself, but a stale binding here would make a future
-    // session reusing this id skip start() and send into nothing.
-    forgetExternalRuntimeSession(plan.deleteEngineId);
     if (plan.deleteRunId) {
       await window.codeshell.deleteRun(plan.deleteRunId).catch((error) =>
         window.codeshell.log("session.delete.run.failed", {

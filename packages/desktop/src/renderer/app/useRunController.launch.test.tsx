@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { historyBridge } from "../../../scripts/history-page-fixture";
 import { installDesktopSessions } from "../session-connection";
 import { SESSION_INPUT_NOT_POSTED } from "../../shared/agent-delivery";
+import { connectDesktopSessions, hostAnswers } from "../test-utils/connectSessions.fixture";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { NO_REPO_KEY } from "../transcripts";
@@ -46,14 +47,9 @@ test.each([
   "feed-rejected",
   "feed-occupied",
   "before-submit",
-  "terminal-before-stop",
-  "late-stop",
-  "failed-stop",
+  "stop-before-acceptance",
   "old-resolve",
   "old-reject",
-  "current-reject",
-  "stream-error",
-  "remote-abort",
   "next-reject",
 ] as const)("run promise settlement preserves the current launch (%s)", async (settlement) => {
   ensureMiniDom();
@@ -79,7 +75,6 @@ test.each([
     codeshell: {
       log: noop,
       registerBrowserSessionBucket: noop,
-      cancel: async () => {},
       run: () => (++calls === 1 ? first.promise : second.promise),
     },
   });
@@ -128,11 +123,8 @@ test.each([
       setQueuedInputs: noop,
       busy: false,
       busyKeys: new Set(),
-      relayingBuckets: new Set(),
-      setRelayingBuckets: noop,
       steeredIdsRef: { current: new Set() },
       injectedSteerIdsRef: { current: new Set() },
-      downgradeRunQueueRef: { current: Promise.resolve() } as any,
       queuedSeqRef: { current: 0 },
       busySinceRef: { current: new Map() },
       compactingBucketsRef: { current: new Set() },
@@ -194,9 +186,7 @@ test.each([
     }
     const joining = settlement === "feed-joining-goal";
     const live = joining || settlement === "feed-running-goal";
-    const choices: string[] = [];
     const attempts: Array<{ clientMessageId: string; attachments?: unknown }> = [];
-    let starts = 0;
     const posted = Promise.withResolvers<void>();
     const run = (_text: string, opts: { clientMessageId: string; attachments?: unknown }) => {
       attempts.push(opts);
@@ -207,14 +197,6 @@ test.each([
       sessionV3: host.bridge,
       run,
       markAttachmentsSent: async () => {},
-      externalRuntime: {
-        answerRunningGoal: async (_session: string, _key: string, _text: string, id: string) => {
-          choices.push(id);
-          return false;
-        },
-        start: () => { starts++; throw Error("Unexpected renderer start"); },
-        send: (opts: any) => run(opts.text, opts),
-      },
     });
     const root = installDesktopSessions(
       host.bridge,
@@ -299,7 +281,6 @@ test.each([
         first.resolve({ ok: true, accepted: true, turnId: "existing" });
         await send;
       });
-      expect(choices).toEqual([]);
       expect(attempts).toHaveLength(1);
       expect(current()[0]?.status).toBe("accepted");
       expect(busy).toBe(true);
@@ -378,7 +359,6 @@ test.each([
       if (external) {
         await posted.promise;
         expect(current()[0]?.status).toBe("sending");
-        expect(starts).toBe(0);
         expect(attempts[0]).toMatchObject({ model: "codex/gpt-5.6" });
         expect(attempts[0]).not.toHaveProperty("startup");
         first.reject(Error(SESSION_INPUT_NOT_POSTED));
@@ -417,7 +397,6 @@ test.each([
       await flushMicrotasks();
     });
     if (live) {
-      expect(choices).toEqual([]);
       expect(attempts.at(-1)).toMatchObject({
         goalContinuation: { goalId: "g", revision: 1, questionKey: options.goalReplyKey },
       });
@@ -431,118 +410,85 @@ test.each([
     expect(current()[0]?.status).toBe("accepted");
     return;
   }
+  const controls: string[] = [];
+  const sessions = await connectDesktopSessions({
+    rows: () => [{ id: "session", updatedAt: 1 }],
+    control: async ({ action }) => {
+      controls.push(action.kind);
+      return { kind: "completed", value: { ok: true, stopped: true } };
+    },
+  });
+  const inputs = () =>
+    sessions.client
+      .localInputs("session", sessions.bridge.unassignedProject)
+      .map((row) => [(row.input as { text: string }).text, row.status]);
   const hook = await renderHook(() => useRunController(params));
-  cleanup = hook.unmount;
+  cleanup = async () => {
+    await hook.unmount();
+    sessions.dispose();
+  };
   let oldRun!: Promise<void>;
   let newRun!: Promise<void>;
-  let cancels = 0;
-  if (settlement === "before-submit")
-    window.codeshell.cancel = async () => {
-      cancels++;
-    };
   await act(async () => {
     oldRun = hook.result.current.send("old");
     if (settlement === "before-submit") hook.result.current.stop();
-    await flushMicrotasks();
+    await hostAnswers();
   });
   if (settlement === "before-submit") {
     await oldRun;
     expect(calls).toBe(0);
-    expect(cancels).toBe(0);
+    expect(controls).toEqual([]);
+    expect(inputs()).toEqual([["old", "unsent"]]);
     expect(busy).toBe(false);
     expect(actions.filter((action: any) => action.type === "turn_end")).toEqual([]);
     return;
   }
   expect(calls).toBe(1);
-  if (settlement === "terminal-before-stop") {
-    const cancel = Promise.withResolvers<undefined>();
-    window.codeshell.cancel = () => cancel.promise;
+  if (settlement === "stop-before-acceptance") {
+    // Nobody knows yet which turn this became, so nothing is stopped by guess.
     await act(async () => {
       hook.result.current.stop();
-      cancel.resolve(undefined);
-      await flushMicrotasks();
+      await hostAnswers();
+    });
+    expect(controls).toEqual([]);
+    expect(toasts).toMatchObject([{ message: "misc.app.stopUnconfirmed", variant: "error" }]);
+    expect(busy).toBe(true);
+    await act(async () => {
       first.resolve({ reason: "completed" });
       await oldRun;
     });
-    expect(actions.filter((action: any) => action.type === "turn_end")).toEqual([]);
     expect(busy).toBe(false);
     return;
   }
-  if (["stream-error", "remote-abort", "next-reject"].includes(settlement)) {
+  if (settlement === "next-reject") {
     await act(async () => {
       first.reject(new Error("RPC initialization rejected"));
       await oldRun;
-      await flushMicrotasks();
+      await hostAnswers();
     });
-    // Main conversations show the Host's terminal; the rejection itself is a toast.
+    // The message itself says its outcome is unknown; nothing is sent again.
     expect(busy).toBe(false);
-    expect(actions.filter((action: any) => action.type === "turn_end")).toHaveLength(0);
-    expect(toasts).toHaveLength(1);
-    if (settlement !== "next-reject") return;
+    expect(inputs()).toEqual([["old", "unknown"]]);
     await act(async () => {
       newRun = hook.result.current.send("next real failure");
-      await flushMicrotasks();
+      await hostAnswers();
       second.reject(new Error("next RPC failure"));
       await newRun;
-      await flushMicrotasks();
-    });
-    expect(actions.filter((action: any) => action.type === "turn_end")).toHaveLength(0);
-    expect(toasts.at(-1)).toMatchObject({ message: "next RPC failure", variant: "error" });
-    return;
-  }
-  if (settlement === "late-stop" || settlement === "failed-stop") {
-    const cancel = Promise.withResolvers<undefined>();
-    window.codeshell.cancel = () => cancel.promise;
-    await act(async () => {
-      hook.result.current.stop();
-      await flushMicrotasks();
-    });
-    if (settlement === "failed-stop") {
-      await act(async () => {
-        cancel.reject(new Error("revoked"));
-        await flushMicrotasks();
-        first.reject(new Error("run failed after cancellation was refused"));
-        await oldRun;
-      });
-      expect(busy).toBe(false);
-      expect(actions.filter((action: any) => action.type === "turn_end")).toEqual([]);
-      expect(toasts).toContainEqual(
-        expect.objectContaining({ message: "run failed after cancellation was refused" }),
-      );
-      return;
-    }
-    await act(async () => {
-      first.resolve({ reason: "completed" });
-      await oldRun;
-      newRun = hook.result.current.send("next");
-      await flushMicrotasks();
-      cancel.resolve(undefined);
-      await flushMicrotasks();
+      await hostAnswers();
     });
     expect(calls).toBe(2);
-    expect(busy).toBe(true);
-    expect(actions.filter((action: any) => action.type === "turn_end")).toEqual([]);
-    second.resolve({ reason: "completed" });
-    await newRun;
-    return;
-  }
-  if (settlement === "current-reject") {
-    await act(async () => {
-      first.reject(new Error("worker disconnected during the turn"));
-      await oldRun;
-      await flushMicrotasks();
-    });
     expect(busy).toBe(false);
-    expect(actions.filter((action: any) => action.type === "turn_end")).toEqual([]);
-    expect(toasts).toContainEqual(
-      expect.objectContaining({ message: "worker disconnected during the turn", variant: "error" }),
-    );
+    expect(inputs()).toEqual([
+      ["old", "unknown"],
+      ["next real failure", "unknown"],
+    ]);
+    expect(toasts).toEqual([]);
     return;
   }
   await act(async () => {
     hook.result.current.stop();
     newRun = hook.result.current.send("new");
-    await flushMicrotasks();
+    await hostAnswers();
   });
   expect(calls).toBe(2);
   expect(busy).toBe(true);
@@ -551,14 +497,14 @@ test.each([
     if (settlement === "old-reject") first.reject(new Error("late old failure"));
     else first.resolve({ reason: "aborted_streaming" });
     await oldRun;
-    await flushMicrotasks();
+    await hostAnswers();
   });
   expect(busy).toBe(true);
   expect(actions.length).toBe(before);
   await act(async () => {
     second.resolve({ reason: "completed" });
     await newRun;
-    await flushMicrotasks();
+    await hostAnswers();
   });
   expect(busy).toBe(false);
 });
