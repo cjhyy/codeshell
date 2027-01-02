@@ -35,12 +35,20 @@ export function mobileSessionControls(
     capabilities: mobileCapabilities(external, external ? commands?.boundModel?.(sessionId) : undefined),
     async control(action: Exclude<SessionControl, { kind: "append" }>): Promise<SessionControlResult> {
       if (action.kind === "stop") {
-        if (external) await commands!.stop(viewer, device, sessionId, action.expectedRunId);
-        else bridge.injectWorkerMessage(JSON.stringify({
-          jsonrpc: "2.0", id: `mobile-cancel-${Date.now()}`, method: "agent/cancel",
-          params: { sessionId, expectedRunId: action.expectedRunId },
-        }), { origin: "mobile", producer: "mobile-run-stop" });
-        return { kind: "completed", value: null };
+        if (external) {
+          const stopped = await commands!.stop(viewer, device, sessionId, action.expectedRunId);
+          return stopped ? { kind: "completed", value: { ok: true, stopped } } : { kind: "stale" };
+        }
+        const reply = await inject(bridge, "agent/cancel", {
+          sessionId, expectedRunId: action.expectedRunId,
+        }, { origin: "mobile", producer: "mobile-run-stop" });
+        if (!reply.ok) return { kind: reply.code === undefined ? "unknown" : "unsupported" };
+        const result = reply.result as { ok?: boolean; stopped?: boolean } | null;
+        if (result?.ok === false) return { kind: "unsupported" };
+        if (result?.stopped === false) return { kind: "stale" };
+        if (result?.ok !== true || (action.expectedRunId && result.stopped !== true))
+          return { kind: "unknown" };
+        return { kind: "completed", value: { ok: true, stopped: true } };
       }
       if (action.kind === "withdraw") return { kind: "unsupported" };
       if (!commands) throw Error("Native Session authority unavailable");
@@ -68,6 +76,12 @@ export function mobileSessionControls(
   };
   return {
     readUnavailable: external,
+    async stop(expectedRunId?: string) {
+      const result = await mobileRuntime.control(sessionId, adapter, { kind: "stop", expectedRunId });
+      if (result.kind === "completed") return "accepted" as const;
+      if (result.kind === "stale" || result.kind === "unknown") return result.kind;
+      return "rejected" as const;
+    },
     async run(action: SessionControl) {
       const result = await mobileRuntime.control(sessionId, adapter, action);
       if (result.kind !== "completed") throw Error("所选会话不支持此操作。");

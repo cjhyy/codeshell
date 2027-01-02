@@ -291,7 +291,17 @@ async function workApproval(ctx: OrchestratorCtx, event: ComposerRequest, scope:
     deviceId,
   } = event;
   const book = workProposals(ctx.remote);
-  const current = () => ctx.mobilePermissionModes.get(id) ?? "default";
+  const read = async () => {
+    const settings = await ctx.admitRun?.({ sessionId: id, version: 3, requested: {} });
+    scope.assertCurrent();
+    const stored = settings?.admission.registration ? settings.admission : undefined;
+    const mode = stored?.permissionMode ?? ctx.mobilePermissionModes.get(id) ?? "default";
+    if (mode !== "default" && mode !== "acceptEdits" && mode !== "bypassPermissions")
+      throw Error("这个会话的批准方式只能在电脑上更改。");
+    const stamp = stored
+      ? composerRevision(scope.revision, stored.registration, stored.settingsRevision) : scope.revision;
+    return { mode, stamp, stored };
+  };
   const check = async () => {
     const pending = await ctx.pendingApprovals.pendingSessions?.([id]);
     scope.assertCurrent();
@@ -305,10 +315,10 @@ async function workApproval(ctx: OrchestratorCtx, event: ComposerRequest, scope:
     )
       throw Error("当前会话忙碌、有待审批操作或不可更改权限。");
   };
-  const from = current();
-  if (event.type === "composer.setMode") book.consume(event, from, scope.revision);
+  let reviewed = await read();
+  const from = reviewed.mode;
+  if (event.type === "composer.setMode") book.consume(event, from, reviewed.stamp);
   await check();
-  if (current() !== from) throw Error("批准方式已改变。");
   if (event.type === "composer.setMode") {
     if (
       event.mode !== "default" &&
@@ -319,13 +329,23 @@ async function workApproval(ctx: OrchestratorCtx, event: ComposerRequest, scope:
     const verified = await nativeComposerScope(ctx, { viewerId, deviceId, sessionId: id });
     await check();
     verified.assertCurrent();
-    if (current() !== from || verified.revision !== scope.revision)
+    const latest = await read();
+    if (latest.mode !== from || latest.stamp !== reviewed.stamp || verified.revision !== scope.revision)
       throw Error("会话或权限已改变。");
-    ctx.mobilePermissionModes.set(id, event.mode);
-    ctx.broadcastDesktopSessionSettings({ sessionId: id, permissionMode: event.mode });
-    ctx.sendSelectedMobilePermissionModes();
+    await check();
+    if (reviewed.stored) {
+      if (!ctx.commitComposerMode) throw Error("电脑尚不支持保存批准方式。");
+      await ctx.commitComposerMode({ sessionId: id, admission: reviewed.stored, mode: event.mode });
+    } else {
+      // A pre-registration draft has no row yet.
+      ctx.mobilePermissionModes.set(id, event.mode);
+      ctx.broadcastDesktopSessionSettings({ sessionId: id, permissionMode: event.mode });
+      ctx.sendSelectedMobilePermissionModes();
+    }
+    reviewed = await read();
+    if (reviewed.mode !== event.mode) throw Error("批准方式已改变，请重新确认。");
   }
-  return book.issue(event, current(), scope.revision);
+  return book.issue(event, reviewed.mode, reviewed.stamp);
 }
 
 // Version the reviewed Goal together with the authenticated selection. The client

@@ -136,7 +136,15 @@ export async function dispatchSessionInput(
   let permissionMode = requestedPermission ?? "default";
   let settings: AdmittedRunSettings | undefined;
   const assertMode = () => {
-    if (ctx.requireModeReceipt && permissionMode !== authorizedMode())
+    if (!ctx.requireModeReceipt) return;
+    // Registered turns use the same admission as Desktop, including a
+    // dispatch-time recheck. A window snapshot is only a draft receipt.
+    if (settings?.admission.registration !== undefined) {
+      if (input.permissionMode !== undefined && input.permissionMode !== permissionMode)
+        throw Error("会话权限已在别处更改，请刷新会话后重新发送。");
+      return;
+    }
+    if ((!ctx.admitRun || settings) && permissionMode !== authorizedMode())
       throw Error("手机与电脑的会话权限尚未同步，请重新打开会话后再发送。");
   };
   const assertSubmissionCurrent = (options?: { allowUnownedWindow: true }) => {
@@ -357,8 +365,10 @@ export async function dispatchSessionInput(
     const fallbackCwd = pinned?.cwd ?? chosen?.cwd ?? selection.fallbackCwd();
     const unassigned = pinned?.projectId === unassignedSessionProject;
     assertMode();
-    ctx.mobilePermissionModes.set(sessionId, permissionMode);
-    ctx.broadcastDesktopSessionSettings({ sessionId, permissionMode });
+    if (settings?.admission.registration === undefined) {
+      ctx.mobilePermissionModes.set(sessionId, permissionMode);
+      ctx.broadcastDesktopSessionSettings({ sessionId, permissionMode });
+    }
     const text = typeof input.text === "string" ? input.text.trim() : "";
     const runId = `mobile-run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
     const meta = { origin: "mobile", producer: "mobile-chat" } as const;

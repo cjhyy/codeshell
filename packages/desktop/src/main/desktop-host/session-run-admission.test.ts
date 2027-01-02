@@ -44,7 +44,7 @@ function host() {
           revision: String(row.revision),
           settings: row.settings,
           meta: row.archivedAt === undefined ? {} : { archivedAt: row.archivedAt },
-          source: { origin: "unknown" as const },
+          source: { origin: "desktop" as const, runtime: "native" as const },
         }
       );
     },
@@ -100,6 +100,22 @@ const request = (
   rest: Partial<RunAdmissionRequest> = {},
 ): RunAdmissionRequest => ({ sessionId, version: 3, requested, ...rest });
 const refused = (run: Promise<unknown>) => expect(run).rejects.toBeInstanceOf(RunAdmissionError);
+
+test("desktop confirmation is scoped to the original registration, defaults and model", async () => {
+  const { state, service, set } = host();
+  set("s", { model: "a" });
+  const { admission } = await service.admit({ sessionId: "s", version: 3, requested: {} });
+  expect(await service.permissionTarget("s", admission)).toMatchObject({
+    rootId: "root", projectId: "project", mainRoot: "/repo", revision: "2",
+  });
+  state.files.set("/home/settings.json", JSON.stringify({ permissionMode: "acceptEdits" }));
+  await expect(service.permissionTarget("s", admission)).rejects.toThrow("设置已改变");
+  state.files.set("/home/settings.json", JSON.stringify({ permissionMode: "default" }));
+  set("s", { model: "b" });
+  await expect(service.permissionTarget("s", admission)).rejects.toThrow("设置已改变");
+  set("s", { model: "a" });
+  await expect(service.permissionTarget("s", admission)).rejects.toThrow("设置已改变");
+});
 
 test("two windows on one Session run with the directory's choice, whatever each one shows", async () => {
   const { service, set } = host();

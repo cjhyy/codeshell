@@ -94,11 +94,22 @@ test("a refused answer retains its exact route, stale resolution cannot close a 
   port.close();
 });
 
-test("local Goal controls preserve the caller's revision and cannot broaden a targeted stop", async () => {
+test("local stop never discards a pending handoff or reports success for a replaced run", async () => {
+  const { port, calls, reply } = fixture();
+  const next = port.submit({ sessionId: "A", task: "next" }, () => {});
+  const stop = port.control("A", { kind: "stop", expectedRunId: "older" });
+  expect(calls[0]).toMatchObject({ method: Methods.Cancel, params: { sessionId: "A", expectedRunId: "older" } });
+  reply(0, { ok: true, stopped: false });
+  await expect(stop).rejects.toThrow("Turn ended or changed");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(calls[1]?.method).toBe(Methods.Run);
+  reply(1, { text: "done" });
+  await next;
+  port.close();
+});
+
+test("local Goal controls preserve the caller's revision", async () => {
   const { port, calls, reply, peer } = fixture();
-  expect(await port.control("A", { kind: "stop", expectedRunId: "older" })).toEqual({
-    kind: "unsupported",
-  });
   expect(await port.control("A", { kind: "goalExtend", addTurns: 1 })).toEqual({
     kind: "unsupported",
   });

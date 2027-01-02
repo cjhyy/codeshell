@@ -124,6 +124,7 @@ import type { NativeRooms } from "./desktop-host/rooms-client.js";
 export interface MobileRemoteOrchestratorDeps {
   readColdGoal?: OrchestratorCtx["readColdGoal"];
   hostedRooms?: Pick<NativeRooms, "phone" | "left" | "cancel">;
+  commitComposerMode?: OrchestratorCtx["commitComposerMode"];
   confirmComposerMode?: OrchestratorCtx["confirmComposerMode"];
   readCcRoom?: OrchestratorCtx["readCcRoom"];
   readMobileInput?(
@@ -697,6 +698,7 @@ export class MobileRemoteOrchestrator {
       mobileSessionCwds: this.mobileSessionCwds,
       mobilePermissionModes: this.mobilePermissionModes,
       requireModeReceipt: true,
+      commitComposerMode: this.deps.commitComposerMode,
       confirmComposerMode: this.deps.confirmComposerMode,
       canChangeComposerMode: (id, cwd, mainRoot) =>
         !this.turnQueue.hasPendingTurns({ kind: "session", sessionId: id }) &&

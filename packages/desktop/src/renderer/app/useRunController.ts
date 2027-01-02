@@ -1616,8 +1616,7 @@ export function useRunController({
         : undefined;
     };
     const turn = latestTurn();
-    // Without a live turn on screen (still starting), Stop means the Session.
-    const target = turn?.status === "inProgress" ? turn.turnId : undefined;
+    const target = guideTarget(engineSessionId, bucket);
     const stillCurrent = () => {
       if (
         stopping.current.get(bucket) !== attempt ||
@@ -1632,6 +1631,12 @@ export function useRunController({
     const cancel = async () => {
       try {
         if (!engineSessionId) throw new Error("Missing Session for Stop");
+        if (window.codeshell.sessionV3 && !target) {
+          const client = workbenchClient();
+          if (client?.selectedSessionId === engineSessionId)
+            void client.current?.refresh().catch(() => {});
+          throw Error("Missing turn for Stop");
+        }
         const reply = await stopWork(
           engineSessionId,
           opts?.relay || target
@@ -1647,7 +1652,7 @@ export function useRunController({
           const result = reply.result as
             | { ok?: boolean; stopped?: boolean; stopSaved?: boolean; message?: string }
             | undefined;
-          if (reply.error || result?.ok !== true || result.stopped === false)
+          if (reply.error || result?.ok !== true || result.stopped === false || (target && result.stopped !== true))
             throw new Error("Stop was not confirmed");
           if (result.stopSaved === false)
             toast({ message: result.message || t("misc.session.saveFailed"), variant: "error" });
@@ -1666,6 +1671,9 @@ export function useRunController({
         return;
       }
       if (!stillCurrent()) return;
+      // Acknowledgement precedes physical completion. Session events or
+      // the reconnected directory own the busy state of an accepted input.
+      if (window.codeshell.sessionV3 && target) return;
       // Only a confirmed Stop retires the launch. Keep the route so its
       // final usage and delayed output can still reach the original turn.
       launchVersionsRef.current.delete(bucket);

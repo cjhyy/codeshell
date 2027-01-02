@@ -160,19 +160,21 @@ export function localSessionPort(client: AgentClient): LocalSessionPort {
           async control(command) {
             switch (command.kind) {
               case "stop": {
-                if (command.expectedRunId !== undefined || command.keepGoal !== undefined)
+                if (command.keepGoal !== undefined)
                   return { kind: "unsupported" };
                 // Ctrl+C includes children of this local session. A late reply
                 // cannot authorize cancelling a replacement or a later child.
                 const children =
-                  reason === "user-cancel-all" && sessionId
+                  (reason === "user-cancel-all" || reason === "user-cancel-children") && sessionId
                     ? asyncAgentRegistry
                         .list()
                         .filter((a) => a.sessionId === sessionId && a.status === "running")
                     : [];
-                const stoppedPending = commands.stop(sessionId);
+                const childrenOnly = reason === "user-cancel-children";
+                const stoppedPending =
+                  !childrenOnly && command.expectedRunId === undefined && commands.stop(sessionId);
                 try {
-                  await client.cancel(sessionId, reason);
+                  if (!childrenOnly) await client.cancel(sessionId, reason, command.expectedRunId);
                 } catch (error) {
                   // An input stopped before first handoff has no Core session to cancel.
                   if (

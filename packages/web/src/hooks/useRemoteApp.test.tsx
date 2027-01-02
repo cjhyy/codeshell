@@ -4138,6 +4138,14 @@ describe("useRemoteApp approval replay", () => {
         answer: "本会话都允许",
       });
       await act(async () => {
+        ws.message({
+          type: "error", approvalId: "credential", message: "Expired",
+          approvalRoute: { sessionId: "s1", connectionId: "worker", generation: 1, status: "stale" },
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals).toMatchObject([{ generation: 2, submitted: true }]);
+      await act(async () => {
         ws.message({ method: "agent/approvalResolved", params: { ...route, approved: true } });
         ws.message(question);
         await flushMicrotasks();
@@ -4550,9 +4558,11 @@ describe("useRemoteApp synchronous approval delivery", () => {
       });
       await act(async () => {
         hook.result.current.respondApproval("write-1", "approve");
+        hook.result.current.respondApproval("write-1", "reject");
         await flushMicrotasks();
       });
-      expect(hook.result.current.approvals).toEqual([]);
+      expect(hook.result.current.approvals).toMatchObject([{ requestId: "write-1", submitted: true }]);
+      expect(ws.sent.filter(line => JSON.parse(line).type === "approval.respond")).toHaveLength(1);
       const sentBefore = ws.sent.length;
 
       await act(async () => {
@@ -4573,6 +4583,7 @@ describe("useRemoteApp synchronous approval delivery", () => {
         await flushMicrotasks();
       });
       expect(hook.result.current.approvals.map((a) => a.requestId)).toEqual(["write-1"]);
+      expect(hook.result.current.approvals[0]?.submitted).toBeUndefined();
 
       // An unrelated error for an approval this tab never submitted does not resync.
       const sentAfter = ws.sent.length;

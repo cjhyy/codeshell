@@ -273,7 +273,7 @@ export type MobileClientEvent =
       unanswered?: import("./session-v2.js").SessionInputKey[];
     }
   // `expectedRunId` is the turn on the phone's screen; a newer one is left alone.
-  | { type: "run.stop"; sessionId?: string; expectedRunId?: string }
+  | { type: "run.stop"; sessionId?: string; expectedRunId?: string; requestId?: string }
   // Approval — full desktop parity: deny reason, AskUser answer, remembered
   // scope (once/session/project) + path scope (file/dir/tool).
   | {
@@ -632,6 +632,13 @@ export type MobileServerEvent =
       body: string;
     }
   | {
+      type: "run.stopResult";
+      requestId: string;
+      sessionId: string;
+      expectedRunId: string;
+      status: "accepted" | "stale" | "rejected" | "unknown";
+    }
+  | {
       type: "approval.resolved";
       approvalId: string;
       sessionId?: string;
@@ -646,6 +653,12 @@ export type MobileServerEvent =
       clientMessageId?: string;
       clientRequestId?: string;
       approvalId?: string;
+      approvalRoute?: {
+        sessionId: string;
+        connectionId?: string;
+        generation?: number;
+        status: "stale" | "rejected" | "unknown";
+      };
       /** A failed 一直等: the question is unchanged, unlike a lost `approvalId` decision. */
       keepWaitingApprovalId?: string;
     }
