@@ -360,6 +360,12 @@ try {
     "2测试工程师",
   ]);
   assert.equal(await sheet.locator("[data-bot-task]").count(), 2);
+  // The record follows the messages by a moment.
+  await sheet
+    .locator("[data-team-progress]")
+    .getByText("回报收齐，团长已回复 · 步骤 2/2 · 回报 2/2", { exact: true })
+    .waitFor();
+  assert.equal(await sheet.locator(".bc-steps li[data-done]").count(), 2);
   await shot("workflow");
   await sheet.locator('[data-bot-task="qa"]').click();
   await page.locator(".messages").getByText(verified, { exact: false }).first().waitFor();

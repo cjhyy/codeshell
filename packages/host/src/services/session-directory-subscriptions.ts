@@ -18,6 +18,7 @@ type Watch = {
   n: number;
   rows: Map<string, SessionDirectoryEntry>;
   queueVersions?: Record<string, number>;
+  teamVersions?: Record<string, number>;
   versions: Map<string, number>;
   seen: Set<string>;
   version: number;
@@ -96,6 +97,7 @@ export class SessionDirectorySubscriptions {
       version: directoryVersion,
       seen: new Set(),
       queueVersions: snapshot.queueVersions,
+      teamVersions: snapshot.teamVersions,
       rows: new Map(snapshot.sessions.map((s) => [s.sessionId, s])),
       versions: new Map(Object.entries(snapshot.versions)),
     });
@@ -252,8 +254,10 @@ export class SessionDirectorySubscriptions {
         );
         for (const [sessionId, row] of current) {
           // Invalidate the existing authenticated view. No private payload or
-          // new wire field is exposed to older directory subscribers.
+          // new wire field is exposed to older directory subscribers. A lead's
+          // row likewise tells clients to read its team's record again.
           if (watch.queueVersions?.[sessionId] === snapshot.queueVersions?.[sessionId] &&
+              watch.teamVersions?.[sessionId] === snapshot.teamVersions?.[sessionId] &&
               JSON.stringify(watch.rows.get(sessionId)) === JSON.stringify(row)) continue;
           if (++count > 4096) {
             this.resync = true;
@@ -273,6 +277,7 @@ export class SessionDirectorySubscriptions {
         }
         watch.rows = current;
         watch.queueVersions = snapshot.queueVersions;
+        watch.teamVersions = snapshot.teamVersions;
         watch.versions =
           watch.projectId === undefined
             ? new Map(Object.entries(snapshot.versions))

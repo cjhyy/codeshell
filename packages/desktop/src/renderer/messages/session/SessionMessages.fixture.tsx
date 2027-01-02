@@ -2,6 +2,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { ensureMiniDom } from "../../test-utils/renderHook";
 import { fixture, type Frame } from "../../../../scripts/session-items-fixture";
+import { TeamChatContext, type TeamChat } from "../../digital-humans/teamChat";
 import { SessionMessages, type SessionMessageActions } from "./SessionMessages";
 
 const cleanup: (() => void)[] = [];
@@ -25,6 +26,7 @@ async function mount(
   actions?: SessionMessageActions,
   target?: { sessionId: string; projectId: string },
   mode: "selected" | "watch" = "selected",
+  chat?: TeamChat,
 ) {
   ensureMiniDom();
   const f = await fixture(frames, options);
@@ -34,9 +36,21 @@ async function mount(
     act(() => root.unmount());
     f.client.dispose();
   });
+  let inspection: Awaited<ReturnType<typeof f.client.watch>> | undefined;
+  const draw = (group = chat) =>
+    root.render(
+      <TeamChatContext.Provider value={group ?? null}>
+        <SessionMessages
+          client={f.client}
+          inspection={inspection}
+          actions={actions}
+          target={target}
+        />
+      </TeamChatContext.Provider>,
+    );
   await act(async () => {
-    const inspection = mode === "watch" ? await f.client.watch("s") : undefined;
-    root.render(<SessionMessages client={f.client} inspection={inspection} actions={actions} target={target} />);
+    inspection = mode === "watch" ? await f.client.watch("s") : undefined;
+    draw();
     if (!inspection) await f.client.open("s");
   });
   const find = (key: string, value?: string) =>
@@ -59,6 +73,8 @@ async function mount(
   return {
     ...f,
     steps,
+    /** The conversation around the transcript changed what it knows of the team. */
+    regroup: (next: TeamChat) => act(async () => draw(next)),
     detach: () => act(() => root.render(null)),
     el,
     text: () => content(el),

@@ -52,7 +52,7 @@ import type {
 } from "./pet-state-aggregator.js";
 import { PetLongTaskStore } from "./pet-long-task-store.js";
 import type { WorkerFrameMeta } from "./host-contracts.js";
-import { ErrorCodes } from "@cjhyy/code-shell-core/extension/host";
+import { ErrorCodes, type WorkOrderOutcome } from "@cjhyy/code-shell-core/extension/host";
 import { closingOutcome, runningOutcome, type SessionOutcome } from "./session-outcome.js";
 
 import { projectMimiTaskEvent, type MimiTaskEvent } from "./mimi-task-event.js";
@@ -908,19 +908,20 @@ export class PetLongTaskCoordinator {
         if (closing.kind === "unrecognized") {
           // A completion kind from a newer core: the run has ended, so the task
           // no longer owns the Session, but nothing says the objective was met.
-          await transition({
-            kind: "interrupted",
+          await this.runEnded(
+            task,
             at,
-            reason: "The work session ended in a way this version does not recognise",
-          });
+            "The work session ended in a way this version does not recognise",
+          );
           return;
         }
         if (closing.kind === "aborted") {
-          await transition({
-            kind: "interrupted",
+          await this.runEnded(
+            task,
             at,
-            reason: "The work session stopped before the objective was complete",
-          });
+            "The work session stopped before the objective was complete",
+            { status: "cancelled", reason: "stopped" },
+          );
           return;
         }
         if (closing.kind === "waiting-worker") {
@@ -932,26 +933,25 @@ export class PetLongTaskCoordinator {
           return;
         }
         if (closing.kind === "blocked" && closing.reason === "model_refused") {
-          await transition({
-            kind: "interrupted",
+          await this.runEnded(
+            task,
             at,
-            reason:
-              closing.modelStop === "filtered"
-                ? "The provider filtered the work session reply"
-                : "The model declined the work session request",
-          });
+            closing.modelStop === "filtered"
+              ? "The provider filtered the work session reply"
+              : "The model declined the work session request",
+          );
           return;
         }
         if (!isOrdinaryCompletion(closing)) {
           // The run's token budget stopped it (blocked: limit), or Goal driving
           // stopped (done: goal / cancelled close a goal_control_stop run).
-          await transition({
-            kind: "interrupted",
+          await this.runEnded(
+            task,
             at,
-            reason: interruptReasonForCompletionKind(
+            interruptReasonForCompletionKind(
               closing.kind === "blocked" ? "limit_stop" : "goal_control_stop",
             ),
-          });
+          );
           return;
         }
         if (current.verificationMode === "turn") {
@@ -969,11 +969,11 @@ export class PetLongTaskCoordinator {
         // Core also uses turn_complete(completed) when a Goal stops because
         // its judge prompt is too large or a continuation cap is reached.
         // Only goal_progress(met) is proof that the objective completed.
-        await transition({
-          kind: "interrupted",
+        await this.runEnded(
+          task,
           at,
-          reason: "The work session stopped without a verified Goal-complete signal",
-        });
+          "The work session stopped without a verified Goal-complete signal",
+        );
         return;
       }
       case "error": {
@@ -1044,11 +1044,11 @@ export class PetLongTaskCoordinator {
           waitingFor: interruptReasonForCompletionKind(event.session.completionKind),
         });
       } else {
-        await transition({
-          kind: "interrupted",
-          at: event.observedAt,
-          reason: interruptReasonForCompletionKind(event.session.completionKind),
-        });
+        await this.runEnded(
+          task,
+          event.observedAt,
+          interruptReasonForCompletionKind(event.session.completionKind),
+        );
       }
       return;
     }
@@ -1072,11 +1072,11 @@ export class PetLongTaskCoordinator {
           // The safe projection intentionally omits Goal verdict details. A
           // generic completed Session therefore cannot prove a Goal task met
           // its objective; the trusted goal_progress(met) stream closes it.
-          await transition({
-            kind: "interrupted",
-            at: event.session.terminal.at,
-            reason: "The Session ended without a retained Goal-complete signal; verify or retry",
-          });
+          await this.runEnded(
+            task,
+            event.session.terminal.at,
+            "The Session ended without a retained Goal-complete signal; verify or retry",
+          );
         }
       } else if (event.session.terminal.status === "cancelled") {
         const cancelled = await transition({
@@ -1202,6 +1202,18 @@ export class PetLongTaskCoordinator {
         });
       }
     }
+  }
+
+  /** The task's run is over without proof that its objective was met. Its work
+   * order closes on how the run itself ended: normally, unless told otherwise. */
+  private runEnded(
+    task: PetLongTask,
+    at: number,
+    reason: string,
+    ended: WorkOrderOutcome = { status: "completed" },
+  ) {
+    const step = { ...runFence(task), kind: "interrupted" as const, at, reason };
+    return this.options.store.transition(task.id, step, ended);
   }
 
   private async recordProgress(

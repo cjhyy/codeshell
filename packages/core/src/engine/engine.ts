@@ -63,7 +63,7 @@ import { asyncAgentRegistry, type LiveChildState } from "../tool-system/builtin/
 import { skillToolDef } from "../tool-system/builtin/skill.js";
 import { hasWakeBearingWork } from "../tool-system/builtin/background-work.js";
 import { backgroundShellManager } from "../runtime/background-shell.js";
-import { notificationQueue, type NotificationEnvelope } from "../tool-system/builtin/agent-notifications.js";
+import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { HookRegistry } from "../hooks/registry.js";
 import type { HookEventName, HookResult } from "../hooks/events.js";
 import type { HookHandler } from "../hooks/registry.js";
@@ -1126,8 +1126,12 @@ export class Engine {
   }
 
   /** Inject the host router used by SendMessageToSession. */
-  setSessionMessageRouter(router: SessionMessageRouter | undefined): void {
+  setSessionMessageRouter(
+    router: SessionMessageRouter | undefined,
+    workOrders?: import("../session/work-order.js").WorkOrderPort,
+  ): void {
     this.sessionMessageRouter = router;
+    this.runMessages.setOrders(workOrders);
   }
 
   /**
@@ -1329,6 +1333,7 @@ export class Engine {
       await this.ready();
       if (this.disposed) throw new Error("Engine has been disposed");
       const result = await this.runExclusive(task, options, runTiming);
+      this.runMessages.endTurn(result);
       if (result.sessionId) this.sessionManager.prepareNextRun(result.sessionId);
       return result;
     } catch (error) {
@@ -2406,7 +2411,7 @@ export class Engine {
     ) {
       toolCtx.sessionMessages = this.runMessages.forTurn(
         this.sessionManager, this.sessionMessageRouter, session.state, options,
-        () => toolCtx.runYield?.request("background_notification"),
+        () => toolCtx.runYield?.request("background_notification"), this.runIds.get(session.state),
       );
     }
   }
@@ -3926,10 +3931,6 @@ export class Engine {
 
   getHookRegistry(): HookRegistry {
     return this.hooks;
-  }
-
-  waitingForTeamReports(state: SessionState, items: readonly NotificationEnvelope[]) {
-    return this.runMessages.waitingForReports(state, items);
   }
 
   getSessionManager(): SessionManager {

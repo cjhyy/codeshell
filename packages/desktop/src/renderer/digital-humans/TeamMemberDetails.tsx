@@ -1,5 +1,6 @@
 import React from "react";
 import { Check, Files } from "lucide-react";
+import { memberDelivery } from "@cjhyy/code-shell-session-client";
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n";
 import type { TeamChat } from "./teamChat";
@@ -43,36 +44,40 @@ export function DeliveryLabel({
   step?: number;
 }) {
   const { t } = useT();
-  const { progress } = chat;
-  if (!progress || member.lead || (step !== undefined && !progress.planned)) return null;
-  const delivery = progress.assignments
-    .filter((d) => d.sessionId === member.sessionId && (step === undefined || d.step === step))
-    .at(-1);
-  const interrupted = progress.cancelled > 0 || progress.failed > 0;
-  const state =
-    delivery?.status ?? (step === undefined ? undefined : interrupted ? "notStarted" : "notSent");
-  if (!state) return null;
+  if (!chat.progress || member.lead) return null;
+  const state = memberDelivery(chat.progress, member.profileName, step);
+  // Beside the member's own activity, the same word twice says nothing.
+  if (!state || (step === undefined && state === "running" && member.activity === "running"))
+    return null;
   return (
     <span
       data-team-delivery={state}
       className={cn(
         "shrink-0 text-[11px] font-medium text-muted-foreground",
-        state === "reply" && "text-status-ok",
+        state === "responded" && "text-status-ok",
         state === "failed" && "text-destructive",
-        (state === "queued" || state === "cancelled") && "text-status-warn",
-        (state === "sent" || state === "sending") && "text-primary",
+        (state === "queued" || state === "cancelled" || state === "denied") && "text-status-warn",
+        (state === "sent" || state === "running") && "text-primary",
       )}
     >
-      {t(`digitalHumans.chat.${state === "reply" ? "responded" : state}`)}
+      {t(`digitalHumans.chat.${state}`)}
     </span>
   );
 }
 
 export function TeamProgressSummary({ chat }: { chat: TeamChat }) {
   const { t } = useT();
-  const { progress } = chat;
+  const { progress, run } = chat;
+  if (run === null)
+    return (
+      <p role="status" data-team-unverified="" className="mb-3 px-2 text-xs text-muted-foreground">
+        {t("digitalHumans.chat.noRecord")}
+      </p>
+    );
   if (!progress) return null;
-  const { reports, total, failed, cancelled, planned, leadReplied } = progress;
+  const { reports, total, failed, cancelled, planned, phase } = progress;
+  const leadReplied = phase === "replied";
+  const share = (count: number) => ({ width: (total ? count / total : 0) * 100 + "%" });
   const canFollowUp = !leadReplied && ["idle", "unread", "failed"].includes(chat.lead.activity);
   return (
     <div className="mb-3 space-y-2 rounded-xl bg-muted/50 p-3 text-xs">
@@ -85,11 +90,11 @@ export function TeamProgressSummary({ chat }: { chat: TeamChat }) {
         </span>
       </div>
       <div className="flex h-1 overflow-hidden rounded-full bg-border/70" aria-hidden>
-        <span className="bg-status-ok" style={{ width: (reports / total) * 100 + "%" }} />
-        <span className="bg-destructive" style={{ width: (failed / total) * 100 + "%" }} />
-        <span className="bg-status-warn" style={{ width: (cancelled / total) * 100 + "%" }} />
+        <span className="bg-status-ok" style={share(reports)} />
+        <span className="bg-destructive" style={share(failed)} />
+        <span className="bg-status-warn" style={share(cancelled)} />
       </div>
-      {failed + cancelled > 0 && (
+      {(failed + cancelled > 0 || phase === "blocked") && (
         <div role="status" className="flex flex-wrap gap-x-3 gap-y-1">
           {failed > 0 && (
             <span className="text-destructive">
@@ -101,14 +106,14 @@ export function TeamProgressSummary({ chat }: { chat: TeamChat }) {
               {t("digitalHumans.chat.cancelCount", { count: cancelled })}
             </span>
           )}
-          {planned && (
-            <p className="w-full leading-5 text-muted-foreground">
-              {t("digitalHumans.chat.stoppedPlan")}
+          {phase === "blocked" && (
+            <p data-team-blocked="" className="w-full leading-5 text-muted-foreground">
+              {t(planned ? "digitalHumans.chat.stoppedPlan" : "digitalHumans.chat.blockedRound")}
             </p>
           )}
         </div>
       )}
-      {reports === total && (
+      {(leadReplied || phase === "reports_complete") && (
         <div className="flex flex-wrap items-center justify-between gap-1">
           <span
             role="status"
@@ -141,27 +146,20 @@ export function TeamSteps({
   participant?: TeamParticipant;
 }) {
   const { t } = useT();
+  const { progress } = chat;
   return (
     <ol className="min-w-0 space-y-4 text-[13px]">
       {chat.team.steps?.map((step, index) => {
         if (participant && !step.members.includes(participant.profileName)) return null;
-        const complete =
-          chat.progress?.planned &&
-          chat.progress.assignments.filter((d) => d.step === index && d.status === "reply")
-            .length === step.members.length;
+        const complete = progress?.planned && index < progress.steps!.finished;
         const interrupted =
-          chat.progress?.planned &&
-          chat.progress.assignments.some(
-            (d) => d.step === index && (d.status === "failed" || d.status === "cancelled"),
-          );
+          progress?.planned &&
+          step.members.some((name) => {
+            const state = memberDelivery(progress, name, index);
+            return state === "failed" || state === "cancelled" || state === "denied";
+          });
         const skipped =
-          chat.progress?.planned &&
-          chat.progress.assignments.some(
-            (d) =>
-              d.step !== undefined &&
-              d.step < index &&
-              (d.status === "failed" || d.status === "cancelled"),
-          );
+          progress?.planned && progress.phase === "blocked" && index > progress.steps!.finished;
         return (
           <li className="flex gap-3" key={index} data-team-step={index + 1}>
             <span

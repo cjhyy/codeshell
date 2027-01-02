@@ -50,6 +50,7 @@ export { unassignedSessionProject } from "./protocol/session-v2.js";
 export { type SessionDirectoryEntry, type SessionSettingChoices } from "./protocol/session-v3.js";
 export { ErrorCodes, USER_DECISION_TIMEOUT_MS } from "./protocol/types.js";
 export { recommendedAnswer } from "./protocol/user-decision-lifecycle.js";
+export { type WorkOrderChange, type WorkOrderOutcome } from "./session/work-order.js";
 export { backgroundShellManager } from "./runtime/background-shell.js";
 export { claimBusinessCommit } from "./runtime/commit-permit.js";
 export {

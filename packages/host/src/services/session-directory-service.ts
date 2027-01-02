@@ -1,4 +1,4 @@
-import { botCatalogPage, prepareBotTurn, type BotTurn } from "./session-bots.js";
+import { botCatalogPage, prepareBotTurn, type BotParticipants, type BotTurn } from "./session-bots.js";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { unavailableDirectoryModels } from "@cjhyy/code-shell-core/internal";
 import {
@@ -9,6 +9,7 @@ import {
   sessionInputConflict,
   type SessionDirectoryEntry,
   type SessionV3Params,
+  type TeamRunView,
 } from "@cjhyy/code-shell-core/session-v2";
 import type {
   DirectoryCandidate,
@@ -184,11 +185,15 @@ export class SessionDirectoryService {
       for (const notify of listeners.get(hostId) ?? []) notify(projectId);
   }
 
+  /** Rows that the Host's own writers moved, which subscribers then get again. */
+  async follow(changed: DirectoryChanged[]) {
+    if (changed.length) this.announceAll(await this.deps.hostId(), changed);
+  }
+
   /** A change of the Host's own, which clients then follow. */
   private async apply(command: Extract<DirectoryCommand, { kind: "queue" }>) {
     const answer = await this.deps.request(command);
-    if (answer?.kind === "refreshed" && answer.changed.length)
-      this.announceAll(await this.deps.hostId(), answer.changed);
+    if (answer?.kind === "refreshed") await this.follow(answer.changed);
   }
 
   /** After state.json commits: prove those Sessions and move their rows. */
@@ -366,7 +371,21 @@ export class SessionDirectoryService {
     return result;
   }
 
-  private async group(authority: DirectoryAuthority, projectId: string, sessionId: string) {
+  /** `page` also reads the team's record, before the grants are checked again.
+   * That read starts over when they moved, like a list: a change elsewhere is
+   * not a revocation, and clients drop what they know on one. */
+  private async group(
+    authority: DirectoryAuthority,
+    projectId: string,
+    sessionId: string,
+    page?: { before?: string },
+    attempt = 0,
+  ): Promise<{
+    teamId: string;
+    conversation?: BotParticipants;
+    registered?: DirectoryCandidate[];
+    run: TeamRunView | null;
+  }> {
     authority.assertCurrent();
     const { ids, scope } = await authority.projects(projectId);
     if (!ids.includes(projectId) || projectId === unassignedSessionProject) throw denied();
@@ -380,9 +399,27 @@ export class SessionDirectoryService {
       const slot = conversation?.peers.find((member) => member.id === peer.sessionId);
       if (slot) slot.available = false;
     }
-    if ((await authority.projects(projectId)).scope !== scope) throw denied();
+    let run: TeamRunView | null = null;
+    if (page && conversation) {
+      const record = await this.deps.request({
+        kind: "teamRun",
+        ...{ projectId, sessionId, teamId, incarnation: answer.lead.incarnation },
+        hidden: conversation.peers.flatMap(({ id, available, starting }) =>
+          available || starting ? [] : [id],
+        ),
+        ...page,
+      });
+      if (record?.kind === "invalid") throw invalid();
+      if (record?.kind !== "teamRun") throw busy();
+      run = record.run;
+    }
+    if ((await authority.projects(projectId)).scope !== scope) {
+      if (!page) throw denied();
+      if (attempt === 2) throw busy();
+      return this.group(authority, projectId, sessionId, page, attempt + 1);
+    }
     authority.assertCurrent();
-    return { teamId, conversation, registered: answer.registered };
+    return { teamId, conversation, registered: answer.registered, run };
   }
 
   /** The caller has already reserved this exact input and checked its draft
@@ -417,6 +454,13 @@ export class SessionDirectoryService {
         unavailable: conversation?.peers.flatMap((p, i) =>
           p.available ? [] : [conversation.group.roster[i + 1]!.profileName]) ?? [],
       };
+    }
+    if (input.kind === "run") {
+      const { sessionId, before } = input;
+      const { teamId, run } = await this.group(authority, projectId, sessionId, {
+        ...(before !== undefined && { before }),
+      });
+      return { kind: "run", hostId, projectId, sessionId, teamId, run };
     }
     const grant = await authority.projects(projectId);
     authority.assertCurrent();
@@ -491,11 +535,13 @@ export class SessionDirectoryService {
       void this.reconcile().catch(() => {});
     const { hostId, versions, sequence } = answer;
     const queueVersions: Record<string, number> = Object.create(null);
+    const teamVersions: Record<string, number> = Object.create(null);
     const byProject = new Map<string, SessionDirectoryEntry[]>(projects.map((id) => [id, []]));
     for (const row of answer.rows) {
       authority.assertCurrent();
       const view = await authority.present(row.candidate);
       if (view && row.queueVersion) queueVersions[row.candidate.sessionId] = row.queueVersion;
+      if (view && row.teamVersion) teamVersions[row.candidate.sessionId] = row.teamVersion;
       if (view) byProject.get(row.candidate.projectId)?.push(directoryRowEntry(hostId, view, row));
     }
     // Something moved while the rows were read, perhaps in another project.
@@ -507,7 +553,10 @@ export class SessionDirectoryService {
     authority.assertCurrent();
     const sessions = [...byProject.values()].flatMap((rows) => rows.sort(pinnedFirst));
     if (!list)
-      return { hostId, epoch: this.epoch, scope, sequence, versions, sessions, queueVersions };
+      return {
+        ...{ hostId, epoch: this.epoch, scope, sequence, versions, sessions },
+        ...{ queueVersions, teamVersions },
+      };
     const { projectId: id, limit = 64, includeArchived = false, cursor } = list;
     if (list.hostId !== hostId || projects.length !== 1 || projects[0] !== id) throw denied();
     const directoryVersion = versions[id]!;

@@ -1,19 +1,20 @@
 import type { SessionLiveSource } from "@cjhyy/code-shell-host/session-v2";
-import type { SessionIndex } from "../session-index.js";
-import type { createHubSessionInput } from "./hub-session-input.js";
 
-type Directory = Pick<
-  ReturnType<typeof createHubSessionInput>,
-  "registerMember" | "directoryChanged"
->;
+export interface WorkerDirectory {
+  registerMember(params: unknown): unknown;
+  directoryChanged(ids: string[]): void;
+}
 
 /** Directory notices are private worker traffic. Consume the method even
  * when malformed, when no Hub is attached or when registration is refused. */
 export function consumeWorkerDirectoryFrame(
-  message: { method?: string; id?: unknown; jsonrpc?: unknown; params?: unknown } | undefined,
-  directory?: Directory,
+  message:
+    | { method?: string; id?: unknown; jsonrpc?: unknown; params?: unknown }
+    | null
+    | undefined,
+  directory?: WorkerDirectory,
   live?: Pick<SessionLiveSource, "invalidate">,
-  index?: Pick<SessionIndex, "changed">,
+  index?: { changed(sessionId: string): Promise<unknown> },
 ): boolean {
   if (
     message?.method !== "host/teamSessionCreated" &&

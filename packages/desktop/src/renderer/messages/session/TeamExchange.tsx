@@ -19,10 +19,13 @@ import { Markdown } from "../../Markdown";
 import { TeamAvatar } from "../../digital-humans/TeamAvatar";
 import { useTeamChat } from "../../digital-humans/teamChat";
 import { Field } from "./Fields";
-import { teamMessagePreview } from "@cjhyy/code-shell-session-client";
-import type { Exchange } from "./teamReceipts";
+import {
+  teamMessagePreview,
+  type TeamActor as Actor,
+  type TeamDispatch,
+  type TeamEntry,
+} from "@cjhyy/code-shell-session-client";
 
-type Actor = Exchange["sender"];
 const icon =
   "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -54,17 +57,18 @@ function MemberLink({ actor }: { actor: Actor }) {
   const { t } = useT();
   const title = t("digitalHumans.chat.preview", { name: actor.label });
   const content = <TeamActor actor={actor} />;
-  if (!chat?.active.lead || !chat.members.some((m) => m.sessionId === actor.sessionId))
+  const { sessionId } = actor;
+  if (!sessionId || !chat?.active.lead || !chat.members.some((m) => m.sessionId === sessionId))
     return content;
-  const selected = typeof chat.page === "object" && chat.page.sessionId === actor.sessionId;
+  const selected = typeof chat.page === "object" && chat.page.sessionId === sessionId;
   return (
     <button
       type="button"
       title={title}
       aria-label={title}
       aria-expanded={selected}
-      data-team-preview={actor.sessionId}
-      onClick={() => chat.show({ sessionId: actor.sessionId })}
+      data-team-preview={sessionId}
+      onClick={() => chat.show({ sessionId })}
       className={cn(
         "inline-flex min-w-0 items-center gap-2 rounded-lg text-left hover:text-primary focus-visible:ring-2 focus-visible:ring-ring",
         selected && "text-primary",
@@ -115,16 +119,17 @@ function ReportActions({ actor, text }: { actor: Actor; text?: string }) {
   const toast = useToast();
   const { copy, copied } = useCopyFeedback(text);
   const mention = t("digitalHumans.chat.mention", { name: actor.label });
+  const { sessionId } = actor;
   const label = t(copied ? "msg.assistant.copied" : "digitalHumans.chat.copyReport");
   return (
     <>
-      {chat?.canMention && (
+      {chat?.canMention && sessionId && (
         <button
           type="button"
           aria-label={mention}
           title={mention}
           className={icon}
-          onClick={() => chat.mention(actor.sessionId)}
+          onClick={() => chat.mention(sessionId)}
         >
           <AtSign size={14} aria-hidden />
         </button>
@@ -146,19 +151,18 @@ function ReportActions({ actor, text }: { actor: Actor; text?: string }) {
   );
 }
 
-function ExchangeStatus({ entry }: { entry: Exchange }) {
+function ExchangeStatus({ entry }: { entry: TeamEntry }) {
   const { t } = useT();
-  const { paired, target, messageId } = entry;
-  const status = (target && paired) || entry.status;
+  const { paired, status, messageId } = entry;
+  const target = entry.kind === "dispatch" ? entry.target : undefined;
+  if (!status) return null;
   const name = target?.label ?? entry.sender.label;
-  const label = t(
-    target && status === "reply" ? "digitalHumans.chat.responded" : `digitalHumans.chat.${status}`,
-  );
+  const label = t(`digitalHumans.chat.${status}`);
   const color = cn(
     "shrink-0 text-[11px] text-muted-foreground",
     status === "failed" && "font-medium text-destructive",
     (status === "queued" || status === "denied" || status === "cancelled") && "text-status-warn",
-    target && status === "reply" && "text-status-ok",
+    status === "responded" && "text-status-ok",
   );
   if (!paired || !messageId) return <span className={color}>{label}</span>;
   const title = t(target ? "digitalHumans.chat.jumpReport" : "digitalHumans.chat.jumpTask", {
@@ -177,11 +181,11 @@ function ExchangeStatus({ entry }: { entry: Exchange }) {
       )}
       onClick={(e) => {
         const feed = e.currentTarget.closest("[data-session-feed]");
-        // Only the native message-id grammar can create a pair. Scope the
-        // lookup to this transcript, independent of other watches/windows.
-        const row = feed?.querySelector<HTMLElement>(
-          `[data-team-anchor="${messageId}-${target ? "report" : "task"}"]`,
-        );
+        // Scope the lookup to this transcript, independent of other watches/windows.
+        const anchor = `${messageId}-${target ? "report" : "task"}`;
+        const row = Array.from(
+          feed?.querySelectorAll<HTMLElement>("[data-team-anchor]") ?? [],
+        ).find((one) => one.getAttribute("data-team-anchor") === anchor);
         row?.focus({ preventScroll: true });
         row?.scrollIntoView({ block: "center", inline: "nearest" });
       }}
@@ -192,50 +196,47 @@ function ExchangeStatus({ entry }: { entry: Exchange }) {
   );
 }
 
-export function TeamExchange({ entry, children }: { entry: Exchange; children: React.ReactNode }) {
+export function TeamExchange({ entry, children }: { entry: TeamEntry; children: React.ReactNode }) {
   const { t } = useT();
   const [expanded, setExpanded] = useState(false);
   const anchor = useAnchoredLayoutChange();
-  const { sender, target, report, failure, body, immediate, status } = entry;
   if (useTeamChat()?.activityHidden) return null;
+  const { sender, status, body } = entry;
+  const report = entry.kind === "report" ? entry.item : undefined;
   const failed = status === "failed";
   const cancelled = status === "cancelled";
   const label = t("digitalHumans.chat.details");
   const field = report?.error && !cancelled ? "error" : "result";
   const value = report?.[field];
   const reportField = value?.text || value?.truncated ? value : undefined;
-  const header = (actor: Actor, result?: string) => (
-    <div className="flex min-w-0 items-center gap-1.5 text-xs">
-      {target && result === undefined ? (
-        <>
-          <span
-            className="max-w-[27%] truncate font-medium text-muted-foreground"
-            title={sender.label}
-          >
-            {sender.label}
-          </span>
-          <ArrowRight size={13} className="shrink-0 text-muted-foreground" aria-hidden />
-          <span className="sr-only">{t("digitalHumans.chat.assignment")}</span>
-          <MemberLink actor={target} />
-        </>
-      ) : (
-        <MemberLink actor={actor} />
-      )}
-      {result === undefined ? (
-        <ExchangeStatus entry={entry} />
-      ) : (
-        <span className="shrink-0 text-[11px] text-muted-foreground">
-          {t("digitalHumans.chat.reply")}
-        </span>
-      )}
-      <div className="ml-auto inline-flex shrink-0 items-center">
-        {(!target || result !== undefined) && !cancelled && (
-          <ReportActions
-            actor={actor}
-            text={result ?? (reportField?.truncated ? undefined : body)}
-          />
+  return (
+    <section
+      className="min-w-0 rounded-xl px-4 py-1.5 outline-none focus:bg-primary/5 focus:ring-1 focus:ring-inset focus:ring-primary/40"
+      data-team-exchange={status ?? "plain"}
+      data-team-anchor={entry.paired && `${entry.messageId}-${report ? "report" : "task"}`}
+      tabIndex={entry.paired ? -1 : undefined}
+    >
+      <div className="flex min-w-0 items-center gap-1.5 text-xs">
+        {entry.kind === "dispatch" ? (
+          <>
+            <span
+              className="max-w-[27%] truncate font-medium text-muted-foreground"
+              title={sender.label}
+            >
+              {sender.label}
+            </span>
+            <ArrowRight size={13} className="shrink-0 text-muted-foreground" aria-hidden />
+            <span className="sr-only">{t("digitalHumans.chat.assignment")}</span>
+            {entry.target && <MemberLink actor={entry.target} />}
+          </>
+        ) : (
+          <MemberLink actor={sender} />
         )}
-        {result === undefined && (
+        <ExchangeStatus entry={entry} />
+        <div className="ml-auto inline-flex shrink-0 items-center">
+          {report && !cancelled && (
+            <ReportActions actor={sender} text={reportField?.truncated ? undefined : body} />
+          )}
           <button
             type="button"
             title={label}
@@ -246,47 +247,15 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
           >
             <ListTree size={14} aria-hidden />
           </button>
-        )}
-      </div>
-    </div>
-  );
-  const bubble =
-    "ml-9 mt-1 w-fit max-w-[calc(100%-2.25rem)] rounded-xl rounded-tl-sm bg-muted/60 px-3 py-2 text-sm leading-6";
-  return (
-    <section
-      className="min-w-0 rounded-xl px-4 py-1.5 outline-none focus:bg-primary/5 focus:ring-1 focus:ring-inset focus:ring-primary/40"
-      data-team-exchange={status}
-      data-team-anchor={entry.paired && `${entry.messageId}-${target ? "task" : "report"}`}
-      tabIndex={entry.paired ? -1 : undefined}
-    >
-      {header(sender)}
-      {target ? (
-        <div className="mt-1 border-l-2 border-border/80 pl-3 text-[13px] leading-[1.65] text-muted-foreground">
-          <MessageText text={body} />
-          {entry.handoff && (
-            <details data-team-handoff="" className="mt-1 min-w-0 break-words">
-              <summary className="cursor-pointer text-xs font-medium text-primary">
-                {t("digitalHumans.chat.handoff")}
-              </summary>
-              <MessageText text={entry.handoff} />
-            </details>
-          )}
-          {entry.refusal && (
-            <p className="mt-1 text-xs text-status-warn">
-              {t(`digitalHumans.chat.${entry.refusal}`)}
-            </p>
-          )}
-          {failure && (
-            <div className="mt-1 text-xs text-destructive">
-              <MessageText text={failure} />
-            </div>
-          )}
         </div>
+      </div>
+      {entry.kind === "dispatch" ? (
+        <Assignment entry={entry} />
       ) : (
         <div
           data-team-bubble=""
           className={cn(
-            bubble,
+            "ml-9 mt-1 w-fit max-w-[calc(100%-2.25rem)] rounded-xl rounded-tl-sm bg-muted/60 px-3 py-2 text-sm leading-6",
             failed && "bg-destructive/5 text-destructive",
             cancelled && "text-muted-foreground",
           )}
@@ -296,15 +265,15 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
               {t("digitalHumans.chat.beforeStop")}
             </p>
           )}
-          {report && reportField ? (
-            <Field item={report} field={field} value={reportField}>
+          {reportField ? (
+            <Field item={entry.item} field={field} value={reportField}>
               {(text) => (
                 <MessageText key={text.slice(0, 64)} text={text} report={!failed && !cancelled} />
               )}
             </Field>
           ) : (
             t(
-              status === "cancelled"
+              cancelled
                 ? "digitalHumans.chat.cancelledReport"
                 : failed
                   ? "digitalHumans.chat.runFailed"
@@ -313,19 +282,41 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
           )}
         </div>
       )}
-      {immediate !== undefined && target && (
-        <div className="mt-3" data-team-immediate="">
-          {header(target, immediate)}
-          <div data-team-bubble="" className={bubble}>
-            {immediate ? (
-              <MessageText text={immediate} report />
-            ) : (
-              t("digitalHumans.chat.emptyReport")
-            )}
-          </div>
-        </div>
-      )}
       {expanded && <div className="mt-2">{children}</div>}
     </section>
+  );
+}
+
+function Assignment({ entry }: { entry: TeamDispatch }) {
+  const { t } = useT();
+  const { body, handoff, detail, outcome, item, status } = entry;
+  const failed = status === "failed";
+  return (
+    <div className="mt-1 border-l-2 border-border/80 pl-3 text-[13px] leading-[1.65] text-muted-foreground">
+      <MessageText text={body} />
+      {handoff && (
+        <details data-team-handoff="" className="mt-1 min-w-0 break-words">
+          <summary className="cursor-pointer text-xs font-medium text-primary">
+            {t("digitalHumans.chat.handoff")}
+          </summary>
+          <MessageText text={handoff} />
+        </details>
+      )}
+      {detail && (
+        <p
+          data-team-detail={detail}
+          className={cn("mt-1 text-xs", failed ? "text-destructive" : "text-status-warn")}
+        >
+          {t(`digitalHumans.chat.${detail}`)}
+        </p>
+      )}
+      {outcome && item[outcome] && (
+        <div data-team-outcome="" className="mt-1">
+          <Field item={item} field={outcome} value={item[outcome]}>
+            {(text) => <MessageText key={text.slice(0, 64)} text={text} />}
+          </Field>
+        </div>
+      )}
+    </div>
   );
 }

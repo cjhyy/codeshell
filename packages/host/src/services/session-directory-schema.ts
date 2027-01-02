@@ -183,6 +183,35 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS directory_restore_sessions (
     sessionId TEXT PRIMARY KEY, reason TEXT
   );
+  -- One team per lead, written with its first registration and never rebuilt
+  -- from files. groupJson is the public roster and steps of that moment.
+  -- allowedJson lists the positions this round may address; NULL is everyone.
+  CREATE TABLE IF NOT EXISTS team_runs (
+    teamId TEXT PRIMARY KEY, sessionId TEXT NOT NULL, incarnation TEXT NOT NULL,
+    projectId TEXT NOT NULL, groupJson TEXT NOT NULL, round INTEGER NOT NULL,
+    allowedJson TEXT, repliedAt INTEGER, version INTEGER NOT NULL, createdAt INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS team_run_lead ON team_runs(sessionId, incarnation);
+  -- position follows the roster: 0 is the lead.
+  CREATE TABLE IF NOT EXISTS team_run_members (
+    teamId TEXT NOT NULL, position INTEGER NOT NULL,
+    memberId TEXT NOT NULL, profileName TEXT NOT NULL,
+    PRIMARY KEY(teamId, position), UNIQUE(teamId, memberId)
+  );
+  -- One dispatch each, decided before it is sent. Never holds message text,
+  -- error text, paths or models. workerEpoch names the process that sends it.
+  CREATE TABLE IF NOT EXISTS work_orders (
+    messageId TEXT PRIMARY KEY, issuer TEXT NOT NULL,
+    sourceSessionId TEXT NOT NULL, sourceRunId TEXT, toolCallId TEXT,
+    targetSessionId TEXT NOT NULL, targetRunId TEXT,
+    teamId TEXT, round INTEGER, step INTEGER,
+    status TEXT NOT NULL, reason TEXT, workerEpoch TEXT,
+    createdAt INTEGER NOT NULL, queuedAt INTEGER, startedAt INTEGER,
+    finishedAt INTEGER, reportedAt INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS work_order_team ON work_orders(teamId, round, createdAt);
+  CREATE INDEX IF NOT EXISTS work_order_source ON work_orders(sourceSessionId);
+  CREATE INDEX IF NOT EXISTS work_order_target ON work_orders(targetSessionId, status);
 `;
 
 /** Create what is missing and return the Host's stable id. Run inside one transaction. */

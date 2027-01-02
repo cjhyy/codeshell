@@ -60,11 +60,13 @@ export function ownerRunFieldsThrough(admit: AdmitRun): OwnerRunFields {
 /**
  * A turn the worker starts itself. `permissionMode` is the most it may have;
  * without one it gets the Session's own. A refused wake keeps its results in
- * the worker's mailbox for the next turn.
+ * the worker's mailbox for the next turn. `team` tells a lead what its team's
+ * record says about the results it is about to read.
  */
 export function backgroundHostAction(
   admit: AdmitRun,
   refusal: (sessionId: string) => string | undefined,
+  team?: (sessionId: string, args: object) => Promise<object>,
 ) {
   const assertFree = (sessionId: string) => {
     const reason = refusal(sessionId);
@@ -80,7 +82,8 @@ export function backgroundHostAction(
       requested: {},
       ...(mode && { hostMode: mode, continues: true }),
     });
+    const progress = args.received ? await team?.(sessionId, args) : undefined;
     assertFree(sessionId);
-    return { ok: true, ...fields };
+    return { ok: true, ...fields, ...progress };
   };
 }

@@ -162,6 +162,7 @@ export {
   type MimiTaskResult,
 } from "./mimi-tasks-contract.js";
 export { HostedMimiTasks } from "./mimi-tasks.js";
+export { type PetWorkOrderPort } from "./pet-work-orders.js";
 export { mimiTranscriptHasConversation, readMimiTurnProgress } from "./mimi-turn-progress.js";
 export { mimiTurnStores } from "./mimi-turn-storage-contract.js";
 export { storedMimiTurns } from "./mimi-turn-storage.js";

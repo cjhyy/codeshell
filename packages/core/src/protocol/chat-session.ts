@@ -82,6 +82,8 @@ export interface TurnOpts {
    *  the disk reader skips it as a user bubble on replay. See Engine.run. */
   injected?: boolean;
   backgroundDelivery?: BackgroundResultDelivery;
+  /** The Host's own view of a team for the wake that delivers a member's result. Never from RPC. */
+  teamWake?: import("../session/work-order.js").TeamWake;
   /** Stable id for this user-intent; forwarded to Engine.run for idempotency. */
   clientMessageId?: string;
   prepareBackgroundPark?: EngineRunOptions["prepareBackgroundPark"];
@@ -929,6 +931,7 @@ export class ChatSession {
         sessionBrief: next.opts.sessionBrief,
         sessionMessagePlan: next.opts.sessionMessagePlan,
         sessionMessageTeamId: next.opts.sessionMessageTeamId,
+        teamWake: next.opts.teamWake,
         teamAssignment: next.opts.teamAssignment ? true : undefined,
         sessionMessageOrigin: next.opts.sessionMessageOrigin,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,

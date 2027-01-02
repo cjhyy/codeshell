@@ -108,6 +108,16 @@ export interface ShellBusinessOperations
     };
     result: void;
   };
+  "session/workOrder": {
+    input: { sessionId: string; request: unknown };
+    result: Awaited<
+      ReturnType<import("@cjhyy/code-shell-host/session-v2").TeamWorkOrders["decide"]>
+    >;
+  };
+  "session/teamWake": {
+    input: { sessionId: string; args: unknown };
+    result: { team?: import("@cjhyy/code-shell-core/session-v2").TeamWake };
+  };
   "session/archiveState": {
     input: string;
     result: ReturnType<
