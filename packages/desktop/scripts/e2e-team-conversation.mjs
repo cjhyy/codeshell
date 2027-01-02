@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|namesakes|question|approval|cancel|queued|queued-mention] [repeat|restart|bot|lead|paired|paired-question|paired-lead|paired-approval|paired-reject]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|namesakes|question|approval|cancel|queued|queued-mention|private-first] [repeat|restart|bot|lead|paired|paired-question|paired-lead|paired-approval|paired-reject]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -46,7 +46,10 @@ const namesakes = scenario === "namesakes";
 if (namesakes) assert.equal(process.argv[4], "bot");
 const queuedMention = scenario === "queued-mention";
 if (queuedMention) assert.equal(process.argv[4], "bot");
-const quick = scenario === "quick" || namesakes || queuedMention;
+// The user opens a member privately before the lead ever gives it an order.
+const privateFirst = scenario === "private-first";
+if (privateFirst) assert.equal(process.argv[4], "bot");
+const quick = scenario === "quick" || namesakes || queuedMention || privateFirst;
 const privatePrompt = "用户输错验证码时，界面上如何提示？";
 const privateAnswer =
   "保留已填写的手机号，在验证码输入框下方提示「验证码不正确，请重新输入」。同时恢复提交按钮，方便用户重试。";
@@ -261,6 +264,10 @@ function scriptResponse(body) {
       textChunks: ["正在检查提交按钮。", webReport],
       afterChunk: (i) => (i === 0 ? gate.promise : undefined),
     };
+  }
+  if (privateFirst && role === "qa" && !messages.includes(qaTask)) {
+    event.direct = true;
+    return { text: directResult };
   }
   if (role === "qa") {
     event.handoff = messages.includes("【交接背景】") && messages.includes(webReport);
@@ -565,13 +572,15 @@ async function checkTargeted({ group, composer, fixture }) {
   await win.keyboard.press("Escape");
   await picker.waitFor({ state: "hidden" });
   assert.equal(await composer.inputValue(), "");
+  if (privateFirst) await openMemberFirst(group);
   // A new, untargeted user input can use the original authorized team.
   await group.getByRole("button", { name: /^(发送|Send)$/ }).waitFor();
   await composer.fill(secondGoal);
   await composer.press("Enter");
   await group.getByText(decision).first().waitFor({ timeout: 45_000 });
+  assert.equal(await group.getByText(/已拒绝，未执行/).count(), 0);
   assert.deepEqual(
-    timeline.filter((e) => e.role !== "lead").map((e) => [e.role, e.assigned]),
+    timeline.filter((e) => e.role !== "lead" && !e.direct).map((e) => [e.role, e.assigned]),
     [
       ["web", true],
       ["qa", true],
@@ -580,6 +589,8 @@ async function checkTargeted({ group, composer, fixture }) {
   assert.equal(await group.locator('[data-team-exchange="reply"]').count(), 2);
   await group.locator('[data-team-progress="1/1"]').waitFor();
   await shot("followup");
+  // A member opened before shows its new reply as unread, not as idle.
+  if (privateFirst) return;
   await group.locator("[data-team-members]").click();
   await win.locator('[data-team-member] [data-member-activity="idle"]').nth(2).waitFor();
   await win.locator('[data-team-lead-replied="true"]').waitFor();
@@ -662,6 +673,25 @@ async function answerMember({ group, composer, draft }) {
   assert(timeline.some((e) => e.role === "web" && e.answered));
   assert.equal(timeline.filter((e) => e.role === "qa").length, 1);
   await shot("resolved");
+}
+
+/** The lead's one order for this member was refused, so nothing ever bound it. */
+async function openMemberFirst(group) {
+  await group.locator("[data-team-members]").click();
+  await win
+    .locator("[data-team-member]")
+    .filter({ hasText: roles.qa })
+    .getByRole("button", { name: /打开.*单聊|Open direct chat/i })
+    .click();
+  const direct = win.locator('[data-team-conversation="private"]');
+  const box = direct.locator('[data-theme-surface="composer"] textarea:visible').first();
+  await box.fill(directRequest);
+  // Waits until the chat that just opened can send.
+  await direct.locator(".cs-bot-send").click();
+  await direct.getByText(directResult).first().waitFor({ timeout: 35_000 });
+  assert.equal(timeline.filter((e) => e.direct).length, 1);
+  await shot("private-first");
+  await direct.getByRole("button", { name: /返回群聊|Back to team chat/i }).click();
 }
 
 async function busyMember({ group, fixture }) {

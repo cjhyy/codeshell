@@ -391,7 +391,7 @@ export class SessionDirectoryService {
     const { ids, scope } = await authority.projects(projectId);
     if (!ids.includes(projectId) || projectId === unassignedSessionProject) throw denied();
     const answer = await this.deps.request({
-      kind: "botGroup", projectId, sessionId, ...(page ? { use: "record" } : relay && { use: "relay" }),
+      kind: "botGroup", projectId, sessionId, ...(relay && { use: "relay" }),
     });
     if (answer?.kind !== "botGroup" || !answer.lead || !answer.teamId ||
         answer.lead.projectId !== projectId || answer.lead.sessionId !== sessionId ||

@@ -93,26 +93,6 @@ export function readTeam(db: StorageDatabase, row: TeamRow): Team {
   };
 }
 
-/**
- * This Host accepted an order of this lead's team for this member, so it has
- * already treated the member as one of the team. An order it refused, one it
- * could not deliver, or one that was called off before its answer, proves nothing.
- */
-export function hasAcceptedOrder(
-  db: StorageDatabase,
-  lead: { sessionId: string; incarnation: string; teamId: string },
-  memberId: string,
-): boolean {
-  return !!db.get(
-    `SELECT 1 FROM work_orders o JOIN team_runs t USING(teamId)
-     WHERE t.teamId=? AND t.sessionId=? AND t.incarnation=?
-       AND o.sourceSessionId=t.sessionId AND o.issuer='team_lead' AND o.targetSessionId=?
-       AND (o.status NOT IN ('refused','cancelled')
-         OR (o.status='cancelled' AND o.queuedAt IS NOT NULL)) LIMIT 1`,
-    [lead.teamId, lead.sessionId, lead.incarnation, memberId],
-  );
-}
-
 export type TeamRunQuery = {
   projectId: string;
   sessionId: string;

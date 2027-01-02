@@ -2346,7 +2346,7 @@ test.each([true, false])("group projection is scoped to the lead and never reviv
   await expect(read()).rejects.toThrow();
 });
 
-test("private-first members are visible only to authorized team record readers", async () => {
+test("a private-first member counts in its team for authorized readers, but relays no decision", async () => {
   const f = fixture();
   const teamId = "team.private-first";
   const peer = f.register("writer");
@@ -2376,16 +2376,17 @@ test("private-first members are visible only to authorized team record readers",
   const base = { hostId: f.hostId, projectId: "a", sessionId: "owner" };
   const read = () => f.service.read(methods.bots, { ...base, kind: "run" }, f.auth);
   expect(await read()).toMatchObject({ run: { members: [{ state: "idle" }] } });
-  expect(await f.service.read(methods.bots, { ...base, kind: "group" }, f.auth))
-    .toMatchObject({ unavailable: ["writer"] });
-  await expect(f.service.read(methods.bots, {
-    ...base, kind: "group", relayFor: { sessionId: "writer", teamId },
-  }, f.auth)).rejects.toThrow();
+  const group = (fields = {}) =>
+    f.service.read(methods.bots, { ...base, kind: "group", ...fields }, f.auth);
+  expect(await group()).toMatchObject({ unavailable: [] });
+  await expect(group({ relayFor: { sessionId: "writer", teamId } })).rejects.toThrow();
   f.hidden.add("writer");
   expect(await read()).toMatchObject({ run: { members: [{ state: "unavailable" }] } });
+  expect(await group()).toMatchObject({ unavailable: ["writer"] });
   f.hidden.clear();
   await f.meta("writer", { team: null });
   expect(await read()).toMatchObject({ run: { members: [{ state: "unavailable" }] } });
+  expect(await group()).toMatchObject({ unavailable: ["writer"] });
 });
 
 test("a refresh alone cannot issue new Bot addresses from a file", async () => {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { saveWorkspaceProfile } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
+import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { answerHubBackground } from "./hub-run-settings.js";
 import { createHubSessionInput } from "./hub-session-input.js";
 import { HUB_WORKER, hubWorkerNotice } from "./hub-worker-notices.js";
@@ -14,7 +15,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-test("a Hub worker's dispatches are decided, followed and closed by the Hub's record", async () => {
+async function hubTeam() {
   const root = mkdtempSync(join(tmpdir(), "codeshell-hub-team-"));
   const before = process.env.CODE_SHELL_HOME;
   process.env.CODE_SHELL_HOME = join(root, "home");
@@ -121,29 +122,49 @@ test("a Hub worker's dispatches are decided, followed and closed by the Hub's re
     received: [],
   });
 
+  const { workspaceContext, sessionInputToken } = run.workerParams;
+  const project = {
+    projectId: workspaceContext.projectId,
+    mainRootId: workspaceContext.sessionMainRootId,
+  };
+  const create = (sessionId: string, fields: object) => {
+    const { state } = sessions.create(workspace, "fixture", "openai", sessionId);
+    sessions.saveStateOrUpdateFields(state, {
+      project,
+      sessionV2CreatedAt: state.startedAt,
+      ...fields,
+    });
+    return state;
+  };
+  /** The worker writes the input that created the lead, which confirms it. */
+  const createLead = () => {
+    create(key.sessionId, {
+      workspaceProfile: "manager",
+      sessionMessagePlan: launch.sessionMessagePlan,
+    });
+    appendFileSync(
+      join(sessions.getStorageDir(), key.sessionId, "transcript.jsonl"),
+      JSON.stringify({
+        id: "turn",
+        type: "message",
+        data: { role: "user", content: "go", clientMessageId: "input", sessionInputToken },
+      }) + "\n",
+    );
+  };
+  return {
+    ...{ root, sessions, handler, browser, call, read, leadRows, key, members },
+    ...{ answers, ask, notice, dispatch, create, createLead },
+  };
+}
+
+test("a Hub worker's dispatches are decided, followed and closed by the Hub's record", async () => {
+  const f = await hubTeam();
+  const { root, handler, read, leadRows, key, members, answers, ask, notice, dispatch } = f;
   // The worker asks before the Hub has confirmed the input that created the lead.
   const early = ask("session.workOrder", dispatch("m1", members[0]!));
   await Bun.sleep(30);
   expect(answers.size).toBe(0);
-  const { workspaceContext, sessionInputToken } = run.workerParams;
-  const { state } = sessions.create(workspace, "fixture", "openai", key.sessionId);
-  sessions.saveStateOrUpdateFields(state, {
-    project: {
-      projectId: workspaceContext.projectId,
-      mainRootId: workspaceContext.sessionMainRootId,
-    },
-    sessionV2CreatedAt: state.startedAt,
-    workspaceProfile: "manager",
-    sessionMessagePlan: launch.sessionMessagePlan,
-  });
-  appendFileSync(
-    join(sessions.getStorageDir(), key.sessionId, "transcript.jsonl"),
-    JSON.stringify({
-      id: "turn",
-      type: "message",
-      data: { role: "user", content: "go", clientMessageId: "input", sessionInputToken },
-    }) + "\n",
-  );
+  f.createLead();
   expect(await early).toMatchObject({ ok: true, status: "accepted" });
   expect(await ask("session.workOrder", dispatch("m2", members[0]!))).toMatchObject({
     status: "refused",
@@ -206,4 +227,56 @@ test("a Hub worker's dispatches are decided, followed and closed by the Hub's re
   );
   await handler.teams.workerExited(HUB_WORKER);
   expect(orders()).toEqual(["worker_lost", "awaiting_reply", "worker_lost"]);
+}, 20_000);
+
+test("a Hub member that no host message bound takes part in replies and wakes without an order", async () => {
+  const f = await hubTeam();
+  const { root, sessions, call, key, members, ask, dispatch } = f;
+  const [web, qa] = members as [string, string];
+  f.createLead();
+  expect(await ask("session.workOrder", dispatch("m1", qa))).toMatchObject({ status: "accepted" });
+
+  const state = f.create(web, { workspaceProfile: "web" });
+  const directory = new SessionV2Directory(
+    join(root, "data", "session-v2"),
+    sessions.getStorageDir(),
+  );
+  const { projectId, hostId } = key;
+  try {
+    const source = { origin: "hub" as const, runtime: "native" as const };
+    expect(
+      directory.register({ sessionId: web, projectId, createdAt: state.startedAt, source }),
+    ).toBe(true);
+    const meta = (teamId: string) =>
+      expect(
+        directory.updateMeta(
+          { hostId, sessionId: web, operationId: teamId },
+          { team: { id: teamId, role: "member" } },
+          { principal: "synthetic", rootIds: [state.project!.mainRootId] },
+        ),
+      ).toMatchObject({ kind: "committed" });
+    const teamId = sessions.readSessionState(key.sessionId)!.sessionMessagePlan!.teamId!;
+    const wake = async () => {
+      const received = [{ messageId: "m1", targetSessionId: qa, status: "completed" }];
+      const answer = await ask("session.backgroundRun", { permissionMode: "default", received });
+      return answer.team.targets.map((target: { sessionId: string }) => target.sessionId);
+    };
+    let input = 0;
+    const reply = () => {
+      const id = `reply-${++input}`;
+      return call("session-v2/sessions/submitInput", {
+        ...{ ...key, operationId: id, inputId: id, channel: "work" },
+        input: { task: "继续", displayText: "继续", bot: { kind: "reply", teamId } },
+      });
+    };
+    meta("team.other");
+    expect(await wake()).toEqual([qa]);
+    expect(reply().result.receipt).toMatchObject({ status: "rejected" });
+    meta(teamId);
+    expect(await wake()).toEqual(members);
+    const targets = reply().run.workerParams.sessionMessageTargets;
+    expect(targets.map((target: { sessionId: string }) => target.sessionId)).toEqual(members);
+  } finally {
+    directory.close();
+  }
 }, 20_000);

@@ -43,7 +43,7 @@ import {
   writeSessionSettings,
 } from "./session-directory-writes.js";
 import type { SessionSettingDefaults } from "./session-settings.js";
-import { hasAcceptedOrder, readTeamRun, type TeamRunQuery } from "./team-run-read.js";
+import { readTeamRun, type TeamRunQuery } from "./team-run-read.js";
 
 type Registration = {
   sessionId: string;
@@ -100,8 +100,8 @@ export type DirectoryChanged = { projectId: string; sessionId: string };
 /** A run still recorded as active although its output failed. Only the Host knows if it is over. */
 export type UnsettledRun = { sessionId: string; runId: string };
 export type DirectoryCommand =
-  /** Without `use`: for a user's message, an invitation or a wake, which address members. */
-  | { kind: "botGroup"; projectId: string; sessionId: string; use?: "record" | "relay" }
+  /** `relay` is for showing a member's requests in the lead's chat, and has a stricter rule. */
+  | { kind: "botGroup"; projectId: string; sessionId: string; use?: "relay" }
   /** For a lead and members that the caller has just authorized. */
   | ({ kind: "teamRun" } & TeamRunQuery)
   | { kind: "dispatchHeads" }
@@ -664,16 +664,16 @@ export class SessionDirectoryQuery {
       if (!peer || peer.candidate.incarnation !== proof.firstIncarnation ||
           peer.teamId !== teamId || identity(peer.state) !== group.roster[index + 1]!.profileName)
         return missing;
-      // A desktop member may start in its private chat before the lead runs.
-      // Its first input then had no host-message binding, and no later one
-      // writes it. Clients can write the metadata checked above, but not the
-      // reserved address with its first incarnation. With both, and no other
-      // binding, a read of the team's record can show its orders. To address
-      // it, this Host must also have accepted an order for it from this lead.
-      // A decision relay still needs the binding itself.
+      // Proven so far: this lead's first registration reserved the address, and
+      // the first Session registered there is still the one in place, in this
+      // project, with this team's metadata and the roster's profile. Only a
+      // host message that starts a member binds it, so one the user opened in
+      // a private chat first stays unbound. The binding carries no access
+      // rights, and its absence does not exclude the member. A binding to
+      // another team, or a plan of its own, does. A decision relay shows a
+      // member's requests in the lead's chat, and needs the binding itself.
       const { sessionMessageTeamId: bound, sessionMessagePlan: own } = peer.state;
-      if (bound !== teamId && (bound !== undefined || own || use === "relay" ||
-          (use !== "record" && !hasAcceptedOrder(this.db, { ...lead, teamId }, id)))) return missing;
+      if (bound !== teamId && (bound !== undefined || own || use === "relay")) return missing;
       registered.push(peer.candidate);
       return { id, available: true };
     });
