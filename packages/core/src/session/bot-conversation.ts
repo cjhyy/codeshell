@@ -111,6 +111,8 @@ const order = z.strictObject({
   reason: z.enum(workOrderReasons).optional(),
   createdAt: count,
   startedAt: count.optional(),
+  /** Since when the member waits for the lead's answer. Absent without an open question. */
+  askedAt: count.optional(),
   finishedAt: count.optional(),
   /** When the lead received the result. */
   reportedAt: count.optional(),

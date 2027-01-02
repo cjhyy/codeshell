@@ -62,6 +62,8 @@ export interface RoundOrder {
   reason?: WorkOrderReason;
   /** The lead has this order's result. */
   reported: boolean;
+  /** The member waits for the lead's answer to a question about this order. */
+  asking?: boolean;
 }
 
 export interface TeamRound {
@@ -227,6 +229,10 @@ export function dispatchRefusalText(reason: DispatchRefusal, step = 0): string {
 export type WorkOrderChange =
   | { kind: "queued" }
   | { kind: "started"; targetRunId?: string }
+  /** The member asked its lead and waits. At most one question is open per order. */
+  | { kind: "asked" }
+  /** That question is over: a reply, a timeout, or nobody is left to answer. */
+  | { kind: "answered" }
   | { kind: "refused"; reason: (typeof undeliveredReasons)[number] }
   | ({ kind: "finished"; reported?: boolean } & WorkOrderOutcome);
 export type WorkOrderOutcome =
@@ -239,6 +245,8 @@ export type WorkOrderStep = {
   reason?: WorkOrderReason;
   /** Which missing times this change may fill in. Stored times never move. */
   times: readonly ("queuedAt" | "startedAt" | "finishedAt" | "reportedAt")[];
+  /** Whether the member waits for its lead from here on. Absent: as before. */
+  asking?: boolean;
 };
 
 /**
@@ -262,6 +270,11 @@ export function advanceWorkOrder(
       return status === "accepted" || status === "queued"
         ? { status: "started", times: ["startedAt"] }
         : { ...keep, times: ["startedAt"] };
+    case "asked":
+    case "answered":
+      return status === "started"
+        ? { ...keep, times: [], asking: change.kind === "asked" }
+        : undefined;
     case "refused":
       return status === "accepted"
         ? { status: "refused", reason: change.reason, times: ["finishedAt"] }
@@ -278,6 +291,7 @@ export function advanceWorkOrder(
           status: change.status,
           ...(change.status !== "completed" && { reason: change.reason }),
           times,
+          asking: false,
         };
       return change.reported ? { ...keep, times: ["reportedAt"] } : undefined;
     }
@@ -310,6 +324,7 @@ export const teamMemberStates = [
   "idle",
   "queued",
   "running",
+  "waiting",
   "finished",
   "reported",
   "failed",
@@ -317,7 +332,8 @@ export const teamMemberStates = [
 ] as const;
 export type TeamMemberState = (typeof teamMemberStates)[number];
 
-/** A member's latest order in the round. `finished`: done, but the lead does not have it yet. */
+/** A member's latest order in the round. `waiting`: for the lead's answer.
+ * `finished`: done, but the lead does not have it yet. */
 export function roundMemberState(team: TeamRound, member: string): TeamMemberState {
   const order = team.orders
     .filter((one) => one.targetSessionId === member && !neverReleased(one))
@@ -328,7 +344,7 @@ export function roundMemberState(team: TeamRound, member: string): TeamMemberSta
     case "queued":
       return "queued";
     case "started":
-      return "running";
+      return order.asking ? "waiting" : "running";
     case "completed":
       return order.reported ? "reported" : "finished";
     case "cancelled":
@@ -412,6 +428,9 @@ const order = {
 export const workOrderEvent = z.union([
   z.strictObject({ kind: z.literal("queued"), ...order }),
   z.strictObject({ kind: z.literal("started"), targetRunId: id.optional(), ...order }),
+  // Never what was asked or answered: that stays between the two Sessions.
+  z.strictObject({ kind: z.literal("asked"), ...order }),
+  z.strictObject({ kind: z.literal("answered"), ...order }),
   z.strictObject({ kind: z.literal("refused"), reason: z.enum(undeliveredReasons), ...order }),
   z.discriminatedUnion("status", [
     outcome[0].extend({ kind: z.literal("finished"), reported: z.boolean().optional(), ...order }),

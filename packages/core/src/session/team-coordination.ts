@@ -108,6 +108,7 @@ export class TeamCoordination {
         return new Promise<string>((resolve, reject) => {
           const done = (answer?: string, error?: unknown) => {
             if (!this.questions.delete(id)) return;
+            input.workOrder?.answered();
             clearTimeout(timer);
             signal?.removeEventListener("abort", abort);
             if (error) reject(error);
@@ -121,6 +122,7 @@ export class TeamCoordination {
           );
           timer.unref?.();
           this.questions.set(id, { entry, resolve: done });
+          input.workOrder?.asked();
           signal?.addEventListener("abort", abort, { once: true });
           try {
             send();
