@@ -73,7 +73,8 @@ interface Props {
     addStopBlocks?: number;
     addTokenBudget?: number;
     addTimeBudgetMs?: number;
-  }) => void;
+    operationId?: string;
+  }) => void | Promise<void>;
   /**
    * Optional trailing slot rendered after the last message but still
    * inside the scrollable stream. Used by the chat shell to drop a

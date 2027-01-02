@@ -320,6 +320,8 @@ export type MobileClientEvent =
       addTokenBudget?: number;
       addTimeBudgetMs?: number;
       addStopBlocks?: number;
+      /** Unique per user request; asking again with it never extends twice. */
+      operationId?: string;
     }
   | { type: "goal.get"; sessionId: string; requestId: string }
   | {

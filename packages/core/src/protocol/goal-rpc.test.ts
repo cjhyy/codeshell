@@ -15,6 +15,16 @@ const target = (result: typeof limits | null): GoalExtendTarget & { calls: unkno
 };
 
 describe("goalExtendOutcome", () => {
+  test("hands the request's own id to the run and refuses a malformed one", () => {
+    const seen: unknown[] = [];
+    const run: GoalExtendTarget = {
+      extendGoalRun: (ext) => (seen.push(ext.operationId), { maxTurns: 1, maxStopBlocks: 1 }),
+    };
+    expect(goalExtendOutcome({ addTurns: 1, operationId: "op" }, () => undefined, run).ok).toBe(true);
+    expect(goalExtendOutcome({ addTurns: 1, operationId: "" }, () => undefined, run).ok).toBe(false);
+    expect(seen).toEqual(["op"]);
+  });
+
   test("rejects malformed params before routing", () => {
     expect(goalExtendOutcome(null, () => undefined, target(limits))).toEqual({
       ok: false,

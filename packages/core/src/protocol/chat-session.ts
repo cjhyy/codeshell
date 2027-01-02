@@ -589,6 +589,7 @@ export class ChatSession {
     addTokenBudget?: number;
     addTimeBudgetMs?: number;
     addStopBlocks?: number;
+    operationId?: string;
   }): {
     maxTurns: number;
     tokenBudget?: number;

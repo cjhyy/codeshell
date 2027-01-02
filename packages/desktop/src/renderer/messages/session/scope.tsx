@@ -17,7 +17,7 @@ export interface SessionMessageActions {
   team?: import("../../../shared/workbench-session").TeamView;
   contextSelection?: import("../../contextSelection").ContextSelectionActions;
   browser?: import("./browserActions").BrowserPeer;
-  onExtendGoal?(opts: import("../GoalProgressView").GoalExtendOpts): void;
+  onExtendGoal?(opts: import("../GoalProgressView").GoalExtendOpts): void | Promise<void>;
   onAttachment?(target: Target<"userMessage"> & { attachment: UserAttachment }): void;
   /** A small preview of an image attachment; undefined when it cannot be shown. */
   thumbnail?(

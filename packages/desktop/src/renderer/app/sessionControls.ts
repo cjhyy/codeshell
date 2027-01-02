@@ -25,6 +25,19 @@ export const goalControls: Pick<GoalControlApi, "goalUpdate" | "goalDelete" | "g
     : window.codeshell.goalExtend(id, limits),
 };
 
+/** Settles with the Host's answer, so the button never claims an extension it does not know of. */
+export async function extendGoalRun(
+  id: string | null | undefined, limits: Parameters<GoalControlApi["goalExtend"]>[1],
+): Promise<void> {
+  if (!id) throw Error("Session unavailable");
+  try {
+    await goalControls.goalExtend(id, limits);
+  } catch (error) {
+    window.codeshell.log("goal.extend.failed", { error: String(error) });
+    throw error;
+  }
+}
+
 export function guideTarget(sessionId: string | undefined, bucket: string) {
   const client = workbenchClient();
   return sessionStopTarget(

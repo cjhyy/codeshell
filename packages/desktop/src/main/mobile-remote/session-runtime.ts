@@ -3,6 +3,7 @@ import type { SessionControl, SessionControlResult } from "@cjhyy/code-shell-cor
 import { builtinExternalRuntimes } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type { AgentBridge } from "../agent-bridge.js";
 import type { OrchestratorCtx, injectAndAwaitResult } from "./handle-client-event.js";
+import { ExternalStopUnconfirmed } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { externalSessionCapabilities } from "../session-capabilities.js";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 
@@ -36,7 +37,13 @@ export function mobileSessionControls(
     async control(action: Exclude<SessionControl, { kind: "append" }>): Promise<SessionControlResult> {
       if (action.kind === "stop") {
         if (external) {
-          const stopped = await commands!.stop(viewer, device, sessionId, action.expectedRunId);
+          const stopped = await commands!
+            .stop(viewer, device, sessionId, action.expectedRunId)
+            .catch((error) => {
+              if (error instanceof ExternalStopUnconfirmed) return "unknown" as const;
+              throw error;
+            });
+          if (stopped === "unknown") return { kind: "unknown" };
           return stopped ? { kind: "completed", value: { ok: true, stopped } } : { kind: "stale" };
         }
         if (viewer && commands && action.expectedRunId) {

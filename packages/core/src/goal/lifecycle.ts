@@ -1107,6 +1107,8 @@ export interface GoalExtension {
   addTimeBudgetMs?: number;
   /** Raise the consecutive-stop-block cap — the limit that usually bites. */
   addStopBlocks?: number;
+  /** Names one request. A run that already took it only answers with its limits. */
+  operationId?: string;
 }
 
 /**

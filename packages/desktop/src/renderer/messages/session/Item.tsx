@@ -373,7 +373,8 @@ function Goal({ item }: { item: GoalItem }) {
         onExtend={
           actions.onExtendGoal && canExtend()
             ? (opts) => {
-                if (canExtend()) actions.onExtendGoal?.(opts);
+                if (!canExtend()) return Promise.reject(Error("Goal changed"));
+                return actions.onExtendGoal?.(opts);
               }
             : undefined
         }

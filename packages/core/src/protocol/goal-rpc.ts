@@ -56,6 +56,7 @@ export function goalExtendOutcome(
     addTokenBudget: params.addTokenBudget,
     addTimeBudgetMs: params.addTimeBudgetMs,
     addStopBlocks: params.addStopBlocks,
+    ...(params.operationId !== undefined && { operationId: params.operationId }),
   };
   const session =
     typeof params.sessionId === "string" ? resolveSession(params.sessionId) : undefined;

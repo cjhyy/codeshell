@@ -526,6 +526,7 @@ const control = z.discriminatedUnion("kind", [
     addTokenBudget: revision.optional(),
     addTimeBudgetMs: revision.optional(),
     addStopBlocks: revision.optional(),
+    operationId: operationKey.optional(),
   }),
 ]);
 const controlResult = z.discriminatedUnion("kind", [

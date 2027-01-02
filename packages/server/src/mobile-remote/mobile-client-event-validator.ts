@@ -249,6 +249,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         optionalPositiveInteger(event.addTokenBudget) &&
         optionalPositiveInteger(event.addTimeBudgetMs) &&
         optionalPositiveInteger(event.addStopBlocks) &&
+        optionalBoundedString(event.operationId, MAX_ID_LENGTH) &&
         [event.addTurns, event.addTokenBudget, event.addTimeBudgetMs, event.addStopBlocks].some(
           (amount) => amount !== undefined,
         );

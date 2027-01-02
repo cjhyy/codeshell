@@ -31,7 +31,7 @@ interface Props {
   sessionId?: string | null;
   sessionMainRootId?: string | null;
   rootStatus?: MarkdownRootStatus;
-  onExtendGoal?: (opts: GoalExtendOpts) => void;
+  onExtendGoal?: (opts: GoalExtendOpts) => void | Promise<void>;
   questionAnswers?: AskUserAnswerProjection;
 }
 

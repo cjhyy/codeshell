@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { ExternalStopUnconfirmed } from "./external-runtime-lifecycle.js";
 import { scriptedHost } from "./__fixtures__/scripted-host.js";
 
 const cleanups: Array<() => unknown> = [];
@@ -64,3 +65,35 @@ for (const kind of ["codex", "claude-code"] as const) {
     expect(host.left()).toEqual([]);
   });
 }
+
+test("only a stop the provider was asked for and never confirmed is unconfirmed", async () => {
+  const host = scriptedHost("codex");
+  cleanups.push(host.dispose);
+  await host.service.ensure(host.request);
+  const live = (
+    host.service as unknown as {
+      sessions: Map<string, { session: { interrupt(): Promise<void> } }>;
+    }
+  ).sessions.get(host.sessionId)!;
+  const interrupt = live.session.interrupt.bind(live.session);
+  let asked = 0;
+  live.session.interrupt = async () => {
+    asked++;
+    throw Error("connection lost");
+  };
+  try {
+    // A turn that already changed is refused before the provider hears of it.
+    const stale = { runtimeEpoch: -1, runId: "other" };
+    const refused = await host.service
+      .interrupt(host.sessionId, undefined, stale)
+      .catch((error) => error);
+    expect(refused).not.toBeInstanceOf(ExternalStopUnconfirmed);
+    expect(asked).toBe(0);
+    const lost = await host.service.interrupt(host.sessionId).catch((error) => error);
+    expect(lost).toBeInstanceOf(ExternalStopUnconfirmed);
+    expect(lost.message).toBe("connection lost");
+    expect(asked).toBe(1);
+  } finally {
+    live.session.interrupt = interrupt;
+  }
+});
