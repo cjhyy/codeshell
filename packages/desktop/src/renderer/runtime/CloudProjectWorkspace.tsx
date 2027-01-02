@@ -52,11 +52,11 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
     runtime.error,
     runtime.uncertain,
     runtime.historyFailed,
-    runtime.webOnly,
+    runtime.inputUnavailable,
     runtime.uploading,
   ]);
   // This window's own input until the Hub's user item with the same id arrives.
-  const pending = runtime.pendingSubmission && (
+  const pending = runtime.pendingSubmission && !runtime.pendingInView && (
     <Optimistic
       key={runtime.pendingSubmission.clientMessageId}
       entry={{
@@ -81,6 +81,7 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
           client={runtime.client}
           sendEpoch={sendEpoch}
           actions={actions}
+          sending={runtime.pendingSubmission}
           trailing={
             <>
               {pending}
@@ -101,7 +102,11 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
       : undefined;
   const models =
     runtime.configuration?.connections
-      .filter((connection) => connection.tag === "text")
+      // The Hub chooses a new conversation's model; only an existing one has a setting.
+      .filter(
+        (connection) =>
+          connection.tag === "text" && (runtime.viewing || connection.id === runtime.model),
+      )
       .map((connection) => ({
         key: connection.id,
         label: connection.model,
@@ -164,11 +169,11 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
                   : "Delivery is uncertain. Reconnect to recover the remote status."}
               </span>
             )}
-            {runtime.webOnly && (
-              <span data-testid="cloud-web-only-session">
+            {runtime.inputUnavailable && (
+              <span data-testid="cloud-hub-upgrade">
                 {zh
-                  ? "此会话由网页 Hub 创建或继续，桌面云项目暂只能查看。请在浏览器中打开这个 Hub 继续对话；输入框中的内容已保留。"
-                  : "This conversation was started or continued in the Hub web workbench and is read-only in desktop cloud projects. Open this Hub in a browser to continue; your draft is kept."}
+                  ? "云端 Hub 版本过旧，升级后才能发送。输入框中的内容已保留。"
+                  : "This cloud Hub is too old to take messages. Upgrade it to send; your draft is kept."}
               </span>
             )}
             {runtime.status === "connected" && (runtime.historyFailed || runtime.uncertain) && (
@@ -228,7 +233,7 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
               runtime.uploading ||
               runtime.uncertain ||
               runtime.historyFailed ||
-              runtime.webOnly
+              runtime.inputUnavailable
             }
             sessionFeed={sessionFeed}
             messages={runtime.questions}
@@ -253,7 +258,7 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
             onGoalToggle={() => undefined}
             modelOptions={models}
             activeModelKey={runtime.model}
-            onModelChange={(model) => runtime.setModel(model.key)}
+            onModelChange={(model) => void runtime.setModel(model.key)}
             contextTokens={0}
             configurationTarget={{ projectId: runtime.binding.localProjectId }}
             configurationAvailable={false}

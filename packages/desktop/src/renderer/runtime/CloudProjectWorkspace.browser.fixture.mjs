@@ -114,6 +114,7 @@ function Fixture(initial) {
     approvalVersion: 0,
     uncertain: options.uncertain || false,
     historyFailed: options.historyFailed || false,
+    inputUnavailable: options.inputUnavailable || false,
     model: null,
     setDraft,
     send: (text) => {
@@ -503,6 +504,11 @@ async function recoveryStates(page, lang) {
       "Existing uncertain/history/upload policy remains enforced",
     );
   }
+  await render(page, { identity: "zh", status: "connected", lang, inputUnavailable: true });
+  await bounded(page, lang);
+  await page.getByTestId("cloud-hub-upgrade").waitFor();
+  assert.equal(await page.locator("textarea").isDisabled(), true);
+  assert.equal(await page.locator("textarea").inputValue(), "Draft preserved");
 }
 async function resizeAndOwnership(page, lang, nativeResize) {
   const resize = nativeResize || ((size) => page.setViewportSize(size));

@@ -1,5 +1,5 @@
 import { sessionV3, type SessionV3Method, negotiateSessionVersion } from "@cjhyy/code-shell-core/session-v2";
-import type { CloudAgentMethod, CloudRequestMethod } from "../shared/cloud-environment";
+import type { CloudRequestMethod } from "../shared/cloud-environment";
 
 export const CLOUD_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 /** Match the Hub session/history contract, including older dotted IDs, without traversal. */
@@ -72,63 +72,23 @@ export function validateCloudRequest(
       throw new Error("云端会话协议版本无效。");
     return { method, params: parsed.data as Record<string, unknown> };
   }
-  if (
-    ![
-      "agent/run",
-      "agent/cancel",
-      "agent/approve",
-      "agent/approvalKeepWaiting",
-    ].includes(String(method))
-  )
+  // Sending and stopping only exist in the session protocol above.
+  if (method !== "agent/approve" && method !== "agent/approvalKeepWaiting")
     throw new Error("云端不支持这个操作。");
-    if (typeof params.sessionId !== "string" || !CLOUD_SESSION_ID.test(params.sessionId))
-      throw new Error("会话标识无效。");
-    if (method === "agent/run") {
-      only(params, [
-        "sessionId",
-        "task",
-        "clientMessageId",
-        "displayText",
-        "model",
-        "permissionMode",
-        "planMode",
-        "uploadIds",
-      ]);
-      if (
-        !text(params.task, 768 * 1024, true) ||
-        !text(params.clientMessageId, 128) ||
-        (params.displayText !== undefined && !text(params.displayText, 768 * 1024, true)) ||
-        (params.model !== undefined && !text(params.model, 256)) ||
-        (params.permissionMode !== undefined &&
-          !["plan", "default", "acceptEdits", "dontAsk", "bypassPermissions", "auto"].includes(
-            String(params.permissionMode),
-          )) ||
-        (params.planMode !== undefined && typeof params.planMode !== "boolean") ||
-        (params.uploadIds !== undefined &&
-          (!Array.isArray(params.uploadIds) ||
-            params.uploadIds.length > 16 ||
-            new Set(params.uploadIds).size !== params.uploadIds.length ||
-            params.uploadIds.some(
-              (id) => typeof id !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(id),
-            )))
-      )
-        throw new Error("云端运行参数无效。");
-    } else if (method === "agent/cancel") {
-      only(params, ["sessionId"]);
-    } else if (method === "agent/approvalKeepWaiting") {
-      only(params, ["sessionId", "requestId"]);
-      if (!text(params.requestId, 256)) throw new Error("云端审批参数无效。");
-    } else if (method === "agent/approve") {
-      only(params, ["sessionId", "requestId", "decision"]);
-      const decision = record(params.decision);
-      only(decision, ["approved", "answer", "reason"]);
-      if (
-        !text(params.requestId, 256) ||
-        typeof decision.approved !== "boolean" ||
-        (decision.answer !== undefined && !text(decision.answer, 64 * 1024, true)) ||
-        (decision.reason !== undefined && !text(decision.reason, 64 * 1024, true))
-      )
-        throw new Error("云端审批参数无效。");
-    }
-  return { method: method as CloudAgentMethod, params };
+  if (typeof params.sessionId !== "string" || !CLOUD_SESSION_ID.test(params.sessionId))
+    throw new Error("会话标识无效。");
+  if (!text(params.requestId, 256)) throw new Error("云端审批参数无效。");
+  if (method === "agent/approvalKeepWaiting") only(params, ["sessionId", "requestId"]);
+  else {
+    only(params, ["sessionId", "requestId", "decision"]);
+    const decision = record(params.decision);
+    only(decision, ["approved", "answer", "reason"]);
+    if (
+      typeof decision.approved !== "boolean" ||
+      (decision.answer !== undefined && !text(decision.answer, 64 * 1024, true)) ||
+      (decision.reason !== undefined && !text(decision.reason, 64 * 1024, true))
+    )
+      throw new Error("云端审批参数无效。");
+  }
+  return { method, params };
 }

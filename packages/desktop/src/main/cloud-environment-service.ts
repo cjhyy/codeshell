@@ -30,6 +30,7 @@ export class CloudEnvironmentError extends Error implements CloudRequestError {
     readonly status?: number,
     readonly code?: number,
     readonly reason?: CloudRequestError["reason"],
+    readonly delivery?: CloudRequestError["delivery"],
   ) {
     super(message);
   }
@@ -71,7 +72,6 @@ interface Options {
 }
 const NOTIFICATIONS = new Set([
   "agent/streamEvent",
-  "agent/runAccepted",
   "agent/approvalRequest",
   "agent/approvalResolved",
   "serve/hello",
@@ -345,11 +345,10 @@ export class CloudEnvironmentService {
           : resolve,
         reject,
       };
-      if (request.method !== "agent/run")
-        entry.timer = setTimeout(() => {
-          connection.pending.delete(id);
-          reject(new CloudEnvironmentError("云端请求超时。", "timeout"));
-        }, 30_000);
+      entry.timer = setTimeout(() => {
+        connection.pending.delete(id);
+        reject(new CloudEnvironmentError("云端请求超时。", "timeout"));
+      }, 30_000);
       connection.pending.set(id, entry);
       socket.send(JSON.stringify({ jsonrpc: "2.0", id, ...request }), (error) => {
         if (!error || !connection.pending.delete(id)) return;
@@ -414,10 +413,10 @@ export class CloudEnvironmentService {
       {
         method: "PUT",
         body: new Uint8Array(input.bytes).buffer,
+        // Electron's fetch sets the length itself and refuses a request that names it.
         headers: {
           "Content-Type": input.mimeType,
           "X-File-Name": encodeURIComponent(input.name),
-          "Content-Length": String(input.bytes.byteLength),
         },
       },
     );
@@ -733,6 +732,10 @@ export class CloudEnvironmentService {
                 "response",
                 undefined,
                 typeof message.error.code === "number" ? message.error.code : undefined,
+                undefined,
+                object(message.error.data) && message.error.data.delivery === "not_sent"
+                  ? "not_sent"
+                  : undefined,
               ),
             );
           else entry.resolve(message.result);

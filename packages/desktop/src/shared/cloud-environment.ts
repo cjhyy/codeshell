@@ -51,11 +51,8 @@ export interface CloudConfiguration {
   restartRequired: boolean;
 }
 
-export type CloudAgentMethod =
-  | "agent/run"
-  | "agent/cancel"
-  | "agent/approve"
-  | "agent/approvalKeepWaiting";
+/** Sending and stopping go through the session protocol; only answers are agent commands. */
+export type CloudAgentMethod = "agent/approve" | "agent/approvalKeepWaiting";
 /** Agent commands plus the Hub's session protocol (`initialize` and the v3 reads). */
 export type CloudRequestMethod = CloudAgentMethod | SessionV3Method;
 export type CloudRequestErrorKind = "response" | "transport" | "timeout" | "not-sent";
@@ -65,6 +62,8 @@ export interface CloudRequestError {
   code?: number;
   status?: number;
   reason?: "auth-required" | "project-stopped" | "identity-mismatch" | "invalid-input";
+  /** The Hub proved that it registered nothing for this request. */
+  delivery?: "not_sent";
 }
 /** IPC preserves error certainty; Electron's default Error serialization does not. */
 export type CloudIpcResult<T> = { ok: true; value: T } | { ok: false; error: CloudRequestError };
@@ -142,4 +141,21 @@ export interface CloudEnvironmentApi {
   disconnect(input: { connectionId: string }): Promise<void>;
   onEvent(callback: (event: CloudEnvironmentEvent) => void): () => void;
   onStatus(callback: (status: CloudConnectionStatus) => void): () => void;
+}
+
+/**
+ * What the preload exposes. Only an Error's message crosses the context
+ * bridge, so the two calls whose failure decides what happens next (was it
+ * sent, is a login needed) return their result instead of throwing.
+ */
+export type CloudEnvironmentBridge = Omit<CloudEnvironmentApi, "connect" | "request"> & {
+  connect(
+    input: Parameters<CloudEnvironmentApi["connect"]>[0],
+  ): Promise<CloudIpcResult<CloudConnection>>;
+  request(input: Parameters<CloudEnvironmentApi["request"]>[0]): Promise<CloudIpcResult<unknown>>;
+};
+
+export function cloudResult<T>(result: CloudIpcResult<T>): T {
+  if (result.ok) return result.value;
+  throw Object.assign(new Error(result.error.message), result.error);
 }

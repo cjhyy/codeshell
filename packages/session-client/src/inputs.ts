@@ -58,6 +58,18 @@ export type OptimisticInput = {
   turnId?: string;
 };
 
+/**
+ * Whether a failed submit proves that the Host registered nothing. A Host that
+ * only failed (-32000), or a reply that cannot be read (-32603), proves
+ * nothing, like a lost connection: then the receipt decides.
+ */
+export function inputNotSent(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if ("delivery" in error && error.delivery === "not_sent") return true;
+  const reply = code(error);
+  return typeof reply === "number" && reply !== -32000 && reply !== -32603;
+}
+
 /** Keep uncertain sends distinct from unsent input. No timer ever submits a command. */
 export class Inputs {
   readonly retries = new QueueRetries();
@@ -248,6 +260,17 @@ export class Inputs {
         }
       },
     };
+  }
+
+  /** Only an input whose last receipt said the Host has no record of it. */
+  withdraw(params: SessionInputKey): boolean {
+    const id = identity(params);
+    const e = this.entries.get(id);
+    if (!e || e.local || e.flight || e.seen || e.status !== "unknown" ||
+        e.result?.receipt.status !== "missing") return false;
+    this.entries.delete(id);
+    this.changed();
+    return true;
   }
 
   /** Called before a queue action leaves; the result is applied to the Host's reply. */

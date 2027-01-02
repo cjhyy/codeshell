@@ -153,8 +153,6 @@
   "packages/desktop/src/renderer/runtime/CloudProjectRuntime.ts": {
     "why": "A cloud project opened in the Desktop window; the remote runtime owns the Session.",
     "sends": {
-      "agent/run": 1,
-      "agent/cancel": 1,
       "agent/approve": 1
     }
   },

@@ -94,10 +94,13 @@ export function SessionMessages({
   target,
   trailing,
   onRetry,
+  sending,
 }: {
   target?: { sessionId: string; projectId: string };
   trailing?: React.ReactNode;
   onRetry?: (id: string) => void;
+  /** The sending window still knows the file names behind its input's upload ids. */
+  sending?: { clientMessageId: string; uploads: readonly { name: string }[] } | null;
   client: SessionClient;
   inspection?: SessionView;
   actions?: SessionMessageActions;
@@ -292,6 +295,7 @@ export function SessionMessages({
         sendEpoch={sendEpoch}
         trailing={trailing}
         onRetry={active() ? onRetry : undefined}
+        sending={sending}
       >
         {!hello ? (
           <p role="status" className="p-2 text-center text-muted-foreground">
@@ -323,9 +327,11 @@ function Feed({
   sendEpoch,
   trailing,
   onRetry,
+  sending,
 }: {
   trailing?: React.ReactNode;
   onRetry?: (id: string) => void;
+  sending?: { clientMessageId: string; uploads: readonly { name: string }[] } | null;
   state: SessionState;
   children: React.ReactNode;
   sendEpoch?: number;
@@ -487,7 +493,21 @@ function Feed({
             })}
             {state.hasNewer ? edge("newer") : !picker && <BackgroundTasks state={state} />}
             {state.optimistic.map((entry) => (
-              <Optimistic key={entry.clientMessageId} entry={entry} onRetry={onRetry} />
+              <Optimistic
+                key={entry.clientMessageId}
+                entry={
+                  sending?.clientMessageId === entry.clientMessageId && sending.uploads.length
+                    ? {
+                        ...entry,
+                        input: {
+                          ...entry.input,
+                          attachments: sending.uploads.map(({ name }) => ({ name })),
+                        },
+                      }
+                    : entry
+                }
+                onRetry={onRetry}
+              />
             ))}
             {trailing}
           </div>
