@@ -18,13 +18,6 @@ export class RunSessionMessages {
   private orders?: WorkOrderPort;
   private lead?: string;
   private messagePlan?: SessionMessagePlan;
-  // Only live reply/queue capabilities cross turns. The Host owns all dispatch decisions.
-  private channel?: TeamCoordination;
-  close() {
-    this.channel?.close();
-    this.channel = undefined;
-    this.messagePlan = undefined;
-  }
 
   control(
     manager: SessionManager,
@@ -140,7 +133,7 @@ export class RunSessionMessages {
       if (!router || !validSessionMessagePlan(state.sessionMessagePlan, sourceSessionId)) return;
       const wake = options?.trigger === "background_wake";
       const channel = state.sessionMessagePlan.group?.leadOnly
-        ? (this.channel ??= new TeamCoordination())
+        ? (options?.teamCoordination ?? new TeamCoordination())
         : undefined;
       const internal = delivery?.results.filter((item) => channel?.matches(item, sourceSessionId));
       if (internal?.length)

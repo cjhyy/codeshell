@@ -1,4 +1,4 @@
-import { TeamWithdrawal } from "../session/team-coordination.js";
+import { TeamCoordination, TeamWithdrawal } from "../session/team-coordination.js";
 import { recordSessionStop, retrySessionStop, type StopStateStore } from "../session/stop-state.js";
 import { BackgroundResultDelivery } from "../session/background-continuation.js";
 import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
@@ -265,6 +265,9 @@ export class ChatSession {
   }
   private recoverAfterStop = false;
   private cancellationGeneration = 0;
+  /** Questions and queued orders of the members this lead works with. They belong to
+   * the Session: an Engine can be replaced while a member still waits for an answer. */
+  private team = new TeamCoordination();
   private settlePromise: Promise<void> = Promise.resolve();
   private resolveSettled: (() => void) | null = null;
 
@@ -508,7 +511,7 @@ export class ChatSession {
   cancel(reason: "stop" | "shutdown" = "stop"): void {
     this.revokeBackgroundPark?.();
     this.cancellationGeneration += 1;
-    this.engine.closeTeamCoordination?.();
+    this.closeTeam();
     // Mark the in-flight turn as user-cancelled so pump()'s catch resolves it
     // as a clean aborted result rather than rejecting (→ UI Error).
     if (this.active) this.cancelledActive = true;
@@ -521,6 +524,12 @@ export class ChatSession {
       reason === "stop"
         ? recordSessionStop(this.stopState, this.id, true, this.activeRunId)
         : retrySessionStop(this.stopState, this.id, this.stopSaved);
+  }
+
+  /** Later turns start afresh. A run still ending keeps the closed one and can add nothing. */
+  private closeTeam(): void {
+    this.team.close();
+    this.team = new TeamCoordination();
   }
 
   get hostApprovalPolicy(): boolean {
@@ -966,6 +975,7 @@ export class ChatSession {
         teamWake: next.opts.teamWake,
         teamAssignment: next.opts.teamAssignment ? true : undefined,
         teamContact: next.opts.teamContact,
+        teamCoordination: this.team,
         sessionMessageOrigin: next.opts.sessionMessageOrigin,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
         onContextArchived: next.opts.onContextArchived,

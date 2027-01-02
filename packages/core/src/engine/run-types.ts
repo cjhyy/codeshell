@@ -293,6 +293,8 @@ export interface EngineRunOptions {
   /** One delivery by the team router, including follow-ups. Never a standing role or grant. */
   teamAssignment?: true;
   teamContact?: import("../session/team-coordination.js").MemberContact;
+  /** The lead Session's live questions and queued orders. They outlive this Engine. */
+  teamCoordination?: import("../session/team-coordination.js").TeamCoordination;
   /** Private Host origin of a newly materialized group member. */
   sessionMessageOrigin?: "hub";
   /**

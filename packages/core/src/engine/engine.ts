@@ -3937,10 +3937,6 @@ export class Engine {
     return this.hooks;
   }
 
-  closeTeamCoordination() {
-    this.runMessages.close();
-  }
-
   getSessionManager(): SessionManager {
     return this.sessionManager;
   }
