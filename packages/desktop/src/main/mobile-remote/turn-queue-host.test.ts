@@ -9,6 +9,7 @@ import {
 } from "@cjhyy/code-shell-server/mobile-remote";
 import { type ResidentAgentEvent } from "@cjhyy/code-shell-capability-coding/external-runtimes/legacy-rooms";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
+import { handleRoomEvent, type MobileRoomContext } from "../../host/rooms/phone-events.js";
 import type { AgentBridge } from "../agent-bridge.js";
 import { notifyRunStopRequested, onRunStopRequested } from "../run-stop-signals.js";
 import {
@@ -764,6 +765,9 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
       for (const claim of claims) await uploads[action](deviceId, claim.uploadId, claim.claimId);
     },
   } as unknown as OrchestratorCtx;
+  // Rooms are answered in the Host, next to the queue they share with it.
+  const answerRoom = (context: OrchestratorCtx, event: AuthenticatedMobileClientEvent) =>
+    handleRoomEvent(context as unknown as MobileRoomContext, event);
   // A fresh host models a Main restart: the queue's in-memory receipts are gone.
   const createHost = (roomReceipts?: RoomManager) =>
     new MobileTurnQueueHost({
@@ -796,7 +800,7 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
                 throw new Error("rooms have no Session authority");
               },
               roomMode: (roomId) => manager.effectiveMode(roomId),
-              handle: handleClientEvent,
+              handle: answerRoom,
             });
           })(),
         ),
@@ -825,7 +829,7 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
     host.observeViewer(event.viewerId, event.deviceId);
     if (!host.control(event) && !(await host.submit(event))) {
       host.before(event);
-      await handleClientEvent(ctx, event);
+      await answerRoom(ctx, event);
       host.after(event);
     }
     await dispatches.settle();

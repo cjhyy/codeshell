@@ -68,7 +68,10 @@ that touches Sessions:
   migrate its callers and delete it. Keep each entry point's own security checks.
   `bun run lint:session-entries` fails when code sends a Session control request
   from a place that `scripts/session-entry-points.json` does not list. Add an entry,
-  with its reason, only when none of the listed senders can do the job.
+  with its reason, only when none of the listed senders can do the job. It also
+  fails when a client names another protocol write, branches on another engine
+  name, or sends a write from a `catch`, a timer or a loop
+  (`scripts/session-clients.json`).
 - **Verify across clients**: send, stop, approve, queue, simultaneous operations,
   reconnect, process restart, history recovery and Runtime switching must leave
   every authorized client with the same final state.
