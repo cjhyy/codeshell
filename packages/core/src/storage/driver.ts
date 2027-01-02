@@ -69,7 +69,16 @@ export class StorageDatabase {
     this.attempt(() => this.native.exec(sql));
   }
   transaction<T>(callback: () => T): T {
-    this.exec("BEGIN IMMEDIATE");
+    try {
+      this.exec("BEGIN IMMEDIATE");
+    } catch (error) {
+      // A native file lock can fail transiently before the transaction starts.
+      // Retry only that lock acquisition once. Never replay the body or COMMIT,
+      // or extend the configured wait for SQLITE_BUSY.
+      const sql = error as { code?: string; errcode?: number };
+      if (sql?.code !== "SQLITE_IOERR_LOCK" && sql?.errcode !== 3850) throw error;
+      this.exec("BEGIN IMMEDIATE");
+    }
     try {
       const result = callback();
       if (result instanceof Promise) throw new Error("SQLite transactions must be synchronous");

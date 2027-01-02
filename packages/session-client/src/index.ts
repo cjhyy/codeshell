@@ -26,8 +26,9 @@ import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import { address, type History, turnOrder } from "./history.js";
 import type { QueueAction, QueueSnapshot } from "./queue.js";
 import { RevokedSessions } from "./revoked.js";
+export { sessionStopTarget } from "./stop.js";
+export { sessionApproval, approvalRouteKey, approvalMatchesRoute, type ApprovalRoute, type SessionApprovalAnswer } from "./approvals.js";
 import { TeamRuns, type KnownTeamRun } from "./team-run.js";
-export { sessionApproval, type SessionApprovalAnswer } from "./approvals.js";
 export { TeamRunWatch, type KnownTeamRun } from "./team-run.js";
 export {
   memberDelivery,

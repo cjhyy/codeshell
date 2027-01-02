@@ -179,6 +179,15 @@ test("a Stop bound to a run ends the whole Session only while that run is curren
   expect(fixture.runs).toHaveLength(2);
 });
 
+test("a Stop delivered after the run ended cannot pause the idle Session", async () => {
+  const client = connect(managerFixture());
+  client.run(1, "session", "first");
+  await client.reply(1);
+  client.send(2, "agent/cancel", { sessionId: "session", expectedRunId: "run-1" });
+  expect((await client.reply(2)).result).toEqual({ ok: true, stopped: false });
+  expect(client.sent.some((message) => message.method === "host/scopedRunStopped")).toBe(false);
+});
+
 test("a Stop bound to an ended run cannot cancel a run still being prepared", async () => {
   const fixture = managerFixture();
   const client = connect(fixture);

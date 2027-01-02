@@ -93,6 +93,14 @@ export interface ShellBusinessOperations
     input: import("../main/desktop-host/session-run-admission.js").RunAdmissionRequest;
     result: import("@cjhyy/code-shell-host/session-v2").RunAdmission;
   };
+  "session/confirmPermission": {
+    input: {
+      sessionId: string;
+      admission: import("@cjhyy/code-shell-host/session-v2").RunAdmission;
+      mode: import("@cjhyy/code-shell-core").MobileRemotePermissionMode;
+    };
+    result: void;
+  };
   "session/assertRunAdmission": {
     input: {
       request: import("../main/desktop-host/session-run-admission.js").RunAdmissionRequest;

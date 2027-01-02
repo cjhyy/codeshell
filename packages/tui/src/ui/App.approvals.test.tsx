@@ -13,6 +13,8 @@ let request: Parameters<LocalSession["onApprovalRequest"]>[0];
 let resolve: Parameters<LocalSession["onApprovalResolved"]>[0];
 let h: ReturnType<typeof mount>;
 let finish: () => void;
+let decision: Promise<void> | undefined;
+let stream: Parameters<LocalSession["onStreamEvent"]>[0];
 const calls: unknown[][] = [];
 const tasks: string[] = [];
 const env = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -54,7 +56,7 @@ beforeEach(async () => {
   env.IS_REACT_ACT_ENVIRONMENT = true;
   calls.length = tasks.length = 0;
   const client = {
-    onStreamEvent() {},
+    onStreamEvent(handler: typeof stream) { stream = handler; },
     offStreamEvent() {},
     offApprovalRequest() {},
     offApprovalResolved() {},
@@ -70,9 +72,13 @@ beforeEach(async () => {
     async cancel() {},
     async approve(...args: unknown[]) {
       calls.push(args);
+      await decision;
     },
     run(input: { task: string }, _sid: string, onResponse: () => void) {
       tasks.push(input.task);
+      stream({ sessionId: sid, event: {
+        type: "session_started", sessionId: sid, runId: "run-" + tasks.length, promptTokens: 0,
+      } });
       return new Promise((done) => {
         finish = () => {
           onResponse();
@@ -117,6 +123,28 @@ test("typing into chat cannot approve an arriving tool request", async () => {
   await key(down);
   await key("\r");
   expect(calls).toEqual([[sid, "A", { approved: true, always: false, scope: "once" }]]);
+});
+
+test("a decision stays locked until confirmation, then a refusal permits a fresh selection", async () => {
+  const pending = Promise.withResolvers<void>();
+  decision = pending.promise;
+  try {
+    await prompt("held");
+    await key(down);
+    await key("\r");
+    await key("\r");
+    expect(calls).toHaveLength(1);
+    expect(screen()).toContain("Waiting for Host confirmation");
+    await interact(() => pending.reject(Error("Delivery rejected")));
+    expect(screen()).toContain("echo held");
+    decision = undefined;
+    await key(down);
+    await key("\r");
+    expect(calls).toHaveLength(2);
+    expect(screen()).not.toContain("echo held");
+  } finally {
+    decision = undefined;
+  }
 });
 
 test("parallel requests retain order and each requires a fresh selection", async () => {

@@ -467,6 +467,14 @@ export class MobileExternalRuntimeCommands {
     }
   }
 
+  /** A lifetime for joining the same in-flight stop, never a command grant. */
+  stopScope(viewer: string, device: string, sessionId: string) {
+    const selected = this.selections.get(viewer);
+    if (!selected || selected.sessionId !== sessionId || selected.deviceId !== device ||
+        !this.deps.authenticated(viewer, device)) throw Error("Session selection unavailable");
+    return selected.lifetime.signal;
+  }
+
   /** Capture a selected tab without starting a runtime or granting a new producer. */
   captureSelectedAuthority(viewer: string, device: string, sessionId: string) {
     const selection = this.selections.get(viewer);
@@ -1352,10 +1360,10 @@ export class MobileExternalRuntimeCommands {
     device: string | undefined,
     sessionId: string,
     expectedRunId?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const captured = await this.authorize(viewer, device, sessionId, { bindOwner: "current" });
     const run = this.deps.mirror.captureActiveRun(sessionId, captured.owner);
-    if (!run || (expectedRunId !== undefined && run.runId !== expectedRunId)) return;
+    if (!run || (expectedRunId !== undefined && run.runId !== expectedRunId)) return false;
     const final = await this.authorize(viewer, device, sessionId, { bindOwner: "current" });
     if (
       final.selection !== captured.selection ||
@@ -1365,5 +1373,6 @@ export class MobileExternalRuntimeCommands {
       throw new Error("External cancel authority changed");
     final.authority.assertCurrent();
     await captured.control.interrupt(sessionId, captured.owner, run);
+    return true;
   }
 }

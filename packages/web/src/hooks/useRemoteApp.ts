@@ -39,7 +39,8 @@ import {
   type CcRoomOpenRequest,
   type CcRoomSettingSelection,
 } from "./ccRoomSettingsRequests.js";
-import { sessionApproval } from "../session/client.js";
+import { sessionPermission } from "./sessionModel.js";
+import { sessionApproval, sessionStopTarget } from "../session/client.js";
 import { localDeadline } from "../remote-deadline.js";
 import {
   useCallback,
@@ -206,11 +207,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const [relayRefresh, setRelayRefresh] = useState(0);
   const approvalsRef = useRef(approvals);
   approvalsRef.current = approvals;
-  const submittingAsyncApprovalsRef = useRef(new Set<string>());
-  /** Synchronous approvals whose card was consumed on send. A correlated
-   *  delivery error asks Main to replay them if Core still holds the request. */
-  const submittedApprovalsRef = useRef(new Set<string>());
-  const retiredApprovalsRef = useRef(new Set<string>());
   const settledApprovalRoutesRef = useRef(new Set<string>());
   // A group lookup and the live worker can publish the same question in
   // either order. Keep the confirmed deadline removal for that route only.
@@ -222,6 +218,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const keepWaitingRef = useRef(
     new Map<string, { route: string; resolve: () => void; reject: (error: Error) => void }>(),
   );
+  const pendingStop = useRef<{
+    sessionId: string;
+    expectedRunId: string;
+    requestId: string;
+    timer: ReturnType<typeof setTimeout>;
+  } | undefined>(undefined);
+  useEffect(() => () => clearTimeout(pendingStop.current?.timer), []);
   const requestActiveResyncRef = useRef<() => void>(() => undefined);
   // The SELECTED project (one-true-source for "what am I looking at"), distinct
   // from activeSessionCwd which is derived from the bound session. Drives session
@@ -531,6 +534,15 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     void sessionReads.refreshCatalog();
   }, [sessionReads]);
 
+  const updateApproval = useCallback((target: ApprovalRoute, change: Partial<PendingApproval>) => {
+    const apply = (rows: PendingApproval[]) => rows.map((a) =>
+      approvalMatchesRoute(a, target) ? { ...a, ...change } : a,
+    );
+    // Update the ref before sending. React may batch two presses in one tick.
+    approvalsRef.current = apply(approvalsRef.current);
+    setApprovals(apply);
+  }, []);
+
   const clearApproval = useCallback(
     (requestId: string, route?: ApprovalRoute) => {
       const target = route ?? { requestId };
@@ -545,14 +557,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       if (route?.sessionId) settledApprovalRoutesRef.current.add(approvalRouteKey(route));
       for (const approval of matching)
         settledApprovalRoutesRef.current.add(approvalRouteKey(approval));
-      if (
-        !route ||
-        matching.length ||
-        !approvalsRef.current.some((a) => a.requestId === requestId)
-      ) {
-        submittingAsyncApprovalsRef.current.delete(requestId);
-        submittedApprovalsRef.current.delete(requestId);
-      }
       approvalsRef.current = approvalsRef.current.filter(
         (approval) => !approvalMatchesRoute(approval, target),
       );
@@ -621,7 +625,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     const key = approvalRouteKey(a);
     const waiting = keepWaitingRef.current.get(a.requestId);
     if (a.expiresAt === undefined && waiting?.route === key) waiting.resolve();
-    if (retiredApprovalsRef.current.has(a.requestId)) return;
     if (settledApprovalRoutesRef.current.has(key)) return;
     if (a.sessionId && a.connectionId && a.generation !== undefined && a.skippable) {
       if (a.keepWaitable && keptQuestions.has(key)) return;
@@ -669,6 +672,22 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       );
     });
   }, [approvalBadges, keptQuestions]);
+
+  // A lost acknowledgement must not strand a connected viewer. Re-select
+  // once for a fresh list of authorized requests, never resend the decision.
+  const submittedKey = JSON.stringify(approvals.filter(a => a.submitted && !a.offline).map(approvalRouteKey));
+  useEffect(() => {
+    if (submittedKey === "[]") return;
+    const timer = setTimeout(() => {
+      for (const a of approvalsRef.current) {
+        if (!a.submitted || a.offline) continue;
+        updateApproval(a, { offline: true });
+        if (a.relayedBy) setRelayRefresh(n => n + 1);
+      }
+      requestActiveResyncRef.current();
+    }, 12_000);
+    return () => clearTimeout(timer);
+  }, [submittedKey, updateApproval]);
 
   const beginSessionRead = useWorkSessionSelection({
     sessionReads,
@@ -1209,11 +1228,28 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             event.sessionId === boundSessionRef.current
           ) {
             if (event.sessionId === boundSessionRef.current) setComposerSync((n) => n + 1);
-            if (changingComposer.current) break;
+            if (changingComposer.current ||
+                sessionPermission(sessionReads.getSnapshot(), boundSessionRef.current)) break;
             permissionModeRef.current = event.mode;
             setPermissionModeState(event.mode);
           }
           break;
+        case "run.stopResult": {
+          const stop = pendingStop.current;
+          if (!stop || event.requestId !== stop.requestId || event.sessionId !== stop.sessionId ||
+              event.expectedRunId !== stop.expectedRunId) break;
+          clearTimeout(stop.timer);
+          pendingStop.current = undefined;
+          if (boundSessionRef.current !== stop.sessionId) break;
+          const turn = sessionReads.getSnapshot().selection?.session?.turns.at(-1);
+          if (turn && (turn.turnId !== stop.expectedRunId || turn.status !== "inProgress")) break;
+          if (event.status !== "accepted") {
+            notifyLocal(setNotice, event.status === "stale" ? "mobile.notice.stopStale"
+              : event.status === "rejected" ? "mobile.notice.stopRejected" : "mobile.notice.stopUnconfirmed");
+            void sessionReads.refresh(true);
+          }
+          break;
+        }
         case "approval.resolved":
           clearApproval(event.approvalId, { ...event, requestId: event.approvalId });
           break;
@@ -1320,12 +1356,19 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             break;
           }
           if (event.approvalId) {
-            submittingAsyncApprovalsRef.current.delete(event.approvalId);
-            // The decision did not reach Core. The request may still be
-            // pending there; an authoritative resync replays its card.
-            if (submittedApprovalsRef.current.delete(event.approvalId)) {
-              // The lead's own resync cannot replay another producer's card.
-              if (relayChat.current) setRelayRefresh(n => n + 1);
+            const route = event.approvalRoute;
+            const current = approvalsRef.current.find((a) =>
+              !a.roomId && a.submitted && a.requestId === event.approvalId &&
+              (!route || approvalMatchesRoute(a, { ...route, requestId: event.approvalId! })),
+            );
+            if (!current) break;
+            if (route?.status === "stale") clearApproval(current.requestId, current);
+            else if (!route && current.asynchronous && !current.connectionId && current.generation === undefined)
+              updateApproval(current, { submitted: undefined, error: event.message });
+            else {
+              // Only the Host replay can make an uncertain card answerable again.
+              updateApproval(current, { offline: true, error: event.message });
+              if (current.relayedBy) setRelayRefresh(n => n + 1);
               requestActiveResyncRef.current();
             }
           }
@@ -1462,6 +1505,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       beginSessionRead,
       sessionReads,
       clearApproval,
+      updateApproval,
       enterRoom,
       clearLocalNotice,
       clearUncertain,
@@ -1608,6 +1652,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   // Decides which cards kept through a disconnect still wait. `pending` is
   // dropped with each connection, so a present one was read on the current one.
   // Only the open Session is read; a card of any other cannot be confirmed.
+  const storedMode = sessionPermission(workRead, activeSessionId);
+  useLayoutEffect(() => {
+    if (!storedMode || activeRoomIdRef.current || activeSessionId !== boundSessionRef.current) return;
+    permissionModeRef.current = storedMode;
+    setPermissionModeState(storedMode);
+  }, [activeSessionId, storedMode]);
   const readSelection = workRead.selection;
   const readSession = readSelection?.phase === "ready" ? readSelection.session : undefined;
   const waiting = readSession?.syncing ? undefined : readSession?.pending;
@@ -1625,7 +1675,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             if (!a.offline) return [a];
             if (!openSession || (a.sessionId && a.sessionId !== openSession)) return [];
             if (!ids) return [a];
-            return ids.has(a.requestId) ? [{ ...a, offline: undefined }] : [];
+            if (!ids.has(a.requestId)) return [];
+            // A summary has only the request id. Wait for the producer's
+            // full route before enabling a generation-bound or submitted card.
+            return a.submitted || a.connectionId || a.generation !== undefined
+              ? [a] : [{ ...a, offline: undefined }];
           })
         : prev,
     );
@@ -1786,11 +1840,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       setCcModeRequest(undefined);
     }
     if (failSessionCreation()) notifyLocal(setNotice, "mobile.notice.createInterrupted");
+    clearTimeout(pendingStop.current?.timer);
+    pendingStop.current = undefined;
     approvalBadges.disconnect(); // offline, nothing proves what still waits
     setLoadingKey("sessionHistory", false);
     setLoadingKey("roomOpening", false);
-    submittingAsyncApprovalsRef.current.clear();
-    submittedApprovalsRef.current.clear();
     // An offline tab may miss another device's resolution. Keep the open
     // Session's cards on screen, but without authority: only the Host's replay
     // or its list of waiting requests on the next connection restores that.
@@ -2114,13 +2168,34 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     }
     // Name the turn on screen, so a late Stop cannot end the one after it.
     const { selection } = sessionReads.getSnapshot();
-    const turn =
-      selection?.sessionId === boundSessionRef.current ? selection?.session?.turns.at(-1) : undefined;
-    socket.send({
-      type: "run.stop",
-      sessionId: boundSessionRef.current,
-      ...(turn?.status === "inProgress" && { expectedRunId: turn.turnId }),
-    });
+    const target = sessionStopTarget(
+      boundSessionRef.current, selection?.sessionId,
+      selection?.phase === "ready" ? selection.session?.turns.at(-1) : undefined,
+    );
+    const refresh = () => {
+      notifyLocal(setNotice, "mobile.notice.stopUnconfirmed");
+      void sessionReads.refresh(true);
+    };
+    if (!target) return refresh();
+    const prior = pendingStop.current;
+    if (prior?.sessionId === target.sessionId && prior.expectedRunId === target.expectedRunId) return;
+    clearTimeout(prior?.timer);
+    const requestId = newRequestId();
+    pendingStop.current = {
+      ...target, requestId,
+      timer: setTimeout(() => {
+        if (pendingStop.current?.requestId !== requestId) return;
+        pendingStop.current = undefined;
+        const last = sessionReads.getSnapshot().selection?.session?.turns.at(-1);
+        if (boundSessionRef.current === target.sessionId && last?.turnId === target.expectedRunId &&
+            last.status === "inProgress") refresh();
+      }, 12_000),
+    };
+    if (!socket.send({ type: "run.stop", ...target, requestId })) {
+      clearTimeout(pendingStop.current.timer);
+      pendingStop.current = undefined;
+      refresh();
+    }
   }, [socket, sessionReads]);
 
   // The shared directory already walks every authorized page.
@@ -2415,37 +2490,23 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       },
     ) => {
       const a = approvalsRef.current.find((p) => p.requestId === requestId);
-      // Dedup at the source: if this approval is already gone from the ref it was
-      // already responded to (rapid double-tap before setApprovals flushes / the
-      // card unmounts). Sending again would violate the approve-once invariant.
-      if (!a || a.offline || retiredApprovalsRef.current.has(requestId)) return;
+      if (!a || a.roomId || a.offline || a.submitted) return;
       if (a.expiresAt !== undefined && a.expiresAt <= Date.now()) {
         clearApproval(requestId, a);
         return;
       }
-      if (a.asynchronous && submittingAsyncApprovalsRef.current.has(requestId)) return;
+      updateApproval(a, { submitted: true, error: undefined });
       const sent = socket.send({ relay: a.relayedBy, ...sessionApproval(a, {
         ...opts, approved: decision === "approve",
       }).paired() });
-      if (!sent) return;
-      if (a.asynchronous) {
-        // Keep the card until the worker accepts this late answer. A rejected
-        // delivery unlocks it for retry without losing the user's question.
-        submittingAsyncApprovalsRef.current.add(requestId);
-        return;
-      }
-      submittedApprovalsRef.current.add(requestId);
-      // Update the ref synchronously too so a second tap in the same tick (before
-      // the async setApprovals commits) sees it gone and no-ops above.
-      approvalsRef.current = approvalsRef.current.filter((p) => p.requestId !== requestId);
-      setApprovals((prev) => prev.filter((p) => p.requestId !== requestId));
+      if (!sent) updateApproval(a, { submitted: undefined });
     },
-    [socket, clearApproval],
+    [socket, clearApproval, updateApproval],
   );
   const keepWaitingApproval = useCallback(
     (requestId: string): Promise<void> => {
       const a = approvalsRef.current.find((p) => p.requestId === requestId);
-      if (!a?.keepWaitable || a.offline || a.expiresAt === undefined || a.expiresAt <= Date.now())
+      if (!a?.keepWaitable || a.submitted || a.offline || a.expiresAt === undefined || a.expiresAt <= Date.now())
         return Promise.resolve();
       return new Promise<void>((resolve, reject) => {
         const pending = keepWaitingRef.current;
@@ -2692,6 +2753,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         if (boundSessionRef.current !== target.id || activeRoomIdRef.current) return;
         permissionModeRef.current = mode;
         setPermissionModeState(mode);
+        void sessionReads.refreshCatalog();
       } else if (activeRoomIdRef.current === target.id) {
         setRooms((prev) =>
           prev.map((room) =>

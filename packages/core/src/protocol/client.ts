@@ -260,8 +260,12 @@ export class AgentClient {
    * Multi-session form: cancel(sessionId, reason?)
    * Legacy form:        cancel(reason?)
    */
-  async cancel(sessionId?: string, reason?: string): Promise<void> {
-    await this.request(Methods.Cancel, { sessionId, reason } as Record<string, unknown>);
+  async cancel(sessionId?: string, reason?: string, expectedRunId?: string): Promise<void> {
+    const reply = await this.request(Methods.Cancel, {
+      sessionId, reason, ...(expectedRunId !== undefined && { expectedRunId }),
+    }) as { ok?: boolean; stopped?: boolean } | undefined;
+    if (expectedRunId !== undefined && (reply?.ok !== true || reply.stopped !== true))
+      throw Error(reply?.stopped === false ? "Turn ended or changed" : "Stop was not confirmed");
   }
 
   async forkSession(params: ForkSessionParams): Promise<ForkSessionResult> {

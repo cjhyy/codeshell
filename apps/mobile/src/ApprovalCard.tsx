@@ -65,7 +65,7 @@ function RequestCard({
   const deadline = approval.expiresAt;
   const now = useNow(deadline);
   const remainingMs = deadline === undefined ? undefined : deadline - now;
-  const editable = online && !approval.offline && (remainingMs === undefined || remainingMs > 0);
+  const editable = online && !approval.offline && !approval.submitted && (remainingMs === undefined || remainingMs > 0);
   const canKeepWaiting = approval.keepWaitable && !approval.roomId && keepWaiting;
   const oneTimeOnly = approval.purpose === "room-permission-mode";
   const [expanded, setExpanded] = useState(false);
@@ -151,6 +151,7 @@ function RequestCard({
           <Text style={{ color: RISK_COLOR[risk], fontSize: 12 }}>{t(RISK_LABEL[risk])}</Text>
         ) : null}
       </View>
+      {approval.submitted ? <Text style={ui.muted}>{t("approvalSubmitted")}</Text> : null}
       {approval.summary ? (
         <Text style={[ui.text, { marginTop: 6 }]} selectable>
           {approval.summary}

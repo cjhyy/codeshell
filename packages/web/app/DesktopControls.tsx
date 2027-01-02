@@ -138,13 +138,19 @@ export function DesktopChatControls({
   const sessionRunning =
     app.chat.run === "running" ||
     (!inRoom && remoteSessionRunning(app.workSessionRead, app.activeSessionId));
-  const nativeBlocked = externalRuntime && sessionRunning;
+  const selected = app.workSessionRead.selection;
+  const registered = !inRoom && selected?.phase === "ready" && selected.sessionId === app.activeSessionId;
+  const proposal = registered && app.composerApproval?.target.kind === "work" &&
+    app.composerApproval.target.id === app.activeSessionId ? app.composerApproval : undefined;
+  const nativeBlocked = registered
+    ? !proposal || busy || sessionRunning || app.status !== "online" || !!app.composerChanging
+    : externalRuntime && sessionRunning;
   const hint = inRoom
     ? blocked ||
       (!app.setCcRoomPermissionMode ? "更新电脑端后可调整权限。" : "切换后从下一条消息开始生效。")
-    : externalRuntime
-      ? "下次发送生效；运行中变更需先停止。"
-      : "下次发送生效。";
+    : app.composerChanging ? "正在等待电脑确认。"
+      : registered && !proposal ? "当前无法更改权限，请检查会话状态和电脑授权。"
+      : externalRuntime ? "下次发送生效；运行中变更需先停止。" : "下次发送生效。";
   const freshConversation =
     !inRoom &&
     projectId !== undefined &&
@@ -161,11 +167,11 @@ export function DesktopChatControls({
         searchable={false}
         closeLabel="关闭权限选择"
         placeholder="读取中…"
-        choices={permissionsFor(inRoom ? room?.kind : activeSession?.provider)}
+        choices={proposal?.options ?? permissionsFor(inRoom ? room?.kind : activeSession?.provider)}
         descriptionId={hintId}
         status={hint}
         title={hint}
-        value={inRoom ? (room?.permissionMode ?? "") : app.permissionMode}
+        value={inRoom ? (room?.permissionMode ?? "") : (proposal?.current ?? app.permissionMode)}
         disabled={inRoom ? !roomSwitchable : nativeBlocked}
         onChange={(value) => {
           const mode = value as MobileRemotePermissionMode;
@@ -186,7 +192,8 @@ export function DesktopChatControls({
             !window.confirm("切换后将自动批准工具操作。确定跳过权限确认吗？")
           )
             return;
-          app.setPermissionMode(mode);
+          if (proposal) proposal.request(mode);
+          else if (!registered) app.setPermissionMode(mode);
         }}
       />
       <span
@@ -545,11 +552,17 @@ function CcModeDialog({
 }
 
 export function DesktopApproval({ approval, app }: { approval: PendingApproval; app: RemoteApp }) {
+  const { translate } = useWorkbenchLanguage();
   if (approval.roomId && approval.questions && approval.questions.length > 1)
     return <DesktopAskQuestions approval={approval} app={app} />;
   // Kept from before a disconnect: readable, but not answerable until confirmed.
-  const shown = approval.offline ? { ...app, status: "offline" as const } : app;
-  return <DesktopApprovalCard key={approvalRouteKey(approval)} approval={approval} app={shown} />;
+  const shown = approval.offline || approval.submitted ? { ...app, status: "offline" as const } : app;
+  return (
+    <>
+      {approval.submitted && <div role="status">{translate("approvalSubmitted")}</div>}
+      <DesktopApprovalCard key={approvalRouteKey(approval)} approval={approval} app={shown} />
+    </>
+  );
 }
 
 /** A model question's live countdown with 一直等; other requests show a fixed deadline. */

@@ -5,7 +5,6 @@ import { assertGoalContinuation, type GoalConfig } from "../goal/lifecycle.js";
 import { continuedTurnOpts, type AdmitBackgroundRun } from "./background-result-wakeup.js";
 import type { ChatSession } from "./chat-session.js";
 import type { ChatSessionManager } from "./chat-session-manager.js";
-import { hasPendingRunStarts } from "./run-start-claims.js";
 import type { Transport } from "./transport.js";
 import {
   ErrorCodes,
@@ -72,11 +71,10 @@ interface SteerHost extends RunControlHost {
   legacyEngine: Engine | null;
 }
 
-/** Another run is current or being prepared, so a Stop for `runId` came too late. */
+/** Even an idle Session may have a Goal or pending work that outlives this turn. */
 function replacedRun(manager: ChatSessionManager, sessionId: string, runId: string): boolean {
   const session = manager.get(sessionId);
-  if (session?.isBusy()) return session.activeRunId !== runId;
-  return hasPendingRunStarts(manager, sessionId);
+  return !session?.isBusy() || session.activeRunId !== runId;
 }
 
 function stopWarning(saved?: boolean | void) {

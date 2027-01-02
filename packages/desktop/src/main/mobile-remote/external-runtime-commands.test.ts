@@ -653,9 +653,9 @@ test("a phone Stop cannot substitute the active external run for the one on scre
   const f = harness();
   await f.select();
   f.changeRun();
-  await f.commands.stop("tab", "phone", "external", "run-a");
+  expect(await f.commands.stop("tab", "phone", "external", "run-a")).toBe(false);
   expect(f.cancelled()).toBe(0);
-  await f.commands.stop("tab", "phone", "external", "run-b");
+  expect(await f.commands.stop("tab", "phone", "external", "run-b")).toBe(true);
   expect(f.cancelled()).toBe(1);
 });
 

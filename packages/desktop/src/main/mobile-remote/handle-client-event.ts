@@ -82,6 +82,9 @@ export interface MobileDeviceState {
 /** Narrow facade over the orchestrator state used by the three domain handlers. */
 export interface OrchestratorCtx extends SessionInputDispatchContext {
   canChangeComposerMode?(sessionId: string, cwd: string, mainRoot?: string): boolean;
+  commitComposerMode?(
+    input: import("../../shared/shell-business-contracts.js").ShellBusinessOperations["session/confirmPermission"]["input"],
+  ): Promise<void>;
   confirmComposerMode?(sessionId: string, cwd: string, mode: PermissionMode): Promise<boolean>;
   /** Mimi's own Session: the phone may view it but never run, stop or reconfigure it. */
   isMimiSession?(sessionId: string): boolean;
@@ -720,6 +723,17 @@ export async function handleClientEvent(
   };
   if (event.type === "approval.respond") {
     const selectedSessionId = resolveSessionId(event.sessionId);
+    const failed = (status: "stale" | "rejected" | "unknown", message: string) => {
+      const error: MobileServerEvent = {
+        type: "error", approvalId: event.approvalId, message,
+        approvalRoute: {
+          sessionId: selectedSessionId, connectionId: event.connectionId,
+          generation: event.generation, status,
+        },
+      };
+      if (event.viewerId) ctx.remote.sendToViewer(event.viewerId, error);
+      else reply(error);
+    };
     if (!event.relay && ctx.externalCommands?.isExternal(selectedSessionId, event.viewerId)) {
       try {
         const settled = await ctx.externalCommands.respondApproval(
@@ -736,14 +750,9 @@ export async function handleClientEvent(
           },
           phoneVia(ctx.approvalLog, deviceId),
         );
-        if (!settled) throw new Error("审批已结束，或不属于当前会话。");
+        if (!settled) failed("stale", "审批已结束，或不属于当前会话。");
       } catch (error) {
-        if (event.viewerId)
-          ctx.remote.sendToViewer(event.viewerId, {
-            type: "error",
-            approvalId: event.approvalId,
-            message: error instanceof Error ? error.message : "审批未提交。",
-          });
+        failed("unknown", error instanceof Error ? error.message : "审批未提交。");
       }
       return;
     }
@@ -757,7 +766,7 @@ export async function handleClientEvent(
       (event.connectionId !== undefined && event.connectionId !== pending.connectionId) ||
       (event.generation !== undefined && event.generation !== pending.generation)
     ) {
-      reply({ type: "error", approvalId: event.approvalId, message: STALE_APPROVAL_MESSAGE });
+      failed("stale", STALE_APPROVAL_MESSAGE);
       return;
     }
     // Build the same ApprovalResult branch the renderer's preload assembles:
@@ -793,11 +802,11 @@ export async function handleClientEvent(
       // Our copy outlived the worker's request: retire it on every surface so
       // no phone or window keeps a card nobody can answer.
       await ctx.broadcastApprovalResolved(route);
-      reply({ type: "error", approvalId: event.approvalId, message: STALE_APPROVAL_MESSAGE });
+      failed("stale", STALE_APPROVAL_MESSAGE);
       return;
     }
     if (!result.ok) {
-      reply({ type: "error", approvalId: event.approvalId, message: result.message });
+      failed(result.code === undefined ? "unknown" : "rejected", result.message);
       return;
     }
     logPhoneDecision(ctx.approvalLog, deviceId, {
@@ -854,14 +863,18 @@ export async function handleClientEvent(
     const sessionId = resolveSessionId(event.sessionId);
     // Scoped stops are fenced by the confirmed worker or runtime stop signal.
     if (event.expectedRunId === undefined) cancelMobileRunAdmissions(ctx.remote, sessionId);
-    try {
-      await mobileSessionControls(ctx, bridge, injectAndAwaitResult, sessionId, event.viewerId, deviceId)
-        .run({ kind: "stop", expectedRunId: event.expectedRunId });
-    } catch {
-      if (event.viewerId)
-        ctx.remote.sendToViewer(event.viewerId, {
-          type: "error", message: "External cancel authority unavailable",
-        });
+    const status = await mobileSessionControls(
+      ctx, bridge, injectAndAwaitResult, sessionId, event.viewerId, deviceId,
+    ).stop(event.expectedRunId).catch(() => "rejected" as const);
+    if (event.viewerId && event.requestId && event.expectedRunId) {
+      ctx.remote.sendToViewer(event.viewerId, {
+        type: "run.stopResult", sessionId, expectedRunId: event.expectedRunId,
+        requestId: event.requestId, status,
+      });
+    } else if (event.viewerId && (status === "rejected" || status === "unknown")) {
+      ctx.remote.sendToViewer(event.viewerId, {
+        type: "error", message: "External cancel authority unavailable",
+      });
     }
     return;
   }

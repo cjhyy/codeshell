@@ -54,6 +54,9 @@ export function nativeSessionCapabilities(): SessionRuntimeCapabilities {
 /** One reservation ledger per Host. Keep decisions, never prompts or attachment bytes.
  * Queue storage remains with the existing transports until the queue migration. */
 export class SessionRuntime {
+  // A selection is an authenticated, revocable lifetime. Collapse duplicate
+  // gestures only while its one physical stop is outstanding.
+  private readonly stops = new WeakMap<AbortSignal, Map<string, Promise<SessionControlResult>>>();
   private readonly appends = new Map<string, {
     sessionId: string;
     turnId: string;
@@ -83,7 +86,23 @@ export class SessionRuntime {
     sessionId: string,
     adapter: Controls<T> | Omit<SessionRuntimeAdapter<T>, "send">,
     action: SessionControl,
+    selection?: AbortSignal,
   ): Promise<SessionControlResult> {
+    if (action.kind === "stop" && action.expectedRunId && selection) {
+      if (selection.aborted) return { kind: "unsupported" };
+      const key = JSON.stringify([sessionId, action.expectedRunId, !!action.keepGoal]);
+      const pending = this.stops.get(selection) ?? new Map<string, Promise<SessionControlResult>>();
+      const prior = pending.get(key);
+      if (prior) return prior;
+      const result = adapter.control(action);
+      this.stops.set(selection, pending);
+      pending.set(key, result);
+      try {
+        return await result;
+      } finally {
+        pending.delete(key);
+      }
+    }
     if (action.kind !== "append") {
       if (action.kind.startsWith("goal") && !adapter.capabilities.goal)
         return { kind: "unsupported" };

@@ -223,7 +223,7 @@ test("私有存储线程的设置与元数据写入核验登记和主根，按�
     const key = (operationId: string) => ({ hostId, sessionId, operationId });
     const access = { principal: "desktop:fixture", rootIds: [f.rootId], cwd: f.main };
     const record = (rootIds = [f.rootId]) =>
-      db.request<{ directoryVersion: number }>("session-v2/sessionRecord", [
+      db.request<{ directoryVersion: number; revision: string }>("session-v2/sessionRecord", [
         { hostId, sessionId },
         rootIds,
         f.main,
@@ -257,6 +257,10 @@ test("私有存储线程的设置与元数据写入核验登记和主根，按�
       changed: false,
       replayed: true,
     });
+    // Another device changed the row while the computer was confirming.
+    expect(await db.request("session-v2/updateSettings", [
+      key("late-confirm"), { permission: "bypassPermissions" }, access, before!.revision,
+    ])).toEqual({ kind: "changed" });
     expect(
       await db.request("session-v2/updateSettings", [key("op"), { model: null }, access]),
     ).toEqual({ kind: "conflict" });

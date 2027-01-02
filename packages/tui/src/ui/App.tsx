@@ -99,7 +99,6 @@ import {
   renderEntry,
   shouldAppendThinkingDeltaToMainFeed,
   shouldApplyGoalUpdateEvent,
-  shouldSuppressCancelledMainStreamEvent,
   shouldTraceStreamEvent,
   streamDiagnosticsEnabled,
 } from "./app-helpers.js";
@@ -460,12 +459,7 @@ export function App({
   const runStartRef = useRunStart(isQueryActive, hasRunningBgAgents);
   const [streamMode, setStreamMode] = useState<"responding" | "tool-use" | "thinking">("thinking");
   const [thinkingContent, setThinkingContent] = useState<string | null>(null);
-  // Optimistic-cancel guard — set true on ESC so the in-flight `await
-  // client.run()` resolution (which can arrive 1–7s later, after the LLM
-  // SDK tears down its socket) does NOT push a duplicate "aborted" /
-  // turn-duration / status entry into chat. Cleared at the top of each new
-  // submit.
-  const cancelledRef = useRef(false);
+  const activeTurn = useRef<{ sessionId: string; runId: string; stopping?: boolean } | null>(null);
   /** Monotonic cancellation fence captured independently by each local run. */
   const cancellationEpochRef = useRef(0);
   /** Local Run whose transport response has not been parsed yet. */
@@ -474,11 +468,6 @@ export function App({
     controller: AbortController;
     historyId?: string;
   } | null>(null);
-  /** Cancelled local requests whose late stream may still precede their response. */
-  const cancelledLocalRunTokensRef = useRef(new Set<number>());
-  /** External run cancelled optimistically but not yet at its turn_complete boundary. */
-  const cancelledExternalRunPendingRef = useRef(false);
-
   // P1.6: Transcript mode — toggle between prompt and read-only transcript view
   const [screen, setScreen] = useState<"prompt" | "transcript">("prompt");
   // Wait until the current modal, dock or transcript releases the keyboard.
@@ -762,7 +751,6 @@ export function App({
     (event: StreamEvent, sourceSessionId?: string) => {
       const agentId = (event as any).agentId as string | undefined;
       recordStreamEvent(event.type, agentId);
-      if (shouldSuppressCancelledMainStreamEvent(cancelledRef.current, event)) return;
       // session_started carries the authoritative sid; use it directly so the
       // record lands in the correct dir even before sidRef has caught up.
       const eventSid = event.type === "session_started" ? event.sessionId : sidRef.current;
@@ -784,12 +772,8 @@ export function App({
           // Goal Resume and background wakeups are server-driven turns rather
           // than client.run promises. Reflect them in the same guard so input,
           // Steer routing and ESC cancel semantics stay identical.
-          // A pending local Run owns its own session_started even if ESC already
-          // released the UI guard. Its exact response clears this ref before a
-          // queued external session_started can be parsed.
-          if (localRunRef.current === null && queryGuard.startExternal() !== null) {
-            cancelledRef.current = false;
-          }
+          activeTurn.current = event.runId ? { sessionId: event.sessionId, runId: event.runId } : null;
+          if (localRunRef.current === null) queryGuard.startExternal();
           // Engine only sends promptTokens > 0 on the first turn of a sid
           // (cold start / cross-process resume). On subsequent turns it sends
           // 0 to avoid clobbering the accurate value we already have from the
@@ -805,7 +789,23 @@ export function App({
           break;
 
         case "turn_complete":
-          if (agentId === undefined) streamAttemptRef.current.clear();
+          if (agentId === undefined) {
+            const turn = activeTurn.current;
+            if (event.runId && turn && turn.runId !== event.runId) break;
+            activeTurn.current = null;
+            streamAttemptRef.current.clear();
+            if (turn?.stopping && (event.reason === "aborted_tools" || event.reason === "aborted_streaming")) {
+              cancellationEpochRef.current += 1;
+              flushTextBuffer();
+              chatStore.update((prev) => prev.filter((e) => e.type !== "tool_running"));
+              chatStore.commitInterruptedStreaming("\n\n[Request interrupted by user]");
+              const historyId = localRunRef.current?.historyId;
+              if (historyId) removeFromHistory(historyId);
+              setStreamMode("thinking");
+              setThinkingContent(null);
+              clearThinkingBuffer();
+            }
+          }
           if (agentId === undefined && queryGuard.endExternal()) {
             finalizeStreamPresentation();
             // No local Run adds the closing line of a turn the Host started.
@@ -824,10 +824,6 @@ export function App({
                 : "The model declined this request.";
             flushTextBuffer();
             chatStore.update((prev) => [...prev, entry({ type: "system", subtype: "info", text })]);
-          }
-          if (agentId === undefined && cancelledExternalRunPendingRef.current) {
-            cancelledExternalRunPendingRef.current = false;
-            if (cancelledLocalRunTokensRef.current.size === 0) cancelledRef.current = false;
           }
           break;
 
@@ -1205,10 +1201,6 @@ export function App({
         }
 
         case "error": {
-          // ESC took us through the optimistic-cancel path; suppress the
-          // late stream "error" event that the LLM SDK fires after socket
-          // teardown so the chat stays clean.
-          if (cancelledRef.current) break;
           // Sub-agent errors belong in the dock/detail view; don't pollute
           // the main feed (see stream_request_start above).
           if (agentId !== undefined) break;
@@ -1428,6 +1420,29 @@ export function App({
     });
   }, []);
 
+  const addStatus = useCallback((reason: string) => {
+    chatStore.update((prev) => [...prev, entry({ type: "status", reason })]);
+  }, []);
+
+  const stopTurn = useCallback((reason: "user-cancel-all" | "user-cancel" | "user-force") => {
+    const turn = activeTurn.current;
+    const id = sidRef.current ?? sessionId;
+    const childrenOnly = reason === "user-cancel-all" && !queryGuard.getSnapshot();
+    if (!id || (!childrenOnly && (!turn || turn.sessionId !== id))) {
+      addStatus("Waiting for the current turn. Try Stop again when it starts.");
+      return;
+    }
+    if (reason !== "user-force") holdDrafts();
+    if (turn?.stopping) return;
+    if (turn) turn.stopping = true;
+    // Keep the guard until the original response or external turn_complete.
+    void client.cancel(id, childrenOnly ? "user-cancel-children" : reason, turn?.runId).catch((error) => {
+      if (activeTurn.current !== turn) return;
+      if (turn) turn.stopping = false;
+      addStatus("Stop could not be confirmed: " + String(error));
+    });
+  }, [client, queryGuard, sessionId, holdDrafts, addStatus]);
+
   useInput((ch, key) => {
     if (
       key.ctrl &&
@@ -1505,35 +1520,7 @@ export function App({
 
     if (key.ctrl && ch === "c") {
       if (isRunning) {
-        // P0.5: Preserve already-streamed text before cancelling
-        if (flushTimerRef.current) {
-          clearTimeout(flushTimerRef.current);
-          flushTimerRef.current = null;
-        }
-        flushTextBuffer();
-        // Drop tool_running (no semantic meaning post-cancel); commit the
-        // streaming entry with the user-cancel marker so the transcript
-        // shows what the model had produced before Esc.
-        chatStore.update((prev) => prev.filter((e) => e.type !== "tool_running"));
-        chatStore.commitInterruptedStreaming("\n\n[Request interrupted by user]");
-        holdDrafts();
-        const cancelledOwner = queryGuard.forceEnd("user-cancel");
-        if (cancelledOwner === "external") cancelledExternalRunPendingRef.current = true;
-        // Multi-session server rejects cancel without a sessionId; pass the
-        // current session so the underlying run actually aborts (not just the
-        // optimistic UI flip). Log failures instead of swallowing them.
-        client
-          .cancel(sidRef.current ?? sessionId ?? "", "user-cancel-all")
-          .catch((err) => addStatus("Stop could not be confirmed: " + String(err)));
-        // Same optimistic-cancel path as ESC — see cancelledRef comment.
-        if (localRunRef.current !== null) {
-          cancelledLocalRunTokensRef.current.add(localRunRef.current.token);
-        }
-        cancellationEpochRef.current += 1;
-        cancelledRef.current = true;
-        setStreamMode("thinking");
-        setThinkingContent(null);
-        clearThinkingBuffer();
+        stopTurn("user-cancel-all");
       } else {
         exit();
       }
@@ -1569,39 +1556,7 @@ export function App({
       !modelManager &&
       !sessionEntries
     ) {
-      if (flushTimerRef.current) {
-        clearTimeout(flushTimerRef.current);
-        flushTimerRef.current = null;
-      }
-      flushTextBuffer();
-      chatStore.update((prev) => prev.filter((e) => e.type !== "tool_running"));
-      chatStore.commitInterruptedStreaming("\n\n[Request interrupted by user]");
-      holdDrafts();
-      // Capture the exact owner before forceEnd releases the slot to queued work.
-      const run = localRunRef.current;
-      const historyId =
-        run && queryGuard.ownsLocalRun(run.token, run.controller) ? run.historyId : undefined;
-      const cancelledOwner = queryGuard.forceEnd("user-cancel");
-      if (cancelledOwner === "external") cancelledExternalRunPendingRef.current = true;
-      // Multi-session server rejects cancel without a sessionId — pass it so
-      // the run truly aborts. See ctrl+c branch above.
-      client
-        .cancel(sidRef.current ?? sessionId ?? "", "user-cancel")
-        .catch((err) => addStatus("Stop could not be confirmed: " + String(err)));
-      // Optimistic UI: flip back to idle immediately. The server-side abort
-      // still propagates through the LLM SDK in the background (1–7s for
-      // socket teardown), and the awaited client.run() in handleSubmit will
-      // eventually resolve/reject — cancelledRef tells that path to skip the
-      // late "aborted" error / turn-duration entries.
-      if (localRunRef.current !== null) {
-        cancelledLocalRunTokensRef.current.add(localRunRef.current.token);
-      }
-      cancellationEpochRef.current += 1;
-      cancelledRef.current = true;
-      setStreamMode("thinking");
-      setThinkingContent(null);
-      clearThinkingBuffer();
-      if (cancelledOwner === "local" && historyId) removeFromHistory(historyId);
+      stopTurn("user-cancel");
     }
 
     // Alt+M / Esc+M — open model selector. (Ctrl+M is unusable: terminals
@@ -1695,12 +1650,6 @@ export function App({
       // A queued /clear or /resume can show another session before `client.run` settles here.
       const runLeftScreen = () => runSessionId !== undefined && sidRef.current !== runSessionId;
       streamingTokensRef.current = 0;
-      if (
-        cancelledLocalRunTokensRef.current.size === 0 &&
-        !cancelledExternalRunPendingRef.current
-      ) {
-        cancelledRef.current = false;
-      }
       // taskManager removed — tasks live in the transcript now; engine
       // emits task_update on resume so the UI re-hydrates without a
       // module-level reset.
@@ -1768,13 +1717,7 @@ export function App({
         const handleTransportResponse = () => {
           const released = queryGuard.endLocalResponse(guardToken);
           if (localRunRef.current?.token === guardToken) localRunRef.current = null;
-          cancelledLocalRunTokensRef.current.delete(guardToken);
-          if (
-            cancelledLocalRunTokensRef.current.size === 0 &&
-            !cancelledExternalRunPendingRef.current
-          ) {
-            cancelledRef.current = false;
-          }
+          if (released) activeTurn.current = null;
           // Finalize this run synchronously before the transport can parse a
           // queued external turn's early stream events from the same chunk.
           if (released && !runWasCancelled() && !streamPresentationFinalized) {
@@ -1793,9 +1736,8 @@ export function App({
           handleTransportResponse,
         );
 
-        // ESC / Ctrl+C took us through the optimistic-cancel path — UI is
-        // already idle, history rewound. Don't append turn-duration / status
-        // entries from this resolution (would arrive 1–7s after ESC).
+        // turn_complete already finalized the interrupted turn. Its transport
+        // reply must not append a second status or duration.
         if (runWasCancelled()) return { accepted: true };
         turnResult = result;
 
@@ -1868,16 +1810,10 @@ export function App({
           ]);
         }
       } finally {
-        // end() is idempotent — safe to call even if forceEnd already released
-        // the guard (ESC/Ctrl+C path).
         queryGuard.end(guardToken);
-        if (localRunRef.current?.token === guardToken) localRunRef.current = null;
-        cancelledLocalRunTokensRef.current.delete(guardToken);
-        if (
-          cancelledLocalRunTokensRef.current.size === 0 &&
-          !cancelledExternalRunPendingRef.current
-        ) {
-          cancelledRef.current = false;
+        if (localRunRef.current?.token === guardToken) {
+          localRunRef.current = null;
+          activeTurn.current = null;
         }
       }
 
@@ -2175,11 +2111,6 @@ export function App({
     ],
   );
 
-  // Stable identities: both are props of the memoized TuiControlSurface.
-  const addStatus = useCallback((reason: string) => {
-    chatStore.update((prev) => [...prev, entry({ type: "status", reason })]);
-  }, []);
-
   const applyModelConfigureResult = useCallback((result: unknown): string => {
     const confirmed = confirmedModel(result);
     setModel(confirmed.model);
@@ -2223,9 +2154,7 @@ export function App({
         const next = trimmed.slice("/force".length).trim();
         if (next) setQueuedInputs((prev) => [{ value: next, historyId }, ...prev]);
         setInput("");
-        client
-          .cancel(sidRef.current ?? sessionId ?? "", "user-force")
-          .catch((err) => addStatus("Stop could not be confirmed: " + String(err)));
+        stopTurn("user-force");
         return;
       }
       if (
@@ -2256,7 +2185,7 @@ export function App({
       queryGuard,
       submitToEngine,
       onScrollToBottom,
-      client,
+      stopTurn,
       sessionId,
       handleSlashCommand,
       queuedInputs.length,
@@ -2385,13 +2314,18 @@ export function App({
       riskLevel={pendingApproval.permission.riskLevel}
       cwd={cwd}
       args={pendingApproval.permission.args}
-      onDecision={(approved, scope) => {
-        onQuestionResolved(pendingApproval);
-        void answerPendingQuestion(
-          client,
-          pendingApproval,
-          approved ? { approved: true, always: scope !== "once", scope } : { approved: false },
-        ).catch((error) => addStatus("Could not submit permission decision: " + String(error)));
+      onDecision={async (approved, scope) => {
+        try {
+          await answerPendingQuestion(
+            client,
+            pendingApproval,
+            approved ? { approved: true, always: scope !== "once", scope } : { approved: false },
+          );
+          onQuestionResolved(pendingApproval);
+        } catch (error) {
+          addStatus("Could not submit permission decision: " + String(error));
+          throw error;
+        }
       }}
     />
   ) : undefined;

@@ -6,6 +6,16 @@ type Read = {
 };
 type Settings = Pick<SessionDirectoryEntry, "settings" | "effective">;
 
+/** Use the same Host row as run admission. A legacy window echo carries
+ * no revision and must not supersede a registered Session's setting. */
+export function sessionPermission(read: Read, sessionId?: string) {
+  if (!sessionId) return;
+  const row = read.sessions.find((entry) => entry.sessionId === sessionId) ??
+    (read.selection?.sessionId === sessionId ? read.selection.session?.session : undefined);
+  const mode = row?.effective.permission ?? row?.settings.permission;
+  if (mode === "default" || mode === "acceptEdits" || mode === "bypassPermissions") return mode;
+}
+
 /** The model the next turn runs with: the Session's setting, else the value in effect. */
 export const sessionRowModel = (row: Settings): string | null =>
   row.settings.model ?? row.effective.model ?? null;

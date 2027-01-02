@@ -126,7 +126,22 @@ test("a cleared Host model blocks the old mobile executor before preparing a run
   expect(cleared.prepared).toEqual([]);
 });
 
-test("a desktop snapshot authorizes the matching turn only while it remains current", async () => {
+test("a Host-confirmed choice supersedes stale snapshots and requires the same displayed mode", async () => {
+  const { send, prepared } = phone(async () => ({
+    admission: admission({
+      permissionMode: "bypassPermissions", storedPermission: "bypassPermissions",
+      registration: "registered",
+    }),
+    assertCurrent: async () => {},
+  }), "default");
+  for (const input of [{}, { permissionMode: "acceptEdits" }])
+    expect(await send(input)).toMatchObject({ status: "rejected" });
+  expect(prepared).toHaveLength(0);
+  await send({ permissionMode: "bypassPermissions" });
+  expect(prepared).toHaveLength(1);
+});
+
+test("an inherited full-access mode still needs the computer's separate grant", async () => {
   let revoke = false;
   const { send, prepared, modes } = phone(async () => {
     if (revoke) modes.replaceDesktopSnapshot([]);

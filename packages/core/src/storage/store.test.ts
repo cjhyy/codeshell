@@ -244,6 +244,41 @@ test("worker startup failure and an incapable storage root leave JSON callers in
   expect(await readFile(root, "utf8")).toBe("a file, not a directory");
 });
 
+test("a transient file lock retries only BEGIN, never an executed write", async () => {
+  const { StorageDatabase } = await import("./driver.js");
+  const lock = Object.assign(new Error("lock"), { code: "SQLITE_IOERR_LOCK" });
+  const calls: string[] = [];
+  const run = (fail: (sql: string) => Error | undefined) => {
+    calls.length = 0;
+    const db = new StorageDatabase({
+      exec(sql) {
+        calls.push(sql);
+        const error = fail(sql);
+        if (error) throw error;
+      },
+      prepare() {
+        throw Error("unexpected statement");
+      },
+      close() {},
+    });
+    return db.transaction(() => db.exec("write"));
+  };
+  const begin = "BEGIN IMMEDIATE";
+  run(() => calls.length === 1 ? lock : undefined);
+  expect(calls).toEqual([begin, begin, "write", "COMMIT"]);
+  expect(() => run(() => lock)).toThrow(lock);
+  expect(calls).toEqual([begin, begin]);
+  for (const code of ["SQLITE_BUSY", "SQLITE_IOERR", "SQLITE_IOERR_WRITE"]) {
+    const other = Object.assign(new Error(code), { code });
+    expect(() => run(() => other)).toThrow(other);
+    expect(calls).toEqual([begin]);
+  }
+  for (const stage of ["write", "COMMIT"]) {
+    expect(() => run((sql) => sql === stage ? lock : undefined)).toThrow(lock);
+    expect(calls).toEqual([begin, "write", ...(stage === "COMMIT" ? ["COMMIT"] : []), "ROLLBACK"]);
+  }
+});
+
 test("a transaction SQLite already rolled back reports the original failure", async () => {
   const { StorageDatabase } = await import("./driver.js");
   const full = Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
