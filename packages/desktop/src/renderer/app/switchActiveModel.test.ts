@@ -64,10 +64,8 @@ test("a composer pick is shown at once and written to the Host through sessions/
   const { writes, save } = await connect();
   const state = overrides({ "p::bound": "codex/gpt-6.3-astra" });
   const done = switchActiveModel({
-    currentModelKey: "codex/gpt-6.3-astra",
     nextModelKey: "codex/gpt-6.4",
     activeBucket: "p::bound",
-    activeSessionId: "bound",
     hostModelKey: "codex/gpt-6.3-astra",
     setModelOverrides: state.set,
     save,
@@ -130,10 +128,8 @@ test("a pick the Host does not store returns the composer to the Host's model", 
   const { writes, save } = await connect(() => ({ model: "codex/gpt-6.3-astra" }));
   const state = overrides({ "p::bound": "codex/gpt-6.3-astra" });
   await switchActiveModel({
-    currentModelKey: "codex/gpt-6.3-astra",
     nextModelKey: "codex/gpt-6.4",
     activeBucket: "p::bound",
-    activeSessionId: "bound",
     hostModelKey: "codex/gpt-6.3-astra",
     setModelOverrides: state.set,
     save,
@@ -146,10 +142,8 @@ test("a pick the Host does not store returns the composer to the Host's model", 
 test("a draft pick without a Session row stays local for its first run", async () => {
   const state = overrides({});
   await switchActiveModel({
-    currentModelKey: null,
     nextModelKey: "native-model",
     activeBucket: "p::_none_",
-    activeSessionId: null,
     setModelOverrides: state.set,
     save: async () => undefined,
   });

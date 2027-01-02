@@ -1,15 +1,10 @@
 import type { Dispatch, SetStateAction } from "react";
 
-import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
-import { forgetExternalRuntimeSession } from "../externalRuntimeRun";
-
 import { forgetDesktopModelChoice, noteDesktopModelChoice } from "./sessionModelRoute";
 
 interface Params {
-  currentModelKey: string | null;
   nextModelKey: string;
   activeBucket: string;
-  activeSessionId: string | null;
   /** The Host row's model when the pick is made (null for a draft). */
   hostModelKey?: string | null;
   setModelOverrides: Dispatch<SetStateAction<Record<string, string>>>;
@@ -21,18 +16,14 @@ interface Params {
   save?: (patch: { model: string; effort: null }) => Promise<boolean | undefined>;
 }
 
-/** Keep native and external runtime lifecycles mutually exclusive for one Session. */
+/** The Host stops an external runtime once the native model is saved. */
 export function switchActiveModel({
-  currentModelKey,
   nextModelKey,
   activeBucket,
-  activeSessionId,
   hostModelKey = null,
   setModelOverrides,
   save,
 }: Params): Promise<void> {
-  const wasExternal = isExternalRuntimeModelKey(currentModelKey);
-  const nextExternal = isExternalRuntimeModelKey(nextModelKey);
   noteDesktopModelChoice(activeBucket, nextModelKey, hostModelKey);
   setModelOverrides((previous) => ({ ...previous, [activeBucket]: nextModelKey }));
 
@@ -50,14 +41,5 @@ export function switchActiveModel({
     });
   });
 
-  if (wasExternal && !nextExternal && activeSessionId) {
-    forgetExternalRuntimeSession(activeSessionId);
-    void window.codeshell.externalRuntime.stop(activeSessionId).catch((error) => {
-      window.codeshell.log("external_runtime.model_switch_stop_failed", {
-        sessionId: activeSessionId,
-        error: String(error),
-      });
-    });
-  }
   return saved ?? Promise.resolve();
 }

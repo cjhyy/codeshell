@@ -208,6 +208,8 @@ export function expandComposerCommand(
   return prompt;
 }
 
+class DesktopOnlyApproval extends Error {}
+
 export async function answerComposer(
   ctx: OrchestratorCtx,
   event: ComposerRequest,
@@ -264,6 +266,17 @@ export async function answerComposer(
       });
       return;
     }
+    try {
+      // Only for the Session this viewer has selected; others learn nothing.
+      const commands = ctx.externalCommands!;
+      selection = commands.captureSelectedAuthority(viewerId, deviceId, target.id);
+      catalog.approvalBlocked =
+        cause instanceof DesktopOnlyApproval || commands.isExternal(target.id, viewerId)
+          ? "desktopOnly"
+          : "busy";
+    } catch {
+      /* No selection, no reason. */
+    }
   }
   try {
     selection?.assertCurrent();
@@ -297,7 +310,7 @@ async function workApproval(ctx: OrchestratorCtx, event: ComposerRequest, scope:
     const stored = settings?.admission.registration ? settings.admission : undefined;
     const mode = stored?.permissionMode ?? ctx.mobilePermissionModes.get(id) ?? "default";
     if (mode !== "default" && mode !== "acceptEdits" && mode !== "bypassPermissions")
-      throw Error("这个会话的批准方式只能在电脑上更改。");
+      throw new DesktopOnlyApproval("这个会话的批准方式只能在电脑上更改。");
     const stamp = stored
       ? composerRevision(scope.revision, stored.registration, stored.settingsRevision) : scope.revision;
     return { mode, stamp, stored };

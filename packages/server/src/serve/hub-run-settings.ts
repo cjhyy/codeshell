@@ -1,3 +1,4 @@
+import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { randomUUID } from "node:crypto";
 import type { WorkerBridgeCore } from "../worker-bridge-core.js";
 import { SettingsManager } from "@cjhyy/code-shell-core";
@@ -119,9 +120,8 @@ export function hubRunSettings(
     const { admission } = result;
     if (
       admission.modelExplicit &&
-      ["codex/", "claude-code/", "external-runtime/"].some((prefix) =>
-        admission.model?.startsWith(prefix),
-      )
+      (isExternalRuntimeModelKey(admission.model) ||
+        admission.model?.startsWith("external-runtime/"))
     )
       return { rejection: "此模型需要外部运行时，Hub 无法执行。" };
     return {

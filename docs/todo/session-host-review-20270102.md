@@ -55,6 +55,8 @@
 7. **测试。** 三个入口对同一绑定结果一致，描述符消失后仍能停止。扩展 `session-runtime.test.ts`、`session-history-negotiation.test.ts`、`hub-session-input.test.ts` 和 `e2e-workbench-sessions.mjs`。
 8. **风险。** 能力不是授权，设备信任和电脑确认仍单独校验。约 15–20 个文件。
 
+**落地（2027-01-02）。** 桌面窗口、手机发送和手机控制共用 `session-capabilities.ts`，手机由主进程向 Host 取结果。描述符缺失时，已绑定的运行时仍可收消息和停止。手机不开放 `runtimeCapabilities` 读取：它需要的只是「为什么不能改权限」，由现有的 `composer.result` 以 `approvalBlocked` 返回。切到原生模型后，Host 在设置写入成功后停掉外部运行时，正在跑的一轮先跑完。Hub 改用公共的模型键判断。
+
 ## H07 回执与恢复
 
 1. **已统一。** 输入断线后转为未知，重连只查回执。没有找到超时自动重发，或失败后换协议重发的路径。设置写入有 7 天操作账本。

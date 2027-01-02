@@ -149,7 +149,10 @@ export function DesktopChatControls({
     ? blocked ||
       (!app.setCcRoomPermissionMode ? "更新电脑端后可调整权限。" : "切换后从下一条消息开始生效。")
     : app.composerChanging ? "正在等待电脑确认。"
-      : registered && !proposal ? "当前无法更改权限，请检查会话状态和电脑授权。"
+      : registered && !proposal
+        ? app.composerCatalog?.approvalBlocked === "desktopOnly"
+          ? "这个会话的权限只能在电脑上更改。"
+          : "当前无法更改权限，请检查会话状态和电脑授权。"
       : externalRuntime ? "下次发送生效；运行中变更需先停止。" : "下次发送生效。";
   const freshConversation =
     !inRoom &&

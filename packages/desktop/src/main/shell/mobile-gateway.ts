@@ -572,6 +572,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       return response === 1 && !window.isDestroyed();
     },
     admitRun: admitRunThroughHost(desktopHost.callBusiness),
+    modelCapabilities: (model, cwd) =>
+      desktopHost.callBusiness("session/runtimeCapabilities", { model, cwd }),
     commitComposerMode: (input) => desktopHost.callBusiness("session/confirmPermission", input),
     readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", { sessionId }),
     readCcRoom: desktopHost.callBusiness,
