@@ -96,11 +96,37 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
     route("rooms/end", ["roomId"], (rooms, params, context) =>
       action(rooms, context, { op: "end", roomId: roomId(params) }),
     ),
-    route("rooms/send", ["roomId", "text"], (rooms, params, context) => {
-      if (typeof params.text !== "string" || params.text.length > 512 * 1024)
-        throw new InvalidParams("Invalid room message");
-      return action(rooms, context, { op: "send", roomId: roomId(params), text: params.text });
+    ...(["rooms/send", "rooms/checkInput"] as const).map((name) =>
+      route(name, ["roomId", "text", "inputId"], (rooms, params, context) => {
+        const { text, inputId } = params;
+        if (typeof text !== "string" || !text.trim() || text.length > 512 * 1024)
+          throw new InvalidParams("Invalid room message");
+        if (typeof inputId !== "string" || !/^[\w:.-]{1,200}$/.test(inputId))
+          throw new InvalidParams("Invalid room message id");
+        return action(rooms, context, {
+          op: name === "rooms/send" ? "send" : "checkInput",
+          roomId: roomId(params),
+          text,
+          inputId,
+        });
+      }),
+    ),
+    route("rooms/queue", ["roomId"], (rooms, params, context) =>
+      action(rooms, context, { op: "queue", roomId: roomId(params) }),
+    ),
+    route("rooms/queueAction", ["roomId", "action"], (rooms, params, context) => {
+      const { kind, entryId } = businessArguments(params.action, ["kind", "entryId"]);
+      if (kind !== "resume" && kind !== "cancel" && kind !== "retry")
+        throw new InvalidParams("Invalid room queue action");
+      return action(rooms, context, {
+        op: "queueAction",
+        roomId: roomId(params),
+        action: kind === "resume" ? { kind } : { kind, entryId: textArgument(entryId) },
+      });
     }),
+    route("rooms/stopTurn", ["roomId"], (rooms, params, context) =>
+      action(rooms, context, { op: "stopTurn", roomId: roomId(params) }),
+    ),
     route("rooms/approval", ["roomId", "requestId", "turnId"], (rooms, params, context) =>
       action(rooms, context, {
         op: "approval",

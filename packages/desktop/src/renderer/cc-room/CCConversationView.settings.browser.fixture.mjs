@@ -74,9 +74,11 @@ window.codeshell={log:noop,sessionV3,externalRuntime:{models:async()=>{window.fi
   approval:async()=>({requestId:'owned-approval',toolName:'Bash',description:'Owned command',input:{command:'owned command'}}),
   openSession:(session,cwd,mode,kind,settings)=>{window.fixture.opens.push({session,cwd,mode,kind,settings});
     return new Promise((resolve,reject)=>{pendingSettings={resolve,reject,mode,settings}})},
+  queue:async()=>({entries:[]}),
   send:(_room,text)=>{window.fixture.sends.push(text);return new Promise(resolve=>{pendingSend=resolve})},
   respondApproval:async()=>{},
 }};
+crypto.randomUUID??=()=>'owned-'+Math.random(); // This origin is not a secure context.
 window.WebSocket=class {constructor(){throw Error('No socket allowed in owned native CLI fixture')}};
 window.fixture.releaseSettings=()=>{window.fixture.holdSettings=false;for(const resolve of settingsHolds.splice(0))resolve({...authority})};
 window.fixture.releaseHistory=()=>{window.fixture.holdHistory=false;for(const resolve of historyHolds.splice(0))resolve()};
@@ -87,7 +89,7 @@ window.fixture.acceptSettings=()=>{const pending=pendingSettings;pendingSettings
     ...(Object.hasOwn(pending.settings,'modelKey')?{modelKey:pending.settings.modelKey}:{})};
   pending.resolve({roomId:authority.roomId,status:'running',permissionMode:authority.permissionMode,modelKey:authority.modelKey})};
 window.fixture.rejectSettings=()=>{const pending=pendingSettings;pendingSettings=undefined;pending.reject(Error('Owned setting change rejected'))};
-window.fixture.finishSend=accepted=>pendingSend(accepted);
+window.fixture.finishSend=()=>pendingSend({status:'accepted'});
 window.fixture.approval=active=>{
   roomRow.pending={questions:[],approvals:active?[{requestId:'owned-approval',turnId:'r1',itemId:'a1'}]:[]};
   publish({type:'notice',notice:{method:'session-v2/session/status',epoch:'epoch',params:{
@@ -349,7 +351,7 @@ try {
     assert.equal(await model(page).isDisabled(), true);
     assert.equal(await permission(page).isDisabled(), true);
     await input(page).fill("发送期间继续编辑的草稿");
-    await page.evaluate(() => window.fixture.finishSend(true));
+    await page.evaluate(() => window.fixture.finishSend());
     await frames(page);
     assert.equal(await input(page).inputValue(), "发送期间继续编辑的草稿");
     assert.equal(await model(page).isDisabled(), false);

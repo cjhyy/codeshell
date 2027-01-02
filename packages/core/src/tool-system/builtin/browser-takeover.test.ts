@@ -124,8 +124,43 @@ test("a handoff nobody returns expires with an explicit notice and is cancelled 
   await requestBrowserTakeover(bridge, session, "login");
   await flush();
   expect(cancels).toEqual([id]);
-  expect(backgroundJobRegistry.get("browser-handoff-" + id)?.status).toBe("cancelled");
+  expect(backgroundJobRegistry.get("browser-handoff-" + id)?.status).toBe("failed");
   expect(JSON.stringify(notificationQueue.getSnapshot(session))).toContain("expired");
+});
+
+test("cancelling the background wait records its end without waking a run", async () => {
+  let id = "";
+  let cancelled = false;
+  const gone = Promise.withResolvers<void>();
+  const bridge = {
+    requestHumanTakeover: async (takeoverId: string) => {
+      id = takeoverId;
+      return { ok: true, takeover: waitingReceipt(takeoverId) };
+    },
+    takeoverStatus: async (_id: string, _waitMs: number, cancel?: boolean) => {
+      if (cancel) {
+        cancelled = true;
+        gone.resolve();
+      } else await gone.promise;
+      return {
+        ok: true,
+        takeover: { ...waitingReceipt(id), state: cancelled ? "cancelled" : "waiting" },
+      };
+    },
+  } as unknown as BrowserBridge;
+  await requestBrowserTakeover(bridge, session, "login");
+  await flush();
+  const key = "browser-handoff-" + id;
+  expect(await backgroundJobRegistry.cancel(key, undefined, "panel")).toBe(true);
+  await flush();
+  const results = notificationQueue.getSnapshot(session);
+  expect(results).toHaveLength(1);
+  expect(results[0]).toMatchObject({
+    kind: "result",
+    delivery: "observe-only",
+    payload: { workId: key, browserWork: { kind: "handoff", id }, status: "cancelled" },
+  });
+  expect(notificationQueue.hasWakeableResults(session)).toBe(false);
 });
 
 test("a host that stops answering ends the wait with a notice, never silence", async () => {

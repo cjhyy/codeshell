@@ -57,7 +57,6 @@ export function useWorkbenchModelSelection({
     if (!active()) return false;
     const epoch = catalogEpoch.current;
     const confirm = (row: ModelOption) => {
-      if (!window.codeshell.sessionV3) return commit(row);
       const client = workbenchClient();
       if (!available || !client) return false;
       return client.runtimeCapabilities({ target, model: row.key }).catch(() => null).then(caps => {

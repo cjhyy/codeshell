@@ -91,7 +91,7 @@ export interface MobileTurnQueueHostDeps {
    * (active/queued CLI inputs, live Codex turn child, approvals, mode handoff,
    * retiring process) and never counts Host-held turns.
    */
-  room(roomId: string):
+  room?(roomId: string):
     | {
         observing: boolean;
         mode?: PermissionMode;
@@ -227,7 +227,7 @@ export async function runQueuedDispatch(
     isTrustedDevice: (deviceId: string) => boolean;
     /** Current Session command authority: its stamp and a synchronous re-check. */
     sessionAuthority: (sessionId: string) => Promise<{ stamp: string; assertCurrent: () => void }>;
-    roomMode: (roomId: string) => PermissionMode | undefined;
+    roomMode?: (roomId: string) => PermissionMode | undefined;
     handle: (ctx: OrchestratorCtx, event: QueueableMobileSend) => Promise<void>;
   },
 ): Promise<TurnQueueDispatchResult> {
@@ -253,7 +253,7 @@ export async function runQueuedDispatch(
     if (dispatch.stopped()) failure = new QueuedAdmissionError(STOPPED_BEFORE_INPUT, true);
     else if (!deps.isTrustedDevice(dispatch.deviceId))
       failure = new QueuedAdmissionError(DEVICE_REVOKED, false);
-    else if (event.type === "session-v2/rooms/send" && deps.roomMode(event.roomId) !== dispatch.roomMode)
+    else if (event.type === "session-v2/rooms/send" && deps.roomMode?.(event.roomId) !== dispatch.roomMode)
       failure = new QueuedAdmissionError(ROOM_MODE_CHANGED, false);
     else {
       try {
@@ -431,10 +431,10 @@ export class MobileTurnQueueHost {
 
   /** Bind one draft before its first wait; a new room may receive its first thread ID. */
   captureRoomTarget(roomId: string): () => void {
-    const original = this.deps.room(roomId)?.authority;
+    const original = this.deps.room?.(roomId)?.authority;
     let thread = original?.thread;
     return () => {
-      const current = this.deps.room(roomId)?.authority;
+      const current = this.deps.room?.(roomId)?.authority;
       if (
         !original ||
         !current ||
@@ -482,7 +482,7 @@ export class MobileTurnQueueHost {
       if (!this.deps.isSessionAuthorized(viewerId, deviceId, event.sessionId)) return false;
       target = { kind: "session", sessionId: event.sessionId };
     } else {
-      const room = this.deps.room(event.roomId);
+      const room = this.deps.room?.(event.roomId);
       if (!room || room.observing) return false;
       target = { kind: "room", roomId: event.roomId };
       roomMode = room.mode;
@@ -761,7 +761,7 @@ export class MobileTurnQueueHost {
 
   private isBusy(target: MobileTurnQueueTarget): boolean {
     if (target.kind === "session") return this.deps.isSessionBusy(target.sessionId);
-    return this.deps.room(target.roomId)?.busy ?? false;
+    return this.deps.room?.(target.roomId)?.busy ?? false;
   }
 
   private gate(entry: Readonly<TurnQueueEntry<QueuedTurn>>): TurnQueueGate {
@@ -779,7 +779,7 @@ export class MobileTurnQueueHost {
         if (deviceId === entry.deviceId && valid(viewerId)) return { ok: true, viewerId };
       return { ok: false, message: VIEWER_BOUND_AWAY };
     }
-    const room = this.deps.room(entry.target.roomId);
+    const room = this.deps.room?.(entry.target.roomId);
     if (!room) return { ok: false, message: "CLI 会话已不存在。请移除这条排队消息。" };
     if (room.observing) return { ok: false, message: "CLI 会话处于只读观察状态，无法发送。" };
     return { ok: true };
@@ -788,7 +788,7 @@ export class MobileTurnQueueHost {
   private authorized(viewerId: string, deviceId: string, target: MobileTurnQueueTarget): boolean {
     if (target.kind === "session")
       return this.deps.isSessionAuthorized(viewerId, deviceId, target.sessionId);
-    return this.deps.room(target.roomId) !== undefined;
+    return this.deps.room?.(target.roomId) !== undefined;
   }
 
   private sendState(viewerId: string, deviceId: string, target: MobileTurnQueueTarget): void {

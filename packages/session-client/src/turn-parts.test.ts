@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
-import { stepCounts, turnParts, unplacedSteps, type TurnPart } from "./turn-parts.js";
+import { stepCounts, stepLine, turnParts, unplacedSteps, type TurnPart } from "./turn-parts.js";
 
 const at = (ordinal: number) => ({
   turnId: "t",
@@ -150,4 +150,19 @@ test("a displayed dispatch splits an indexed group without also counting it as h
       ),
     ),
   ).toBe(true);
+});
+
+test("a browser handoff keeps its own place and its state when a turn is folded", () => {
+  const takeover = { id: "hand", reason: "login", state: "waiting" };
+  const hand = step(3, {
+    type: "toolCall",
+    browser: { operation: "request_takeover", milestone: true, takeover },
+  });
+  const indexed = turn({ itemsView: "summary", steps: { through: 5, groups: [group(2, 3)] } });
+  const parts = turnParts(indexed, [hand]);
+  expect(parts.find((part) => part.kind === "item")).toMatchObject({ item: hand });
+  expect(unplacedSteps({ ...indexed, stats: { ...indexed.stats, operations: 3 } }, parts)).toBe(
+    false,
+  );
+  expect(stepLine(hand)).toBe(hand);
 });

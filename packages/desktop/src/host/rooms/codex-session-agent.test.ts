@@ -164,7 +164,7 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
   const server = createServer((req, res) => void uploads.acceptPut(req.url!.slice(1), req, res));
   const upload = (action: string, device: string, id: string, claimId?: string) =>
     native.handle("rooms/upload", { action, device, id, claimId }, signal);
-  const desktop = workbenchRoomActions(rooms, async () => []);
+  const desktop = workbenchRoomActions(rooms, async () => [], () => phone.computer);
   const phone = roomPhoneActions(rooms, {
     authorize: async () => {},
     send: (_scope, _id, event) => events.push(event),
@@ -318,7 +318,15 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     let choice: boolean | undefined = true;
     setProjectTrustResolver(() => choice);
     const doc = { id: 1, key: "fixture", assertCurrent() {} };
-    expect(await desktop.run({ op: "send", roomId: room.id, text: "desktop" }, doc)).toBe(true);
+    // The turn before it may still be letting go of the room; the message then waits its turn.
+    const say = async (text: string) => {
+      const sent = await desktop.run(
+        { op: "send", roomId: room.id, text, inputId: "desktop-" + text },
+        doc,
+      );
+      expect(["accepted", "queued"]).toContain((sent as { status: string }).status);
+    };
+    await say("desktop");
     await wait(() => history().at(-1)?.type === "turn_complete");
     expect(history().map((row) => (row.type === "turn_complete" ? row.reason : row.text))).toEqual([
       "desktop",
@@ -390,7 +398,7 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     ]);
 
     choice = undefined;
-    expect(await desktop.run({ op: "send", roomId: room.id, text: "approval" }, doc)).toBe(true);
+    await say("approval");
     await wait(() => roomEvents.some((event) => event.type === "session-v2/rooms/cli/approvalRequest"));
     const requests = roomEvents.filter((event) => event.type === "session-v2/rooms/cli/approvalRequest");
     expect(requests).toHaveLength(1);
@@ -427,7 +435,7 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     ]);
     writeFileSync(config, "");
     const count = history().length;
-    expect(await desktop.run({ op: "send", roomId: room.id, text: "again" }, doc)).toBe(true);
+    await say("again");
     await wait(() => history().slice(count).some(row => row.type === "turn_complete"));
     expect(readFileSync(join(cwd, "launches"), "utf8").trim().split("\n")).toEqual([
       "ordinary", "restricted", "ordinary", "restricted",

@@ -4,6 +4,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
+import { connectDesktopSessions, hostAnswers } from "./test-utils/connectSessions.fixture";
 import type { RendererConfigurationTarget, SessionWorkspaceAuthority } from "../preload/types";
 
 // The real renderer and its real attachment handlers run against an inert bridge.
@@ -151,6 +152,7 @@ const originals = new Map(
 );
 const staged: Array<{ input: Record<string, any>; result: ReturnType<typeof deferred<any>> }> = [];
 let root: Root | null = null;
+let sessions: Awaited<ReturnType<typeof connectDesktopSessions>>;
 let container: HTMLElement | null = null;
 function installBridge() {
   const off = () => () => undefined;
@@ -202,7 +204,7 @@ function installBridge() {
       getSessionWorkspaceAuthority: async (
         sessionId: string,
       ): Promise<SessionWorkspaceAuthority> => {
-        if (sessionId !== "engine-a" && sessionId !== "engine-b")
+        if (sessionId !== "session-a" && sessionId !== "session-b")
           throw new Error(`unknown session: ${sessionId}`);
         return {
           workspace: { root: project.roots[0].path, kind: "main" },
@@ -287,7 +289,7 @@ function imageMeta(input: Record<string, any>, index: number) {
 }
 async function settle() {
   await flushMicrotasks();
-  await flushMicrotasks();
+  await hostAnswers();
 }
 async function pick(name = "from-A.png") {
   await act(async () => {
@@ -339,11 +341,12 @@ beforeEach(async () => {
   seedDirectory("repoA", {
     activeSessionId: "session-a",
     sessions: [
-      { id: "session-a", engineSessionId: "engine-a", title: "A", createdAt: 1, updatedAt: 2 },
-      { id: "session-b", engineSessionId: "engine-b", title: "B", createdAt: 1, updatedAt: 2 },
+      { id: "session-a", engineSessionId: "session-a", title: "A", createdAt: 1, updatedAt: 2 },
+      { id: "session-b", engineSessionId: "session-b", title: "B", createdAt: 1, updatedAt: 2 },
     ],
   });
   installBridge();
+  sessions = await connectDesktopSessions({ capabilities: () => ({ effort: true }) });
   chatProps = null;
   sidebarProps = null;
   container = document.createElement("div");
@@ -354,7 +357,7 @@ beforeEach(async () => {
   });
   expect(sidebarProps).not.toBeNull();
   expect(typeof sidebarProps?.onSelectSession).toBe("function");
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-a" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-a" });
   expect(chatProps?.configurationAvailable).toBe(true);
   expect(chatProps?.conversationRootStatus).toBe("ok");
   expect(chatProps?.conversationRoot).toBe("/fixture/repo-a");
@@ -368,6 +371,7 @@ afterEach(async () => {
   });
   root = null;
   container = null;
+  sessions.dispose();
   storage.clear();
   for (const [name, descriptor] of originals) {
     if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -410,7 +414,7 @@ async function seedCompletedImages(count: number) {
       await settle();
     });
     expect(staged).toHaveLength(stageStart + 1);
-    expect(staged[stageStart].input.sessionId).toBe("engine-a");
+    expect(staged[stageStart].input.sessionId).toBe("session-a");
     await act(async () => {
       staged[stageStart].result.resolve(imageMeta(staged[stageStart].input, stageStart));
       await settle();
@@ -499,7 +503,7 @@ test("parallel picks cannot overflow the six-image composer limit", async () => 
   expect(result.readers.length).toBeLessThanOrEqual(2);
   expect(result.requests.length).toBeLessThanOrEqual(2);
   expectOriginals(original);
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-a" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-a" });
   expect(observation.final.length).toBeLessThanOrEqual(6);
   expect(observation.visibleOverflow).toBe(true);
 });
@@ -544,7 +548,7 @@ test("a concurrent pair within capacity retains both independent results", async
   const observation = recordObservation("under-capacity-from-four", original, result);
   expect(result.readers).toHaveLength(2);
   expect(result.requests).toHaveLength(2);
-  expect(result.requests.map(({ input }) => input.sessionId)).toEqual(["engine-a", "engine-a"]);
+  expect(result.requests.map(({ input }) => input.sessionId)).toEqual(["session-a", "session-a"]);
   expectOriginals(original);
   expect(observation.final).toHaveLength(6);
   for (const meta of result.returned) {
@@ -634,7 +638,7 @@ test("a late overflowing A reply cannot set B metadata or mutate the invalidated
     onSelectSession("repoA", "session-b");
     await settle();
   });
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-b" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-b" });
   expect(chatProps?.configurationAvailable).toBe(true);
   expect(attachments()).toEqual([]);
   await act(async () => {
@@ -649,7 +653,7 @@ test("a late overflowing A reply cannot set B metadata or mutate the invalidated
     select("repoA", "session-a");
     await settle();
   });
-  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-a" });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "session-a" });
   expect(chatProps?.configurationAvailable).toBe(true);
   const observation = recordObservation("late-A-after-owner-switch", six, {
     readers: ControlledFileReader.reads.slice(start.readStart),

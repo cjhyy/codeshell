@@ -582,7 +582,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       desktopHost.callBusiness("session/runtimeCapabilities", { model, cwd }),
     commitComposerMode: (input) => desktopHost.callBusiness("session/confirmPermission", input),
     readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", { sessionId }),
-    readCcRoom: desktopHost.callBusiness,
     readMobileInput: (input) => desktopHost.callBusiness("transcripts/mobileInput", input),
     lookupInput: lookupPhoneInput,
     listDiskSessions: options.listDiskSessions,

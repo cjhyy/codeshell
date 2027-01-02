@@ -40,6 +40,7 @@ export async function followTakeover(
   backgroundJobRegistry.start(key, sessionId, "Waiting for browser handoff", {
     kind: "job",
     hostHeld: true,
+    browserWork: { kind: "handoff", id },
     abort: async () => {
       const result = await status(id, 0, true);
       if (result.takeover?.id === id && result.takeover.state === "cancelled")
@@ -62,7 +63,6 @@ export async function followTakeover(
   if (end.kind === "detached") return;
   if (end.kind === "expired") {
     await status(id, 0, true).catch(() => undefined);
-    outcome = "cancelled";
     finalText =
       "The browser handoff expired because the user did not return the browser in time; it was " +
       "cancelled. Tell the user, and request a new handoff only if they still want to continue.";
@@ -74,10 +74,11 @@ export async function followTakeover(
   } else if (end.reply.takeover?.id === id && end.reply.takeover.state === "returned") {
     outcome = "completed";
     finalText = returnedText(end.reply);
-  } else if (
-    (end.reply.takeover?.id === id && end.reply.takeover.state === "cancelled") ||
-    end.reply.code === "TARGET_CLOSED"
-  ) {
+  } else if (end.reply.code === "TARGET_CLOSED") {
+    finalText =
+      "The browser handoff is no longer available. Stop waiting and do not reopen the tab; " +
+      "ask the user before requesting another.";
+  } else if (end.reply.takeover?.id === id && end.reply.takeover.state === "cancelled") {
     outcome = "cancelled";
     finalText = "The browser handoff was cancelled. Stop waiting and do not reopen the tab.";
   }

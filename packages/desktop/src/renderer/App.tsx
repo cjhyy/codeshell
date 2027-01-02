@@ -92,7 +92,7 @@ import {
   projectLabel,
   trackedProjectFromRegistry,
 } from "./projects";
-import { type SerialTaskQueue, type QueuedInputState } from "./queuedInput";
+import { type QueuedInputState } from "./queuedInput";
 import { loadView, saveView, type ViewState } from "./view";
 import { useTaskInboxFeature } from "./task-inbox/useTaskInboxFeature";
 import { ActivityNavigation, isActivityPage } from "./activity/ActivityNavigation";
@@ -126,7 +126,7 @@ import {
 } from "./chat/PermissionPill";
 import { SessionWriterNotice } from "./app/SessionWriterNotice";
 import { finishContextPackage, type ContextPackageCreatedOptions } from "./contextSelection";
-import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
+import { MAX_HANDOFF_CHARS } from "../shared/session-handoff";
 import { useBackgroundSessions } from "./app/useBackgroundSessions";
 import { useSessionCapabilities } from "./app/useSessionCapabilities";
 import { composerModelPolicy } from "./chat/composerModelPolicy";
@@ -319,7 +319,6 @@ function App() {
   // re-renders to stay lit across the cancel→re-send gap — without it busy
   // briefly drops to false and the "正在思考…" indicator blinks off, leaving the
   // user unsure anything is still working (interrupt-relay UX, decision #3).
-  const [relayingBuckets, setRelayingBuckets] = useState<Set<string>>(() => new Set());
   // Buckets that finished a turn while the user was viewing a different
   // session. Cleared when the user selects the bucket (handleSelectSession).
   // Not persisted — purely a live "did something finish off-screen" hint.
@@ -772,7 +771,6 @@ function App() {
   const queuedSeqRef = useRef<number>(0);
   // Compatibility path for old main/preload builds that announced a mobile
   // turn without a generated clientMessageId.
-  const downgradeRunQueueRef = useRef<SerialTaskQueue>({ tail: Promise.resolve() });
   /**
    * Per-bucket timestamp of when the current turn went busy, so a manual Stop
    * can show "你在 Ns 后停止了" (TODO 2.8). Set when busy flips true, read+cleared
@@ -1311,11 +1309,8 @@ function App() {
       setQueuedInputs,
       busy,
       busyKeys,
-      relayingBuckets,
-      setRelayingBuckets,
       steeredIdsRef,
       injectedSteerIdsRef,
-      downgradeRunQueueRef,
       queuedSeqRef,
       busySinceRef,
       compactingBucketsRef,
@@ -2299,8 +2294,7 @@ function App() {
   };
 
   // Delete is optimistic for the same idle-session reason as the legacy clear
-  // control: without a live worker no goal_cleared event is streamed back. Keep
-  // goalClear as a runtime fallback for an older preload during hot reload.
+  // control: without a live worker no goal_cleared event is streamed back.
   const handleDeleteGoal = (): void => {
     const eid = engineSessionIdForActive();
     const before = activeGoal;
@@ -2322,14 +2316,7 @@ function App() {
 
     void (async () => {
       try {
-        const result = window.codeshell.sessionV3 || typeof window.codeshell.goalDelete === "function"
-          ? await goalControls.goalDelete(eid, {
-              expectedGoalId,
-              expectedRevision,
-            })
-          : await window.codeshell
-              .goalClear(eid)
-              .then(({ ok, cleared }) => ({ ok, deleted: cleared }));
+        const result = await goalControls.goalDelete(eid, { expectedGoalId, expectedRevision });
         if (!result.ok || !result.deleted) {
           throw new Error(result.ok ? "goal was not deleted" : "goal delete rejected");
         }

@@ -106,8 +106,7 @@ try {
           () => null,
           (error) => String(error),
         );
-      const send = await rooms.send(id, "observe-only");
-      const ccSend = await ccRoom.send(id, "observe-only");
+      const ccSend = await ccRoom.send(id, "observe-only", "observe-only-1");
       const denied = await ccRoom.respondApproval(id, "missing-turn", "absent", {
         behavior: "deny",
         message: "fixture",
@@ -127,7 +126,6 @@ try {
         observed,
         rejectedModeChange,
         rejectedTakeover,
-        send,
         ccSend,
         denied,
         settings,
@@ -147,8 +145,7 @@ try {
   assert.ok(result.rejectedModeChange.includes("全放行未获批准"));
   assert.equal(result.observed.status, "observing");
   assert.ok(result.rejectedTakeover.includes("linked session transcript was not found"));
-  assert.equal(result.send, false);
-  assert.equal(result.ccSend, false);
+  assert.equal(result.ccSend.status, "rejected");
   assert.equal(result.denied, false);
   assert.ok(
     result.settings.observing &&

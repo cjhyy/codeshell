@@ -10,6 +10,7 @@ import { join } from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
+import { connectDesktopSessions, hostAnswers } from "./test-utils/connectSessions.fixture";
 import type { RendererConfigurationTarget, SessionWorkspaceAuthority } from "../preload/types";
 import type { ModelOption } from "./chat/ModelPill";
 import type { PermissionMode } from "./chat/PermissionPill";
@@ -156,7 +157,7 @@ function seedActiveSession(): void {
     sessions: [
       {
         id: "session-a",
-        engineSessionId: "engine-a",
+        engineSessionId: "session-a",
         title: "Session A",
         createdAt: 1,
         updatedAt: 2,
@@ -217,6 +218,13 @@ function installCodeshellStub(): void {
     getSessionGitStatus: async () => ({ branch: "main", entries: [], clean: true }),
     getProjectGitBranches: async () => ({ isRepo: true, current: "main", branches: ["main"] }),
     getSessionWorkspace: async () => ({ root: "/tmp/repo-a", kind: "main" }),
+    getSessionWorkspaceAuthority: async () => ({
+      workspace: { root: "/tmp/repo-a", kind: "main" },
+      projectId: "repoA",
+      mainRootId: "root-a",
+      mainRoot: "/tmp/repo-a",
+      rootStatus: "ok",
+    }),
     listSessionWorktrees: async () => ({
       current: { root: "/tmp/repo-a", kind: "main" },
       mainRoot: "/tmp/repo-a",
@@ -283,6 +291,7 @@ afterAll(() => {
 });
 
 let external = false,
+  sessions: Awaited<ReturnType<typeof connectDesktopSessions>>,
   restore: () => void;
 beforeEach(async () => {
   external = false;
@@ -309,6 +318,18 @@ beforeEach(async () => {
   topBarProps = null;
   sidebarProps = null;
   installCodeshellStub();
+  sessions = await connectDesktopSessions({
+    rows: () => [
+      {
+        id: "session-a",
+        title: "Session A",
+        updatedAt: 2,
+        projectId: "repoA",
+        model: "default-model",
+      },
+    ],
+    capabilities: () => ({ compact: !external }),
+  });
   container = document.createElement("div");
   root = createRoot(container);
   await act(async () => {
@@ -317,7 +338,7 @@ beforeEach(async () => {
         <App />
       </ToastProvider>,
     );
-    await flushMicrotasks();
+    await hostAnswers();
   });
 });
 
@@ -331,6 +352,7 @@ afterEach(async () => {
   }
   root = null;
   container = null;
+  sessions.dispose();
   localStorageMock.clear();
   restoreGlobalProperty("localStorage", originalLocalStorageDescriptor);
   restoreGlobalProperty("window", originalWindowDescriptor);
@@ -344,15 +366,9 @@ function textOf(node: Node): string {
 }
 
 describe("App compact session UI", () => {
-  test("live automatic summaries belong to a single run and leave steering in charge", async () => {
-    const sessionId = "engine-a";
-    const steers: Array<{ text: string; id: string }> = [];
-    Object.assign(window.codeshell, {
-      steer: async (_session: string, text: string, id: string) => {
-        steers.push({ text, id });
-        return { result: { accepted: true } };
-      },
-    });
+  test("live automatic summaries belong to a single run and leave the queue alone", async () => {
+    const sessionId = "session-a";
+    const waiting = () => sessions.waiting(sessionId).map((item) => item.text);
     const emit = (event: Parameters<typeof stream>[0]["event"]) =>
       act(async () => {
         stream({ sessionId, event });
@@ -381,8 +397,11 @@ describe("App compact session UI", () => {
     await mark(1, "started");
     expect(chatProps?.autoCompacting).toBe(true);
     expect(chatProps?.compacting).toBe(false);
-    await act(async () => chatProps?.onQueueInput?.("follow-up"));
-    expect(steers.map((entry) => entry.text)).toEqual(["follow-up"]);
+    await act(async () => {
+      chatProps?.onQueueInput?.("follow-up");
+      await hostAnswers();
+    });
+    expect(waiting()).toEqual(["follow-up"]);
     await act(async () => sidebarProps?.onNewConversation?.());
     expect(chatProps?.autoCompacting).toBe(false);
     await act(async () => sidebarProps?.onSelectSession?.("repoA", "session-a"));
@@ -400,19 +419,17 @@ describe("App compact session UI", () => {
     await mark(3, "cancelled");
     expect(chatProps?.autoCompacting).toBe(false);
     expect(chatProps?.queuedInputCount).toBe(1);
-    await emit({ type: "steer_injected", ...steers[0]! });
-    expect(chatProps?.queuedInputCount).toBe(0);
     await mark(4, "started");
     await emit({ type: "turn_complete", reason: "completed", runId: "run" });
     await mark(5, "started");
     expect(chatProps?.autoCompacting).toBe(false);
-    expect(steers).toHaveLength(1);
+    expect(waiting()).toEqual(["follow-up"]);
     expect(runs).toHaveLength(0);
     expect(compactCalls).toHaveLength(0);
   });
 
   test("worker exit retires only its summaries before a new send owns the bucket", async () => {
-    const sessionId = "engine-a";
+    const sessionId = "session-a";
     const runId = "previous";
     const start = () =>
       stream({
@@ -435,118 +452,61 @@ describe("App compact session UI", () => {
     await act(async () => {
       start();
       chatProps?.onSend?.("new send");
-      await flushMicrotasks();
+      await hostAnswers();
     });
     expect(runs).toEqual([{ task: "new send", sessionId }]);
     expect(chatProps?.autoCompacting).toBe(false);
   });
 
-  test("clearing a local compact queue does not contact the engine, including on failure and retry", async () => {
-    const unsteer = mock(async () => ({ result: { removed: false } }));
-    Object.assign(window.codeshell, { unsteer });
-    await act(async () => {
-      chatProps?.onCompactCommand?.();
-      chatProps?.onQueueInput?.("withdrawn");
-    });
-    await act(async () => {
-      chatProps?.onClearQueuedInput?.();
-      compactResponses[0]!.reject(new Error("failed"));
-      await flushMicrotasks();
-    });
-    expect(chatProps?.compacting).toBe(false);
-    expect(chatProps?.queuedInputCount).toBe(0);
-    expect(runs).toEqual([]);
-    expect(unsteer).not.toHaveBeenCalled();
-    await act(async () => {
-      chatProps?.onCompactCommand?.();
-      chatProps?.onQueueInput?.("only after retry");
-    });
-    expect(compactCalls).toEqual(["engine-a", "engine-a"]);
-    expect(runs).toEqual([]);
-    await act(async () => {
-      compactResponses[1]!.resolve({ data: { before: 200, after: 80, strategy: "summary" } });
-      await flushMicrotasks();
-    });
-    expect(runs).toEqual([{ task: "only after retry", sessionId: "engine-a" }]);
-  });
-
-  test("after compaction, only the queued head launches and later items steer once in order", async () => {
-    const steers: Array<{ sessionId: string; text: string; id: string }> = [];
-    const revoked: string[] = [];
-    Object.assign(window.codeshell, {
-      steer: async (sessionId: string, text: string, id: string) => {
-        steers.push({ sessionId, text, id });
-        return { result: { accepted: true } };
-      },
-      unsteer: async (_sessionId: string, id: string) => {
-        revoked.push(id);
-        return { result: { removed: true } };
-      },
-    });
-    await act(async () => {
-      chatProps?.onCompactCommand?.();
-      for (const text of ["first", "withdrawn", "second", "third"]) chatProps?.onQueueInput?.(text);
-    });
-    await act(async () => chatProps?.onRemoveQueuedInput?.(1));
-    expect(chatProps?.queuedInputItems?.map((item) => item.text)).toEqual([
-      "first",
-      "second",
-      "third",
-    ]);
-    expect(runs).toEqual([]);
-    expect(steers).toEqual([]);
-    expect(revoked).toEqual([]);
-    await act(async () => {
-      compactResponses[0]!.resolve({ data: { before: 200, after: 80, strategy: "summary" } });
-      await flushMicrotasks();
-    });
-    expect(runs).toEqual([{ task: "first", sessionId: "engine-a" }]);
-    expect(steers.map(({ sessionId, text }) => [sessionId, text])).toEqual([
-      ["engine-a", "second"],
-      ["engine-a", "third"],
-    ]);
-    await act(async () => {
-      const { sessionId, text, id } = steers[0]!;
-      stream({ sessionId, event: { type: "steer_injected", text, id } });
-      await flushMicrotasks();
-    });
-    expect(chatProps?.queuedInputItems?.map((item) => item.text)).toEqual(["third"]);
-    await act(async () => chatProps?.onClearQueuedInput?.());
-    expect(revoked).toEqual([steers[1]!.id]);
-    expect(chatProps?.queuedInputCount).toBe(0);
-    expect(runs).toHaveLength(1);
-    expect(steers).toHaveLength(2);
-  });
-
+  // The Host holds what is sent while it compacts and sends it afterwards.
   test.each(["success", "failure"])(
-    "holds input through compaction %s and sends it once",
+    "hands input to the Host's queue once during compaction (%s)",
     async (outcome) => {
       await act(async () => {
         chatProps?.onCompactCommand?.();
         chatProps?.onCompactCommand?.();
         // A submit in the same event still sees the old ChatView props.
         chatProps?.onSend?.("after compaction");
-        await flushMicrotasks();
+        await hostAnswers();
       });
-      expect(compactCalls).toEqual(["engine-a"]);
+      expect(compactCalls).toEqual(["session-a"]);
       expect(chatProps?.compacting).toBe(true);
       expect(chatProps?.queuedInputCount).toBe(1);
-      expect(runs).toEqual([]);
 
       await act(async () => {
         if (outcome === "failure") compactResponses[0]!.reject(new Error("compact failed"));
         else
           compactResponses[0]!.resolve({ data: { before: 200, after: 80, strategy: "summary" } });
-        await flushMicrotasks();
+        await hostAnswers();
       });
       expect(chatProps?.compacting).toBe(false);
-      expect(chatProps?.queuedInputCount).toBe(0);
-      expect(runs).toEqual([{ task: "after compaction", sessionId: "engine-a" }]);
+      expect(sessions.waiting("session-a").map((item) => item.text)).toEqual(["after compaction"]);
+      expect(runs).toEqual([]);
       expect(textOf(container!)).toContain(
         outcome === "failure" ? "compact failed" : "200 → 80 tokens",
       );
     },
   );
+
+  test("removing and clearing messages during compaction takes them out of the Host's queue", async () => {
+    await act(async () => {
+      chatProps?.onCompactCommand?.();
+      for (const text of ["first", "withdrawn", "second"]) chatProps?.onQueueInput?.(text);
+      await hostAnswers();
+    });
+    await act(async () => {
+      chatProps?.onRemoveQueuedInput?.(1);
+      await hostAnswers();
+    });
+    expect(chatProps?.queuedInputItems?.map((item) => item.text)).toEqual(["first", "second"]);
+    await act(async () => {
+      chatProps?.onClearQueuedInput?.();
+      await hostAnswers();
+    });
+    expect(sessions.waiting("session-a")).toEqual([]);
+    expect(chatProps?.queuedInputCount).toBe(0);
+    expect(runs).toEqual([]);
+  });
 
   test("refuses /compact for a Codex / Claude Code session instead of compacting the native Engine", async () => {
     await act(async () => {

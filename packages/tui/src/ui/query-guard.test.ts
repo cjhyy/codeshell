@@ -11,7 +11,7 @@ describe("QueryGuard ownership fencing", () => {
     expect(guard.ownsLocalRun(token, controller)).toBe(true);
     expect(guard.ownsLocalRun(token + 1, controller)).toBe(false);
     expect(guard.ownsLocalRun(token, new AbortController())).toBe(false);
-    guard.forceEnd();
+    guard.endLocalResponse(token);
     const next = guard.reserve()!;
     guard.tryStart(new AbortController(), next);
     expect(guard.ownsLocalRun(token, controller)).toBe(false);
@@ -30,13 +30,13 @@ describe("QueryGuard ownership fencing", () => {
     expect(guard.getSnapshot()).toBe(false);
   });
 
-  it("does not let a cancelled run's stale finally release a newer external run", () => {
+  it("does not let an ended run's stale finally release a newer external run", () => {
     const guard = new QueryGuard();
     const oldToken = guard.reserve();
     expect(oldToken).not.toBeNull();
     expect(guard.tryStart(new AbortController(), oldToken!)).toBe(true);
 
-    guard.forceEnd("cancel old run");
+    guard.endLocalResponse(oldToken!);
     expect(guard.startExternal()).not.toBeNull();
     expect(guard.getSnapshot()).toBe(true);
 
@@ -56,7 +56,6 @@ describe("QueryGuard ownership fencing", () => {
     expect(guard.endLocalResponse(localToken!)).toBe(true);
     expect(guard.getSnapshot()).toBe(false);
     expect(guard.startExternal()).not.toBeNull();
-    expect(guard.getSignal()).toBeNull();
     guard.end(localToken!);
     expect(guard.getSnapshot()).toBe(true);
     expect(guard.endExternal()).toBe(true);
@@ -77,7 +76,7 @@ describe("QueryGuard ownership fencing", () => {
     const guard = new QueryGuard();
     const oldToken = guard.reserve()!;
     expect(guard.tryStart(new AbortController(), oldToken)).toBe(true);
-    guard.forceEnd("cancel old run");
+    guard.endLocalResponse(oldToken);
 
     const newToken = guard.reserve()!;
     expect(guard.tryStart(new AbortController(), newToken)).toBe(true);
@@ -86,16 +85,5 @@ describe("QueryGuard ownership fencing", () => {
 
     guard.end(newToken);
     expect(guard.getSnapshot()).toBe(false);
-  });
-
-  it("reports whether forceEnd cancelled a local or external owner", () => {
-    const guard = new QueryGuard();
-    const localToken = guard.reserve()!;
-    expect(guard.tryStart(new AbortController(), localToken)).toBe(true);
-    expect(guard.forceEnd("local")).toBe("local");
-
-    expect(guard.startExternal()).not.toBeNull();
-    expect(guard.forceEnd("external")).toBe("external");
-    expect(guard.forceEnd("idle")).toBeNull();
   });
 });

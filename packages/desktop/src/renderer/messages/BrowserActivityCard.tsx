@@ -11,7 +11,11 @@ import { cn } from "@/lib/utils";
 import { BrowserToolCard } from "../tool-cards/BrowserToolCard";
 import type { AttachmentContext } from "../tool-cards/attachments";
 import { browserPageHost } from "../tool-cards/browserPage";
-import { useBrowserTakeover, type BrowserTakeoverAction } from "../tool-cards/useBrowserTakeover";
+import {
+  useBrowserTakeover,
+  type BrowserTakeoverAction,
+  type BrowserTakeoverView,
+} from "../tool-cards/useBrowserTakeover";
 import { useAnchoredLayoutChange } from "../chat/TranscriptScrollContext";
 import { useT, type TFunction } from "../i18n/I18nProvider";
 import type { ToolMessage } from "../types";
@@ -24,7 +28,14 @@ interface Props extends AttachmentContext {
   turnEpoch?: number;
 }
 
-type ActivityState = "running" | "waiting" | "returned" | "cancelled" | "failed" | "completed";
+type ActivityState =
+  | "running"
+  | "waiting"
+  | "returned"
+  | "cancelled"
+  | "lost"
+  | "failed"
+  | "completed";
 
 function stringArg(message: ToolMessage, key: string): string | undefined {
   const live = message.argsLive?.[key];
@@ -40,7 +51,7 @@ function stringArg(message: ToolMessage, key: string): string | undefined {
 function activityState(
   tools: ToolMessage[],
   handoffTool: ToolMessage | undefined,
-  handoff: BrowserTakeoverReceipt | undefined,
+  handoff: BrowserTakeoverView | undefined,
 ): ActivityState {
   if (tools.some((tool) => tool.status === "running" || tool.status === "queued")) return "running";
   if (handoff?.state === "waiting") return "waiting";
@@ -55,6 +66,7 @@ function stateLabel(t: TFunction, state: ActivityState): string {
     case "waiting":
     case "returned":
     case "cancelled":
+    case "lost":
       return t(`chat.browserHandoff.${state}`);
     default:
       return t(`chat.browserActivity.${state}`);

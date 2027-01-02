@@ -235,8 +235,7 @@ export function readWorkbenchAttachment(
 const queues = new WeakMap<Hello, SessionSettingsQueue>();
 export function captureWorkbenchPort() {
   const bridge = window.codeshell.sessionV3;
-  if (!bridge) return;
-  const owner = installed.get(bridge);
+  const owner = bridge && installed.get(bridge);
   const hello = owner?.client.hello;
   if (!owner || !hello) throw new Error("Desktop Session unavailable");
   const verify = () => {

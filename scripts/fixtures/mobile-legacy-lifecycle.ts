@@ -3,7 +3,7 @@ import { getProjectStore } from "../../packages/desktop/src/main/project-store.j
 import { ccRoomReads } from "../../packages/desktop/src/host/composition/cc-room-reads.js";
 import { externalSessions } from "../../packages/desktop/src/host/composition/cc-room-history.js";
 import { HostBusinessCalls } from "../../packages/desktop/src/host/composition/business-calls.js";
-// Legacy CLI rooms: real authenticated transport, production Main handlers,
+// Legacy CLI rooms: real authenticated transport, production Host room handlers,
 // RoomManager, resident processes, approval bridge and disk transcript follower.
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
@@ -32,9 +32,13 @@ import {
 import { desktopRoomModeHostBoundary } from "../../packages/desktop/src/main/cc-room/room-mode-host-boundary.js";
 import { publishRoomEnded } from "../../packages/desktop/src/host/rooms/lifecycle.js";
 import {
-  handleClientEvent,
-  type OrchestratorCtx,
-} from "../../packages/desktop/src/main/mobile-remote/handle-client-event.js";
+  handleCcRoomEvent,
+  type MobileCcRoomContext,
+} from "../../packages/desktop/src/host/rooms/phone-cc-events.js";
+import {
+  handleRoomEvent,
+  type MobileRoomContext,
+} from "../../packages/desktop/src/host/rooms/phone-events.js";
 
 const NativeWebSocket = globalThis.WebSocket;
 type Kind = "claude-code" | "codex";
@@ -54,7 +58,7 @@ export async function runLegacyLifecycle(root: string) {
     rootDir: join(root, "legacy-uploads"),
     cleanupIntervalMs: 0,
   });
-  let context!: OrchestratorCtx;
+  let context!: MobileRoomContext & MobileCcRoomContext;
   const routed: string[] = [];
   const remote = new RemoteHostManager({
     devices,
@@ -62,7 +66,9 @@ export async function runLegacyLifecycle(root: string) {
     async onClientEvent(event) {
       assert(remote.hasAuthenticatedViewer(event.viewerId!, event.deviceId!));
       routed.push(event.type);
-      await handleClientEvent(context, event);
+      // The Host answers every room event (see host/rooms/phone.ts).
+      if (event.type.startsWith("session-v2/rooms/cli/")) await handleCcRoomEvent(context, event);
+      else if (event.type.startsWith("session-v2/rooms/")) await handleRoomEvent(context, event);
     },
   });
   const approvalBridge = new ApprovalBridge({
@@ -164,7 +170,7 @@ export async function runLegacyLifecycle(root: string) {
     settleMobileUploadClaims: async (id: string, claims: any[], action: "release" | "finalize") => {
       for (const claim of claims) await uploads[action](id, claim.uploadId, claim.claimId);
     },
-  } as unknown as OrchestratorCtx;
+  } as unknown as MobileRoomContext & MobileCcRoomContext;
   const fileFor = (kind: Kind, id: string) =>
     kind === "claude-code"
       ? join(homedir(), ".claude/projects", encodeCwd(cwd), `${id}.jsonl`)

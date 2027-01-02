@@ -15,7 +15,7 @@ import {
   type Frame,
 } from "../../../../../scripts/session-items-fixture";
 import { readSummary } from "../../../app/workbenchInput";
-import { buildItemHandoff } from "../../../externalRuntimeRun";
+import { buildItemHandoff } from "../../../../shared/session-handoff";
 import { turnOf } from "../../../test-utils/v3Host.fixture";
 
 const asked: Frame[] = [

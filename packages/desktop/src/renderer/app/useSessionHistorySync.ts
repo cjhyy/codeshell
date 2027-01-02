@@ -13,7 +13,6 @@ import {
   NO_REPO_KEY,
   type SessionIndex,
 } from "../transcripts";
-import { forgetExternalRuntimeSession } from "../externalRuntimeRun";
 import { forgetSessionTerminals } from "../panels/terminalLifecycle";
 import type { MainChatAction, MainChatLocalMap } from "./mainChatLocal";
 import type { QueuedInputState } from "../queuedInput";
@@ -56,8 +55,6 @@ export function useSessionHistorySync(params: Params) {
           current.activeBucketRef.current = bucketKey(projectId, null);
       }
     }
-    // Main already stopped the runtime. Only forget the renderer's cached binding.
-    forgetExternalRuntimeSession(engineId);
     if (deletedBuckets.size === 0) return;
 
     current.sessionIndicesRef.current = workbenchDirectory.snapshot();

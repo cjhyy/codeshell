@@ -14,15 +14,11 @@ import { afterAll, afterEach, describe, expect, mock, test, spyOn } from "bun:te
 import React, { act } from "react";
 import { ToastProvider } from "./ui/ToastProvider";
 import { createRoot, type Root } from "react-dom/client";
-import type {
-  ApprovalRequestEnvelope,
-  ApprovalResolvedEnvelope,
-  InputAttachmentMeta,
-} from "../preload/types";
+import type { ApprovalRequestEnvelope, ApprovalResolvedEnvelope } from "../preload/types";
 import type { Message } from "./types";
-import { resetExternalRuntimeSessions } from "./externalRuntimeRun";
 import { stubPetSpriteAssets } from "./test-utils/stubPetSpriteAssets";
 import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
+import { connectDesktopSessions, hostAnswers } from "./test-utils/connectSessions.fixture";
 import { I18nProvider } from "./i18n/I18nProvider";
 import type { PermissionMode } from "./chat/PermissionPill";
 import type { ModelOption } from "./chat/ModelPill";
@@ -421,7 +417,7 @@ function seedApp(options: {
       sessions: [
         {
           id: "session-c",
-          engineSessionId: "engine-c",
+          engineSessionId: "session-c",
           title: "Session C",
           createdAt: 1,
           updatedAt: 1,
@@ -456,7 +452,7 @@ function seedApp(options: {
       ? [
           {
             id: "session-a",
-            engineSessionId: "engine-a",
+            engineSessionId: "session-a",
             title: "Session A",
             createdAt: 1,
             updatedAt: 2,
@@ -465,7 +461,7 @@ function seedApp(options: {
             ? [
                 {
                   id: "session-b",
-                  engineSessionId: "engine-b",
+                  engineSessionId: "session-b",
                   title: "Session B",
                   createdAt: 1,
                   updatedAt: 1,
@@ -674,11 +670,12 @@ async function flushApp(waitMs = 0): Promise<void> {
   await act(async () => {
     await flushMicrotasks();
     if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
-    await flushMicrotasks();
+    await hostAnswers();
   });
 }
 
 let restoreQuick: (() => void) | undefined;
+let sessions: Awaited<ReturnType<typeof connectDesktopSessions>> | undefined;
 let quickHost: Awaited<ReturnType<typeof panelHost>>;
 async function mountApp(options: {
   quick?: Parameters<typeof panelHost>[1];
@@ -765,12 +762,16 @@ async function mountApp(options: {
     options.externalRuntimeModels,
   );
   if (options.quick || options.panelTabs.some((tab) => tab.kind === "quickChat")) {
-    quickHost = await panelHost({ sessionId: "engine-a", projectId: "repoA" }, options.quick);
+    quickHost = await panelHost({ sessionId: "session-a", projectId: "repoA" }, options.quick);
     const spy = spyOn(connection, "workbenchClient").mockReturnValue(quickHost.client);
     restoreQuick = () => {
       spy.mockRestore();
       quickHost.client.dispose();
     };
+  } else {
+    sessions = await connectDesktopSessions({
+      capabilities: () => ({ effort: true }),
+    });
   }
   if (options.projectSettings) {
     window.codeshell.getConfigurationSettings = async () => options.projectSettings!;
@@ -867,6 +868,8 @@ afterEach(async () => {
   }
   restoreQuick?.();
   restoreQuick = undefined;
+  sessions?.dispose();
+  sessions = undefined;
   root = null;
   container = null;
   streamListeners.clear();
@@ -886,7 +889,6 @@ afterEach(async () => {
   browserSessionRegistrations = [];
   configureCalls = [];
   externalRuntimeStopCalls = [];
-  resetExternalRuntimeSessions();
   chatProps = null;
   topBarProps = null;
   sidebarProps = null;
@@ -971,7 +973,7 @@ describe("App quick-chat integration", () => {
 
   test("forwards a failed workspace lookup and retry to the visible desktop header", async () => {
     await mountApp({ withNormalSession: true, panelTabs: [] });
-    expect(topBarProps?.sessionId).toBe("engine-a");
+    expect(topBarProps?.sessionId).toBe("session-a");
     expect(topBarProps?.projectPath).toBe("/tmp/repo-a");
     const original = window.codeshell.getSessionWorkspaceAuthority;
     const calls: string[] = [];
@@ -981,7 +983,7 @@ describe("App quick-chat integration", () => {
       return original(id);
     };
     await act(async () => {
-      emitStream("engine-a", { type: "session_started", sessionId: "engine-a" });
+      emitStream("session-a", { type: "session_started", sessionId: "session-a" });
       await flushMicrotasks();
     });
     expect(topBarProps?.projectPath).toBeNull();
@@ -994,7 +996,7 @@ describe("App quick-chat integration", () => {
     await act(async () => {
       await topBarProps!.workspaceAuthority.retryWorkspaceAuthority();
     });
-    expect(calls).toEqual(["engine-a", "engine-a"]);
+    expect(calls).toEqual(["session-a", "session-a"]);
     expect(topBarProps?.projectPath).toBe("/tmp/repo-a");
   });
 
@@ -1011,7 +1013,7 @@ describe("App quick-chat integration", () => {
         label: "Sonnet",
         provider: "claude-code",
       });
-      await flushMicrotasks();
+      await hostAnswers();
     });
     expect(chatProps?.activeModelKey).toBe("claude-code/sonnet");
     expect(settings.sessionDefaults.model).toBe("codex/gpt-6.1-sol");
@@ -1149,7 +1151,7 @@ describe("App quick-chat integration", () => {
 
     await act(async () => {
       selectMainModel({ key: "native-model", label: "Native", provider: "test" });
-      await flushMicrotasks();
+      await hostAnswers();
     });
 
     // The Host retires the external runtime once the new model is stored.
@@ -1160,7 +1162,7 @@ describe("App quick-chat integration", () => {
       sessions: Array<{ id: string; engineSessionId?: string }>;
     };
     expect(index.sessions.find((session) => session.id === "session-a")?.engineSessionId).toBe(
-      "engine-a",
+      "session-a",
     );
   });
 
@@ -1203,13 +1205,13 @@ describe("App quick-chat integration", () => {
         label: "Session A model",
         provider: "test",
       });
-      await flushMicrotasks();
+      await hostAnswers();
     });
     expect(chatProps?.activeModelKey).toBe("session-a-model");
 
     await act(async () => {
       sidebarProps?.onSelectSession("repoA", "session-b");
-      await flushMicrotasks();
+      await hostAnswers();
     });
     await flushApp();
 
@@ -1217,7 +1219,7 @@ describe("App quick-chat integration", () => {
     expect(chatProps?.activeModelKey).toBe("default-model");
     await act(async () => {
       sidebarProps?.onSelectSession("repoA", "session-a");
-      await flushMicrotasks();
+      await hostAnswers();
     });
     expect(chatProps?.activeModelKey).toBe("session-a-model");
   });
@@ -1285,7 +1287,7 @@ describe("App quick-chat integration", () => {
     await act(async () => {
       sidebarProps?.onNewConversation();
       void previousChat.onSend("fresh send", { bucket: previousChat.sendBucket });
-      await flushMicrotasks();
+      await hostAnswers();
     });
 
     expect(runCalls).toHaveLength(1);
@@ -1328,14 +1330,14 @@ describe("App quick-chat integration", () => {
       await act(async () => {
         sidebarProps?.onToggleProject("repoA");
         sidebarProps?.onToggleProject("unrelated");
-        await flushMicrotasks();
+        await hostAnswers();
       });
       expect(sidebarProps.collapsedProjects.has("repoA")).toBe(true);
 
       await act(async () => {
         if (entry === "global") sidebarProps?.onNewConversation();
         else sidebarProps?.onNewConversationForProject("repoA");
-        await flushMicrotasks();
+        await hostAnswers();
       });
       expect([...sidebarProps.collapsedProjects]).toEqual(["unrelated"]);
       expect(sidebarProps.activeSessionId).toBeNull();
@@ -1343,7 +1345,7 @@ describe("App quick-chat integration", () => {
 
       await act(async () => {
         void previousChat.onSend("visible new session", { bucket: previousChat.sendBucket });
-        await flushMicrotasks();
+        await hostAnswers();
       });
       await flushApp();
 
@@ -1379,20 +1381,20 @@ describe("App quick-chat integration", () => {
 
     await act(async () => {
       sidebarProps?.onSelectSession("repoA", "session-a");
-      await flushMicrotasks();
+      await hostAnswers();
     });
     await flushApp();
     // A callback captured from the draft follows the newly active bucket, and
     // the Session's listed Host model sends at once (no model re-read).
     await act(async () => {
       void previousChat.onSend("selected send", { bucket: previousChat.sendBucket });
-      await flushMicrotasks();
+      await hostAnswers();
     });
     expect(runCalls).toHaveLength(1);
     expect(runCalls[0]?.opts).toEqual(
       expect.objectContaining({
         bucket: "repoA::session-a",
-        sessionId: "engine-a",
+        sessionId: "session-a",
       }),
     );
   });
@@ -1412,7 +1414,7 @@ describe("App quick-chat integration", () => {
                 {
                   id: opts.sessionId,
                   provider: "openai",
-                  modelConnectionId: opts.sessionId === "engine-a" ? "conn-a" : "native-model",
+                  modelConnectionId: opts.sessionId === "session-a" ? "conn-a" : "native-model",
                 },
               ]
             : [],
@@ -1428,7 +1430,7 @@ describe("App quick-chat integration", () => {
     ] as const) {
       await act(async () => {
         await sidebarProps!.onSelectSession("repoA", id);
-        await flushMicrotasks();
+        await hostAnswers();
       });
       // Never "reading this Session's model" for a listed Session.
       expect(chatProps?.activeModelKey).toBe(model);
@@ -1436,545 +1438,52 @@ describe("App quick-chat integration", () => {
     }
     await act(async () => {
       void chatProps!.onSend("follow-up", { bucket: chatProps!.sendBucket });
-      await flushMicrotasks();
+      await hostAnswers();
     });
     expect(runCalls.map(({ prompt, opts }) => [prompt, opts.model, opts.bucket])).toEqual([
       ["follow-up", "conn-a", "repoA::session-a"],
     ]);
     // The directory row is the only model source: one listing per Session.
-    expect(reads.sort()).toEqual(["engine-a", "engine-b"]);
+    expect(reads.sort()).toEqual(["session-a", "session-b"]);
   });
 
-  test.each(["same model", "native model", "immediate submit"] as const)(
-    "resumes a model-blocked attachment in FIFO order after explicit selection (%s)",
-    async (mode) => {
-      const start = deferred<any>();
-      const completion = deferred<void>();
-      const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
-      const sent: Array<{
-        text: string;
-        clientMessageId: string;
-        attachments?: InputAttachmentMeta[];
-      }> = [];
-      const file: InputAttachmentMeta = {
-        id: "attachment-A",
-        kind: "file",
-        path: "owner-A.pdf",
-        absPath: "/tmp/repo-a/owner-A.pdf",
-        sessionId: "session-a",
-        origin: "picker",
-        size: 15,
-        sha256: "ec5cb841d768ed1b95347d14c7772296f937674e499b466698d848f75e5da7c15",
-        createdAt: 1,
-      };
-      const orchardRow = { id: "engine-a", provider: "codex", model: orchard };
-      await mountApp({
-        withNormalSession: true,
-        withSecondSession: true,
-        panelTabs: [],
-        sidebarCollapsed: false,
-        readModelRecords: async ({ sessionId } = {}) => {
-          if (sessionId === "session-a" && mode === "same model")
-            return { sessions: [{ ...orchardRow, id: sessionId }], nextCursor: null };
-          if (sessionId === "engine-a") return { sessions: [orchardRow], nextCursor: null };
-          return {
-            sessions: sessionId ? [{ id: sessionId, modelConnectionId: "native-model" }] : [],
-            nextCursor: null,
-          };
-        },
-      });
-      Object.assign(window.codeshell.externalRuntime, {
-        start: () => start.promise,
-        send: async (payload: (typeof sent)[number]) => {
-          sent.push(payload);
-          if (payload.clientMessageId === "old-A") await completion.promise;
-          return { ok: true, reason: "completed", text: "" };
-        },
-      });
-      Object.assign(window.codeshell, {
-        run: async (prompt: string, opts: Record<string, unknown>) => {
-          runCalls.push({ prompt, opts });
-          if (opts.clientMessageId === "old-A") await completion.promise;
-          return { reason: "completed", text: "" };
-        },
-        steer: async () => ({ result: { accepted: false } }),
-        unsteer: async () => ({ result: { removed: true } }),
-      });
-      await act(async () => chatProps!.onDraftChange("old text"));
-      let launch: ReturnType<NonNullable<typeof chatProps>["onSend"]>;
-      await act(async () => {
-        launch = chatProps!.onSend("old text", { clientMessageId: "old-A", attachments: [file] });
-        chatProps!.onDraftChange("");
-        await flushMicrotasks();
-      });
-      // Another model chosen for A while its launch starts revokes that launch.
-      await act(async () => {
-        // A runtime-to-runtime change: no runtime stop, only the route moves.
-        selectMainModel({ key: "codex/gpt-other", label: "Other", provider: "codex" });
-        chatProps!.onDraftChange("new draft");
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        start.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] });
-        await launch;
-        await flushMicrotasks();
-      });
-      expect(chatProps?.activeModelKey).toBe("codex/gpt-other");
-      expect(chatProps?.queuedInputCount).toBe(1);
-      expect(sent).toEqual([]);
-      expect(runCalls).toEqual([]);
-
-      const select = (key: string) => selectMainModel({ key, label: key, provider: "test" });
-      await act(async () => {
-        await sidebarProps!.onSelectSession("repoA", "session-b");
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        select("native-model");
-        await flushMicrotasks();
-      });
-      expect(sent).toEqual([]);
-      expect(runCalls).toEqual([]);
-      await act(async () => {
-        await sidebarProps!.onSelectSession("repoA", "session-a");
-        await flushMicrotasks();
-      });
-      expect(chatProps?.draft).toBe("new draft");
-      const target = mode === "same model" ? orchard : "native-model";
-      const submitNew = () => chatProps!.onSend("new draft", { clientMessageId: "new-A" });
-      await act(async () => {
-        await select(target);
-        if (mode === "immediate submit") {
-          void submitNew();
-          void submitNew();
-        }
-        await flushMicrotasks();
-      });
-      const delivered = () =>
-        target === orchard
-          ? sent.map(({ text, clientMessageId, attachments }) => [
-              text,
-              clientMessageId,
-              attachments,
-            ])
-          : runCalls.map(({ prompt, opts }) => [prompt, opts.clientMessageId, opts.attachments]);
-      const old = ["old text", "old-A", [file]];
-      const newDraft = ["new draft", "new-A", undefined];
-      expect(delivered()).toEqual([old]);
-      if (mode !== "immediate submit") {
-        expect(chatProps?.draft).toBe("new draft");
-        await act(async () => {
-          void submitNew();
-          await flushMicrotasks();
-        });
-      }
-      expect(delivered()).toEqual([old]);
-      expect(chatProps?.queuedInputCount).toBe(1);
-      await act(async () => {
-        completion.resolve();
-        await flushMicrotasks();
-      });
-      expect(delivered()).toEqual([old, newDraft]);
-      expect(chatProps?.queuedInputCount).toBe(0);
-    },
-  );
-
-  test.each([
-    "start rejection",
-    "first launch failure result",
-    "send rejection",
-    "send failure result",
-    "unknown delivery",
-    "stopped launch",
-    "superseded launch",
-  ] as const)(
-    "keeps undelivered direct drafts without replaying dispatched turns (%s)",
-    async (mode) => {
-      const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
-      const setup = deferred<any>();
-      const sent: Array<{ text: string; clientMessageId: string }> = [];
-      let startCalls = 0;
-      const isFirst = mode === "first launch failure result";
-      await mountApp({
-        withNormalSession: !isFirst,
-        startInDraft: isFirst,
-        panelTabs: [],
-        settings: { sessionDefaults: { model: orchard } },
-        readModelRecords: async ({ sessionId } = {}) => ({
-          sessions: sessionId ? [{ id: sessionId, provider: "codex", model: orchard }] : [],
-          nextCursor: null,
-        }),
-      });
-      Object.assign(window.codeshell.externalRuntime, {
-        start: () =>
-          ++startCalls === 1
-            ? setup.promise
-            : Promise.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] }),
-        send: async (payload: (typeof sent)[number]) => {
-          sent.push(payload);
-          if (mode === "send rejection") throw new Error("send connection reset");
-          if (mode === "send failure result")
-            return { ok: false, reason: "external_runtime_error" };
-          if (mode === "unknown delivery") return { ok: false, reason: "unknown" };
-          return { ok: true };
-        },
-      });
-      await act(async () => chatProps!.onDraftChange("unsent direct text"));
-      let first: ReturnType<NonNullable<typeof chatProps>["onSend"]>;
-      await act(async () => {
-        first = chatProps!.onSend("unsent direct text", { clientMessageId: "direct-A" });
-        chatProps!.onDraftChange("");
-        await flushMicrotasks();
-      });
-      expect(startCalls).toBe(1);
-      if (mode === "stopped launch") {
-        await act(async () => {
-          chatProps!.onStop();
-        });
-      }
-      if (mode === "superseded launch") {
-        await act(async () => {
-          void chatProps!.onSend("successor", { clientMessageId: "new-A" });
-        });
-      }
-      await act(async () => {
-        if (isFirst) setup.resolve({ ok: false, text: "cannot open this project" });
-        else if (mode === "start rejection" || mode.endsWith("launch"))
-          setup.reject(new Error("cannot open this project"));
-        else setup.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] });
-        await first;
-        await flushMicrotasks();
-      });
-      if (isFirst || mode === "start rejection") {
-        expect(sent).toEqual([]);
-        expect(markAttachmentsSentCalls).toEqual([]);
-        expect(chatProps?.draft).toBe("unsent direct text");
-        await act(async () => {
-          await chatProps!.onSend("unsent direct text");
-          await flushMicrotasks();
-        });
-        expect(sent.map(({ clientMessageId }) => clientMessageId)).toEqual(["direct-A"]);
-      } else {
-        expect(chatProps?.queuedInputCount).toBe(0);
-        expect(chatProps?.draft).toBe("");
-        const ids =
-          mode === "stopped launch" ? [] : [mode === "superseded launch" ? "new-A" : "direct-A"];
-        expect(sent.map(({ clientMessageId }) => clientMessageId)).toEqual(ids);
-      }
-    },
-  );
-
-  test.each(["queued", "removed", "editable"] as const)(
-    "preserves later input during a direct start failure (%s)",
-    async (later) => {
-      const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
-      const setup = deferred<never>();
-      const sent: Array<{ text: string; clientMessageId: string }> = [];
-      let starts = 0;
-      await mountApp({
-        withNormalSession: true,
-        panelTabs: [],
-        settings: { sessionDefaults: { model: orchard } },
-        readModelRecords: async ({ sessionId } = {}) => ({
-          sessions: sessionId ? [{ id: sessionId, provider: "codex", model: orchard }] : [],
-          nextCursor: null,
-        }),
-      });
-      Object.assign(window.codeshell.externalRuntime, {
-        start: () =>
-          ++starts === 1
-            ? setup.promise
-            : Promise.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] }),
-        send: async (item: (typeof sent)[number]) => {
-          sent.push(item);
-          return { ok: true };
-        },
-      });
-      await act(async () => {
-        chatProps!.onDraftChange("first draft");
-      });
-      await act(async () => {
-        void chatProps!.onSend("first draft", { clientMessageId: "first-A" });
-        chatProps!.onDraftChange("");
-        await flushMicrotasks();
-      });
-      expect(starts).toBe(1);
-      expect(chatProps?.busy).toBe(true);
-      if (later === "removed") {
-        await act(async () => {
-          chatProps!.onQueueInput?.("later draft", { clientMessageId: "later-A" });
-        });
-        expect(chatProps?.queuedInputCount).toBe(1);
-        await act(async () => {
-          chatProps!.onRemoveQueuedInput?.(0);
-        });
-      }
-      await act(async () => {
-        if (later === "queued")
-          chatProps!.onQueueInput?.("later draft", { clientMessageId: "later-A" });
-        if (later === "editable") chatProps!.onDraftChange("still writing");
-        setup.reject(new Error("dir_missing"));
-        await flushMicrotasks();
-      });
-      expect(sent).toEqual([]);
-      expect(starts).toBe(1);
-      expect(chatProps?.queuedInputCount).toBe(
-        later === "removed" ? 0 : later === "editable" ? 1 : 2,
-      );
-      expect(chatProps?.draft).toBe(
-        later === "removed" ? "first draft" : later === "editable" ? "still writing" : "",
-      );
-      await act(async () => {
-        if (later === "removed") await chatProps!.onSend("first draft");
-        else await selectMainModel({ key: orchard, label: "Orchard", provider: "test" });
-      });
-      await flushApp();
-      expect(sent.map(({ text, clientMessageId }) => [text, clientMessageId])).toEqual(
-        later === "queued"
-          ? [
-              ["first draft", "first-A"],
-              ["later draft", "later-A"],
-            ]
-          : [["first draft", "first-A"]],
-      );
-    },
-  );
-
-  test.each([
-    "same without revisit",
-    "same after revisit",
-    "native after revisit",
-    "remove restored head",
-    "same after canceled lookup",
-    "native after old approval lookup",
-  ] as const)(
-    "locks a restored PDF again when its retry fails before sending (%s)",
-    async (mode) => {
-      const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
-      const initial = deferred<any>();
-      const failed = deferred<any>();
-      const sent: Array<{
-        text: string;
-        clientMessageId: string;
-        attachments?: InputAttachmentMeta[];
-      }> = [];
-      let startCalls = 0;
-      const file: InputAttachmentMeta = {
-        id: "picker-A",
-        sessionId: "session-a",
-        kind: "file",
-        origin: "picker",
-        path: "owner-A.pdf",
-        absPath: "/tmp/repo-a/owner-A.pdf",
-        size: 0,
-        sha256: "",
-        createdAt: 1,
-      };
-      await mountApp({
-        sidebarCollapsed: false,
-        withNormalSession: true,
-        withSecondSession: true,
-        panelTabs: [],
-        readModelRecords: async ({ sessionId } = {}) => ({
-          sessions: sessionId
-            ? [
-                sessionId === "engine-b"
-                  ? { id: sessionId, provider: "openai", modelConnectionId: "native-model" }
-                  : { id: sessionId, provider: "codex", model: orchard },
-              ]
-            : [],
-          nextCursor: null,
-        }),
-      });
-      Object.assign(window.codeshell.externalRuntime, {
-        start: () => {
-          switch (++startCalls) {
-            case 1:
-              return initial.promise;
-            case 2:
-              return failed.promise;
-            default:
-              return Promise.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] });
-          }
-        },
-        send: async (payload: (typeof sent)[number]) => {
-          sent.push(payload);
-          return { ok: true, reason: "completed", text: "" };
-        },
-      });
-      Object.assign(window.codeshell, {
-        run: async (prompt: string, opts: Record<string, unknown>) => {
-          runCalls.push({ prompt, opts });
-          return { reason: "completed", text: "" };
-        },
-      });
-      const select = (key: string) => selectMainModel({ key, label: key, provider: "test" });
-      const switchTo = async (id: string) => {
-        await act(async () => {
-          await sidebarProps!.onSelectSession("repoA", id);
-          await flushMicrotasks();
-        });
-      };
-      await act(async () => chatProps!.onDraftChange("old PDF draft"));
-      let first: ReturnType<NonNullable<typeof chatProps>["onSend"]>;
-      await act(async () => {
-        first = chatProps!.onSend("old PDF draft", { clientMessageId: "old", attachments: [file] });
-        chatProps!.onDraftChange("");
-        await flushMicrotasks();
-      });
-      // Another runtime model chosen while the launch starts revokes it.
-      await act(async () => {
-        select("codex/gpt-other");
-        await flushMicrotasks();
-      });
-      await act(async () => chatProps!.onDraftChange("second text"));
-      await act(async () => {
-        initial.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] });
-        await first;
-      });
-      expect(chatProps?.queuedInputCount).toBe(1);
-      await act(async () => {
-        expect(await select(orchard)).toBe(true);
-        await flushMicrotasks();
-        void chatProps!.onSend("second text", { clientMessageId: "second" });
-        chatProps!.onDraftChange("still editing");
-      });
-      expect(startCalls).toBe(2);
-      expect(chatProps?.busy).toBe(true);
-      expect(chatProps?.onGuideQueuedInput).toBeUndefined();
-      expect(chatProps?.onForceSend).toBeUndefined();
-      expect(typeof chatProps?.onStop).toBe("function");
-      if (mode.endsWith("after revisit")) {
-        await switchTo("session-b");
-        await act(async () => {
-          select("native-model");
-        });
-        await switchTo("session-a");
-      }
-      await act(async () => {
-        failed.reject(new Error("dir_missing"));
-        await flushMicrotasks();
-      });
-      expect(sent).toEqual([]);
-      expect(runCalls).toEqual([]);
-      expect(markAttachmentsSentCalls).toEqual([]);
-      expect(chatProps?.draft).toBe("still editing");
-      expect(chatProps?.queuedInputCount).toBe(2);
-
-      if (mode === "same after canceled lookup" || mode === "native after old approval lookup") {
-        const modelInfo = window.codeshell.externalRuntime.modelInfo;
-        const delayed = deferred<ExternalRuntimeModelEntry>();
-        const lookup = mock((_key: string) => delayed.promise);
-        window.codeshell.externalRuntime.modelInfo = lookup;
-        const menu = new AbortController();
-        const before = localStorageMock.getItem("codeshell.overrides.model");
-        let selection: ReturnType<typeof selectMainModel>;
-        await act(async () => {
-          selection = selectMainModel(orchardPresentation, menu.signal);
-          await flushMicrotasks();
-        });
-        expect(lookup).toHaveBeenCalledTimes(1);
-        expect(lookup.mock.calls[0]?.[0]).toBe(orchard);
-        expect(chatProps?.activeModelKey).toBe(orchard);
-        expect(sent).toEqual([]);
-        expect(runCalls).toEqual([]);
-        if (mode === "same after canceled lookup") menu.abort();
-        await act(async () => {
-          delayed.resolve(
-            mode === "same after canceled lookup"
-              ? orchardPresentation
-              : { ...orchardPresentation, presentationRevision: "reapproved" },
-          );
-          expect(await selection).toBe(false);
-          await flushMicrotasks();
-        });
-        expect(localStorageMock.getItem("codeshell.overrides.model")).toBe(before);
-        expect(chatProps?.queuedInputCount).toBe(2);
-        expect(markAttachmentsSentCalls).toEqual([]);
-        expect(sent).toEqual([]);
-        expect(runCalls).toEqual([]);
-        window.codeshell.externalRuntime.modelInfo = modelInfo;
-      }
-
-      const removed = mode === "remove restored head";
-      const native = mode.startsWith("native") || removed;
-      await act(async () => {
-        if (removed) chatProps!.onRemoveQueuedInput?.(0);
-        expect(await select(native ? "native-model" : orchard)).toBe(true);
-      });
-      await flushApp();
-      const deliveries = native
-        ? runCalls.map(({ prompt, opts }) => [prompt, opts.clientMessageId, opts.attachments])
-        : sent.map(({ text, clientMessageId, attachments }) => [
-            text,
-            clientMessageId,
-            attachments,
-          ]);
-      const old = ["old PDF draft", "old", [file]];
-      const queued = ["second text", "second", undefined];
-      expect(deliveries).toEqual(removed ? [queued] : [old, queued]);
-      expect(markAttachmentsSentCalls).toHaveLength(removed ? 0 : 1);
-      expect(chatProps?.draft).toBe("still editing");
-    },
-  );
-
-  test("external Goal sends carry their Goal flags without a renderer-assembled objective", async () => {
+  test("external sends go out once through the Session, with their Goal choice and no assembled instructions", async () => {
     const objective = "Complete the fund research";
     const modelKey = "codex/gpt-5.6-sol";
-    const starts: Array<Record<string, any>> = [];
-    const sends: Array<Record<string, any>> = [];
     await mountApp({
       withNormalSession: true,
-      withSecondSession: true,
       panelTabs: [],
-      sidebarCollapsed: false,
       externalRuntimeKinds: ["codex"],
-      modelOverrides: { "repoA::session-a": modelKey, "repoA::session-b": modelKey },
+      modelOverrides: { "repoA::session-a": modelKey },
       persistedModel: { provider: "codex", model: modelKey },
     });
-    Object.assign(window.codeshell.externalRuntime, {
-      start: async (payload: Record<string, any>) => {
-        starts.push(payload);
-        return { kind: "codex", runtimeSessionId: "provider-thread", tools: [] };
-      },
-      send: async (payload: Record<string, any>) => {
-        sends.push(payload);
-        return { ok: true, streamed: true };
-      },
-    });
+    window.codeshell.run = (async (prompt: string, opts: Record<string, unknown>) => {
+      runCalls.push({ prompt, opts });
+      return { reason: "completed", text: "" };
+    }) as never;
+    const send = (text: string, options?: { suppressGoal?: boolean }) =>
+      act(async () => {
+        void chatProps!.onSend(text, options);
+        await hostAnswers();
+      });
 
     expect(topBarProps?.activeGoal).toBeNull();
     await act(async () => chatProps!.onGoalToggle(true));
     expect(chatProps?.goalEnabled).toBe(true);
-    await act(async () => {
-      await chatProps!.onSend(objective);
-      await flushMicrotasks();
-    });
-    await flushApp(30);
-    expect(sends[0]).toMatchObject({ sessionId: "session-a", text: objective, goal: objective });
-    expect(starts[0]?.hasGoal).toBe(true);
-    // Main reads the Session brief and related Sessions from the persisted
-    // catalog; the renderer never assembles those instructions or the goal.
-    expect(starts[0]?.developerInstructions).toBeUndefined();
+    await send(objective);
     expect(chatProps?.goalEnabled).toBe(false);
-    expect(runCalls).toHaveLength(0);
-
-    await act(async () => {
-      await chatProps!.onSend("Check the evidence");
-      await flushMicrotasks();
-    });
-    expect(sends[1]).toMatchObject({ text: "Check the evidence" });
-    expect(sends[1]).not.toHaveProperty("goal");
-    expect(sends[1]).not.toHaveProperty("disableGoal");
-
-    await act(async () => {
-      await chatProps!.onSend("Only summarize this reply", { suppressGoal: true });
-      await flushMicrotasks();
-    });
-    expect(sends[2]).toMatchObject({ text: "Only summarize this reply", disableGoal: true });
-    expect(sends[2]).not.toHaveProperty("goal");
-    expect(starts.at(-1)?.hasGoal).toBe(false);
-    expect(runCalls).toHaveLength(0);
+    await send("Check the evidence");
+    await send("Only summarize this reply", { suppressGoal: true });
+    expect(runCalls.map(({ prompt, opts }) => [prompt, opts.goal, opts.disableGoal])).toEqual([
+      [objective, objective, undefined],
+      ["Check the evidence", undefined, undefined],
+      ["Only summarize this reply", undefined, true],
+    ]);
+    for (const { opts } of runCalls) {
+      expect(opts.sessionId).toBe("session-a");
+      // Main reads the Session brief and related Sessions itself.
+      expect(opts).not.toHaveProperty("developerInstructions");
+    }
   });
 
   test("a rejected late answer cannot overwrite an externally cancelled question or publish success", async () => {
@@ -1989,14 +1498,14 @@ describe("App quick-chat integration", () => {
     };
     await act(async () => {
       emitApproval({
-        ...approvalEnvelope("engine-a", requestId, "__ask_user__"),
+        ...approvalEnvelope("session-a", requestId, "__ask_user__"),
         source: "external-runtime",
       });
       await flushMicrotasks();
     });
     const staleAnswer = chatProps!.onAskUserAnswer!;
     await act(async () => {
-      approvalResolvedListener!({ sessionId: "engine-a", requestId, approved: false });
+      approvalResolvedListener!({ sessionId: "session-a", requestId, approved: false });
       await flushMicrotasks();
       await Promise.resolve(staleAnswer(requestId, "late answer")).catch(() => {});
       await flushMicrotasks();
@@ -2019,8 +1528,8 @@ describe("App quick-chat integration", () => {
     });
     const requestId = "shared-question";
     await act(async () => {
-      emitApproval(approvalEnvelope("engine-a", requestId, "__ask_user__"));
-      emitApproval(approvalEnvelope("engine-b", requestId, "__ask_user__"));
+      emitApproval(approvalEnvelope("session-a", requestId, "__ask_user__"));
+      emitApproval(approvalEnvelope("session-b", requestId, "__ask_user__"));
       await flushMicrotasks();
     });
     await flushApp();
@@ -2028,7 +1537,7 @@ describe("App quick-chat integration", () => {
     await act(async () => {
       await answerA(requestId, "for A", undefined, {
         bucket: chatProps!.sendBucket,
-        engineSessionId: "engine-a",
+        engineSessionId: "session-a",
       });
       await flushMicrotasks();
     });
@@ -2039,7 +1548,7 @@ describe("App quick-chat integration", () => {
     await flushApp();
     expect(chatProps!.sendBucket).toBe("repoA::session-b");
     expect(chatProps!.messages).toContainEqual(
-      expect.objectContaining({ kind: "ask_user", requestId, engineSessionId: "engine-b" }),
+      expect.objectContaining({ kind: "ask_user", requestId, engineSessionId: "session-b" }),
     );
     expect(
       chatProps!.messages.find((message) => message.kind === "ask_user")?.answer,
@@ -2047,7 +1556,7 @@ describe("App quick-chat integration", () => {
     await act(async () => {
       await chatProps!.onAskUserAnswer!(requestId, "for B", undefined, {
         bucket: chatProps!.sendBucket,
-        engineSessionId: "engine-b",
+        engineSessionId: "session-b",
       });
       await flushMicrotasks();
     });
@@ -2057,15 +1566,15 @@ describe("App quick-chat integration", () => {
         return [submission.sessionId, submission.requestId, submission.answer];
       }),
     ).toEqual([
-      ["engine-a", requestId, "for A"],
-      ["engine-b", requestId, "for B"],
+      ["session-a", requestId, "for A"],
+      ["session-b", requestId, "for B"],
     ]);
     expect(chatProps!.messages).toContainEqual(
       expect.objectContaining({ requestId, answer: "for B" }),
     );
     // Session A's next question in the same run stays open beside its answered one.
     await act(async () => {
-      emitApproval(approvalEnvelope("engine-a", "next-question", "__ask_user__"));
+      emitApproval(approvalEnvelope("session-a", "next-question", "__ask_user__"));
       await sidebarProps!.onSelectSession("repoA", "session-a");
       await flushMicrotasks();
     });
@@ -2081,8 +1590,8 @@ describe("App quick-chat integration", () => {
     await mountApp({ withNormalSession: true, withSecondSession: true, panelTabs: [] });
     const requestId = "ambiguous-question";
     await act(async () => {
-      emitApproval(approvalEnvelope("engine-a", requestId, "__ask_user__"));
-      emitApproval(approvalEnvelope("engine-b", requestId, "__ask_user__"));
+      emitApproval(approvalEnvelope("session-a", requestId, "__ask_user__"));
+      emitApproval(approvalEnvelope("session-b", requestId, "__ask_user__"));
       await flushMicrotasks();
     });
     await flushApp();
@@ -2101,7 +1610,7 @@ describe("App quick-chat integration", () => {
     await mountApp({ withNormalSession: true, withSecondSession: true, panelTabs: [] });
     const requestId = "only-in-b";
     await act(async () => {
-      emitApproval(approvalEnvelope("engine-b", requestId, "__ask_user__"));
+      emitApproval(approvalEnvelope("session-b", requestId, "__ask_user__"));
       await flushMicrotasks();
     });
     await flushApp();
@@ -2110,7 +1619,7 @@ describe("App quick-chat integration", () => {
       await Promise.resolve(
         chatProps!.onAskUserAnswer!(requestId, "wrong place", undefined, {
           bucket: "repoA::session-a",
-          engineSessionId: "engine-a",
+          engineSessionId: "session-a",
         }),
       ).catch((error) => {
         failure = error;
@@ -2126,15 +1635,15 @@ describe("App quick-chat integration", () => {
     const task = "panel-task-1";
     await act(async () => {
       // The chat's own requests wait until the Host lists them as live.
-      emitApproval(approvalEnvelope("engine-a", "own-tool"));
-      emitApproval(approvalEnvelope("engine-a", "own-question", "__ask_user__"));
+      emitApproval(approvalEnvelope("session-a", "own-tool"));
+      emitApproval(approvalEnvelope("session-a", "own-question", "__ask_user__"));
       await flushMicrotasks();
     });
     await flushApp();
     expect(chatProps!.pendingApproval).toBeNull();
     expect(chatProps!.messages).toEqual([]);
     await act(async () => {
-      approvalResolvedListener!({ sessionId: "engine-a", requestId: "own-tool", approved: false });
+      approvalResolvedListener!({ sessionId: "session-a", requestId: "own-tool", approved: false });
       emitApproval(approvalEnvelope(task, "tool"));
       emitApproval(approvalEnvelope(task, "path", "__ask_user__"));
       await flushMicrotasks();
@@ -2169,10 +1678,10 @@ describe("App quick-chat integration", () => {
     });
     const requestId = "shared-question";
     await act(async () => {
-      emitApproval(approvalEnvelope("engine-a", "tool", "Bash"));
-      emitApproval(approvalEnvelope("engine-a", "tool", "Bash"));
-      emitApproval(approvalEnvelope("engine-a", requestId, "__ask_user__"));
-      emitApproval(approvalEnvelope("engine-b", requestId, "__ask_user__"));
+      emitApproval(approvalEnvelope("session-a", "tool", "Bash"));
+      emitApproval(approvalEnvelope("session-a", "tool", "Bash"));
+      emitApproval(approvalEnvelope("session-a", requestId, "__ask_user__"));
+      emitApproval(approvalEnvelope("session-b", requestId, "__ask_user__"));
       await flushMicrotasks();
     });
     await flushApp();
@@ -2180,7 +1689,7 @@ describe("App quick-chat integration", () => {
     await act(async () => {
       await chatProps!.onAskUserAnswer!(requestId, "for A", undefined, {
         bucket: chatProps!.sendBucket,
-        engineSessionId: "engine-a",
+        engineSessionId: "session-a",
       });
       await flushMicrotasks();
     });
@@ -2191,14 +1700,14 @@ describe("App quick-chat integration", () => {
 
   test("the Dock badge counts a waiting handoff and Panel confirmation, and drops them when Main says they ended", async () => {
     waitingTakeovers = [
-      { sessionId: "engine-a", id: "11111111-1111-4111-8111-111111111111", reason: "login" },
+      { sessionId: "session-a", id: "11111111-1111-4111-8111-111111111111", reason: "login" },
     ];
     waitingPanels = [
       { id: "11111111-1111-4111-8111-111111111111", kind: "open-link", appTitle: "Docs" },
     ];
     await mountApp({ withNormalSession: true, panelTabs: [] });
     await act(async () => {
-      emitApproval(approvalEnvelope("engine-a", "tool", "Bash"));
+      emitApproval(approvalEnvelope("session-a", "tool", "Bash"));
       await flushMicrotasks();
     });
     await flushApp();
@@ -2217,10 +1726,13 @@ describe("App quick-chat integration", () => {
   test("the Dock badge drops a request at its deadline without another event", async () => {
     await mountApp({ withNormalSession: true, panelTabs: [] });
     await act(async () => {
-      emitApproval({ ...approvalEnvelope("engine-a", "soon", "Bash"), expiresAt: Date.now() + 40 });
-      emitApproval(approvalEnvelope("engine-a", "kept", "Bash"));
       emitApproval({
-        ...approvalEnvelope("engine-a", "ask-soon", "__ask_user__"),
+        ...approvalEnvelope("session-a", "soon", "Bash"),
+        expiresAt: Date.now() + 40,
+      });
+      emitApproval(approvalEnvelope("session-a", "kept", "Bash"));
+      emitApproval({
+        ...approvalEnvelope("session-a", "ask-soon", "__ask_user__"),
         expiresAt: Date.now() + 40,
       });
       await flushMicrotasks();
@@ -2420,7 +1932,7 @@ describe("App quick-chat integration", () => {
     await mountApp({ withNormalSession: true, panelTabs: [{ id: "quick", kind: "quickChat" }] });
     const panel = currentQuickPanels()[0]!;
     expect(quickHost.calls("openQuickChat")).toEqual([
-      { hostId: "host", projectId: "repoA", sessionId: "engine-a" },
+      { hostId: "host", projectId: "repoA", sessionId: "session-a" },
     ]);
     expect(panel.creationStatus).toBe("ready");
     expect(panel.sourceTitle).toBe("Session A");
@@ -2460,13 +1972,13 @@ describe("App quick-chat integration", () => {
     if (!quick || !chatProps) throw new Error("parent and quick-chat surfaces were not ready");
 
     await act(async () => {
-      emitStream("engine-a", { type: "session_started", sessionId: "engine-a" });
-      emitStream("engine-a", {
+      emitStream("session-a", { type: "session_started", sessionId: "session-a" });
+      emitStream("session-a", {
         type: "stream_request_start",
         messageId: "parent-after-side-opened",
       });
-      emitStream("engine-a", { type: "text_delta", text: "parent context added later" });
-      emitStream("engine-a", { type: "turn_complete", reason: "completed" });
+      emitStream("session-a", { type: "text_delta", text: "parent context added later" });
+      emitStream("session-a", { type: "turn_complete", reason: "completed" });
     });
     await flushApp(70);
 
@@ -2502,8 +2014,8 @@ describe("App quick-chat integration", () => {
     });
     expect(currentQuickPanels()[0]?.creationStatus).toBe("ready");
     expect(quickHost.calls("openQuickChat").map((p) => p.sessionId)).toEqual([
-      "engine-a",
-      "engine-a",
+      "session-a",
+      "session-a",
     ]);
     expect(forkSessionCalls).toEqual([]);
   });
@@ -2531,7 +2043,7 @@ describe("App quick-chat integration", () => {
       });
       expect(currentQuickPanels()).toEqual([]);
       expect(quickHost.calls("closeQuickChat")).toHaveLength(1);
-      expect(quickHost.calls("open").map((p) => p.sessionId)).toEqual(["engine-a"]);
+      expect(quickHost.calls("open").map((p) => p.sessionId)).toEqual(["session-a"]);
     });
   }
 
@@ -2568,7 +2080,7 @@ describe("App quick-chat integration", () => {
     const sessions = [
       { id: quickOne.sessionId, text: "text-one", tool: "ToolOne" },
       { id: quickTwo.sessionId, text: "text-two", tool: "ToolTwo" },
-      { id: "engine-a", text: "text-normal", tool: "ToolNormal" },
+      { id: "session-a", text: "text-normal", tool: "ToolNormal" },
     ];
     await act(async () => {
       for (const session of sessions) {
@@ -2736,7 +2248,7 @@ describe("App quick-chat integration", () => {
     await act(async () => {
       emitApproval(approvalEnvelope(closed.sessionId, "late-tool-closed"));
       emitApproval(approvalEnvelope(closed.sessionId, "late-ask-closed", "__ask_user__"));
-      emitApproval(approvalEnvelope("engine-a", "parent-tool-after-close"));
+      emitApproval(approvalEnvelope("session-a", "parent-tool-after-close"));
       await flushMicrotasks();
     });
     await flushApp();
@@ -2818,7 +2330,7 @@ describe("App quick-chat integration", () => {
     if (!quickOne || !quickTwo || !chatProps) throw new Error("three chat surfaces were not ready");
 
     await act(async () => {
-      emitApproval(approvalEnvelope("engine-a", "approval-normal"));
+      emitApproval(approvalEnvelope("session-a", "approval-normal"));
       emitApproval(approvalEnvelope(quickOne.sessionId, "approval-one"));
       emitApproval(approvalEnvelope(quickTwo.sessionId, "approval-two"));
       await flushMicrotasks();
@@ -2830,7 +2342,7 @@ describe("App quick-chat integration", () => {
     expect(quickChatProps.get(quickTwo.sessionId)?.pendingApproval?.requestId).toBe("approval-two");
 
     for (const [sessionId, getDecide] of [
-      ["engine-a", () => chatProps?.onApprovalDecide],
+      ["session-a", () => chatProps?.onApprovalDecide],
       [quickOne.sessionId, () => quickChatProps.get(quickOne.sessionId)?.onApprovalDecide],
       [quickTwo.sessionId, () => quickChatProps.get(quickTwo.sessionId)?.onApprovalDecide],
     ] as const) {
@@ -2847,7 +2359,7 @@ describe("App quick-chat integration", () => {
       { sessionId, requestId, decision: "approve", manual: true },
     ];
     expect(approveCalls).toEqual([
-      clicked("engine-a", "approval-normal"),
+      clicked("session-a", "approval-normal"),
       clicked(quickOne.sessionId, "approval-one"),
       clicked(quickTwo.sessionId, "approval-two"),
     ]);
@@ -2855,7 +2367,7 @@ describe("App quick-chat integration", () => {
 
   test("asynchronous answers stay pending until accepted and can retry a failed delivery", async () => {
     await mountApp({ withNormalSession: true, panelTabs: [] });
-    const question = approvalEnvelope("engine-a", "ask-async", "__ask_user__");
+    const question = approvalEnvelope("session-a", "ask-async", "__ask_user__");
     question.source = "external-runtime";
     question.request.args = { ...question.request.args, asynchronous: true };
     await act(async () => {
@@ -2913,13 +2425,13 @@ describe("App quick-chat integration", () => {
     expect(mirrored).toEqual([
       {
         requestId: "ask-async",
-        sessionId: "engine-a",
+        sessionId: "session-a",
         approved: true,
         answer: "Read only",
       },
     ]);
     const typed = {
-      sessionId: "engine-a",
+      sessionId: "session-a",
       requestId: "ask-async",
       decision: "approve",
       answer: "Read only",
@@ -2931,7 +2443,7 @@ describe("App quick-chat integration", () => {
   for (const reason of ["Approval expired", "Approval already resolved on another device"]) {
     test(`a rejected AskUser RPC does not mark the answer accepted: ${reason}`, async () => {
       await mountApp({ withNormalSession: true, panelTabs: [] });
-      const question = approvalEnvelope("engine-a", "rejected-ask", "__ask_user__");
+      const question = approvalEnvelope("session-a", "rejected-ask", "__ask_user__");
       await act(async () => {
         emitApproval(question);
         await flushMicrotasks();
@@ -2960,7 +2472,7 @@ describe("App quick-chat integration", () => {
 
   test("accepted native answers use Core's authoritative resolution without an imprecise mirror", async () => {
     await mountApp({ withNormalSession: true, panelTabs: [] });
-    const question = approvalEnvelope("engine-a", "native-ask", "__ask_user__");
+    const question = approvalEnvelope("session-a", "native-ask", "__ask_user__");
     await act(async () => {
       emitApproval(question);
       await flushMicrotasks();
@@ -2993,7 +2505,7 @@ describe("App quick-chat integration", () => {
     if (!quickOne || !quickTwo || !chatProps) throw new Error("three chat surfaces were not ready");
 
     await act(async () => {
-      emitApproval(approvalEnvelope("engine-a", "ask-normal", "__ask_user__"));
+      emitApproval(approvalEnvelope("session-a", "ask-normal", "__ask_user__"));
       emitApproval(approvalEnvelope(quickOne.sessionId, "ask-one", "__ask_user__"));
       emitApproval(approvalEnvelope(quickTwo.sessionId, "ask-two", "__ask_user__"));
       await flushMicrotasks();
@@ -3006,7 +2518,7 @@ describe("App quick-chat integration", () => {
     expect(askIds(quickChatProps.get(quickTwo.sessionId)?.messages)).toEqual(["ask-two"]);
 
     for (const [sessionId, requestId, answer, getAnswer] of [
-      ["engine-a", "ask-normal", "answer-normal", () => chatProps?.onAskUserAnswer],
+      ["session-a", "ask-normal", "answer-normal", () => chatProps?.onAskUserAnswer],
       [
         quickOne.sessionId,
         "ask-one",
@@ -3032,7 +2544,7 @@ describe("App quick-chat integration", () => {
       { sessionId, requestId, decision: "approve", answer, manual: true },
     ];
     expect(approveCalls).toEqual([
-      typed("engine-a", "ask-normal", "answer-normal"),
+      typed("session-a", "ask-normal", "answer-normal"),
       typed(quickOne.sessionId, "ask-one", "answer-one"),
       typed(quickTwo.sessionId, "ask-two", "answer-two"),
     ]);

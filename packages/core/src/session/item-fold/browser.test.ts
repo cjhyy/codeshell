@@ -10,7 +10,7 @@ import {
   type FoldEvent,
 } from "./index.js";
 import { sessionItem } from "../../protocol/session-v3-items.js";
-import { browserOperation, browserOperations } from "./browser.js";
+import { browserHandoff, browserOperation, browserOperations } from "./browser.js";
 
 const toolName = "browser_act",
   id = "call";
@@ -146,4 +146,17 @@ test("an operation approval is reported under a name every phone already knows",
   expect(browserOperations).not.toContain("request_approval" as never);
   expect(browserOperation("browser_act", { action: "request_approval" })).toBe("act");
   expect(browserOperation("browser_act", { action: "request_takeover" })).toBe("request_takeover");
+});
+
+test("a lost handoff differs from one that was given up, in words every client knows", () => {
+  const ended = (status: string) =>
+    project(start, done, completion("handoff", "hand", status))!.call;
+  expect(browserHandoff(ended("cancelled"))).toEqual({
+    reason: "verification",
+    state: "cancelled",
+  });
+  const lost = ended("failed");
+  expect(lost.browser).toMatchObject({ failed: true, takeover: { state: "cancelled" } });
+  expect(browserHandoff(lost)).toEqual({ reason: "verification", state: "lost" });
+  expect(browserHandoff(project(start, done)!.call)?.state).toBe("waiting");
 });

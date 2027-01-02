@@ -27,6 +27,7 @@ export {
   summaryReplies,
 } from "./apply.js";
 export { mergeSources } from "./sources.js";
+export { browserHandoff, type BrowserHandoff } from "./browser.js";
 export { stepFact, stepGroups, stepIndex, stepRole, type StepRole, type StepRow } from "./steps.js";
 export {
   claudeCodeToolPresentation,

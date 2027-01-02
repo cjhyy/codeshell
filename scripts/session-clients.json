@@ -1,0 +1,203 @@
+{
+  "apps/mobile/src/CliSessionBrowser.tsx": {
+    "engines": 1
+  },
+  "apps/mobile/src/PhoneConversation.tsx": {
+    "engines": 2
+  },
+  "apps/mobile/src/RemoteScreen.tsx": {
+    "engines": 4
+  },
+  "apps/mobile/src/RoomLibrary.tsx": {
+    "engines": 1
+  },
+  "apps/mobile/src/SessionChatControls.tsx": {
+    "engines": 5
+  },
+  "apps/mobile/src/SessionDrawer.tsx": {
+    "engines": 5
+  },
+  "apps/mobile/src/model-options.ts": {
+    "engines": 1
+  },
+  "apps/mobile/src/paired-display.ts": {
+    "engines": 2
+  },
+  "apps/mobile/src/session-home.ts": {
+    "engines": 2
+  },
+  "apps/mobile/src/use-drawer-external-sessions.ts": {
+    "engines": 4
+  },
+  "apps/mobile/src/work-activity.ts": {
+    "engines": 2
+  },
+  "packages/desktop/src/preload/desktop-host-client.ts": {
+    "writes": {
+      "session-v2/sessions/submitInput": 2
+    }
+  },
+  "packages/desktop/src/preload/session-port.ts": {
+    "writes": {
+      "session-v2/sessions/closeQuickChat": 1,
+      "session-v2/sessions/discardDraft": 1,
+      "session-v2/sessions/openQuickChat": 1,
+      "session-v2/sessions/stop": 1,
+      "session-v2/sessions/submitInput": 1
+    }
+  },
+  "packages/desktop/src/renderer/App.tsx": {
+    "bridge": {
+      "forkSession": 1
+    }
+  },
+  "packages/desktop/src/renderer/app/submitAskUserAnswer.ts": {
+    "bridge": {
+      "approve": 1
+    }
+  },
+  "packages/desktop/src/renderer/app/useExternalRuntimeModels.ts": {
+    "bridge": {
+      "externalRuntime": 6
+    }
+  },
+  "packages/desktop/src/renderer/app/useHostSubscriptions.ts": {
+    "bridge": {
+      "approve": 1,
+      "externalRuntime": 1
+    }
+  },
+  "packages/desktop/src/renderer/app/usePanelBuckets.ts": {
+    "engines": 2
+  },
+  "packages/desktop/src/renderer/app/useRunController.ts": {
+    "bridge": {
+      "approve": 1,
+      "run": 1
+    }
+  },
+  "packages/desktop/src/renderer/app/useSessionCapabilities.ts": {
+    "bridge": {
+      "externalRuntime": 1
+    }
+  },
+  "packages/desktop/src/renderer/app/useWorkbenchModelSelection.ts": {
+    "bridge": {
+      "externalRuntime": 2
+    }
+  },
+  "packages/desktop/src/renderer/cc-room/CCConversationView.tsx": {
+    "engines": 4
+  },
+  "packages/desktop/src/renderer/cc-room/CCRoomView.tsx": {
+    "engines": 7
+  },
+  "packages/desktop/src/renderer/cc-room/DriveAgentLinkButton.tsx": {
+    "engines": 2
+  },
+  "packages/desktop/src/renderer/cc-room/DriveAgentTaskView.tsx": {
+    "engines": 3
+  },
+  "packages/desktop/src/renderer/cc-room/QuotaPanel.tsx": {
+    "engines": 4
+  },
+  "packages/desktop/src/renderer/cc-room/driveAgentLink.ts": {
+    "engines": 2
+  },
+  "packages/desktop/src/renderer/cc-room/useCcRoomSettings.ts": {
+    "bridge": {
+      "externalRuntime": 2
+    }
+  },
+  "packages/desktop/src/renderer/chat/WorkspaceRuntimeVersionControls.tsx": {
+    "bridge": {
+      "externalRuntime": 2
+    }
+  },
+  "packages/desktop/src/renderer/messages/session/ContextSelection.tsx": {
+    "bridge": {
+      "forkSession": 1
+    }
+  },
+  "packages/desktop/src/renderer/panels/BackgroundShellPanel.tsx": {
+    "engines": 1
+  },
+  "packages/desktop/src/renderer/panels/PanelArea.tsx": {
+    "engines": 1
+  },
+  "packages/desktop/src/renderer/pet/PetMimiDelegation.tsx": {
+    "engines": 1
+  },
+  "packages/desktop/src/renderer/pet/PetRecentSessions.tsx": {
+    "engines": 1
+  },
+  "packages/desktop/src/renderer/pet/createPetTargetNavigator.ts": {
+    "engines": 3
+  },
+  "packages/desktop/src/renderer/pet/petExternalSession.ts": {
+    "engines": 2
+  },
+  "packages/desktop/src/renderer/tool-cards/GenericToolCard.tsx": {
+    "engines": 1
+  },
+  "packages/desktop/src/renderer/workspace-trust/trustSummaryLines.ts": {
+    "engines": 1
+  },
+  "packages/pet/src/browser/focus-log.ts": {
+    "engines": 2
+  },
+  "packages/pet/src/browser/mimi-recent-sessions.ts": {
+    "engines": 2
+  },
+  "packages/session-client/src/index.ts": {
+    "writes": {
+      "session-v2/sessions/control": 1,
+      "session-v2/sessions/queue": 2,
+      "session-v2/sessions/resolveWriter": 1,
+      "session-v2/sessions/updateMeta": 1,
+      "session-v2/sessions/updateSettings": 3
+    },
+    "repeats": {
+      "session-v2/sessions/queue": "Only a read is asked again, in the words an older Host knows; a change throws first."
+    }
+  },
+  "packages/session-client/src/input-features.ts": {
+    "writes": {
+      "session-v2/sessions/prepareDraft": 1
+    }
+  },
+  "packages/session-client/src/inputs.ts": {
+    "writes": {
+      "session-v2/sessions/submitInput": 2
+    }
+  },
+  "packages/session-client/src/quick-chat.ts": {
+    "writes": {
+      "session-v2/sessions/closeQuickChat": 1,
+      "session-v2/sessions/openQuickChat": 1,
+      "session-v2/sessions/prepareDraft": 1,
+      "session-v2/sessions/stop": 1,
+      "session-v2/sessions/submitInput": 1
+    }
+  },
+  "packages/web/app/DesktopApp.tsx": {
+    "engines": 1
+  },
+  "packages/web/app/DesktopControls.tsx": {
+    "engines": 7
+  },
+  "packages/web/app/DesktopModelPicker.tsx": {
+    "engines": 3
+  },
+  "packages/web/src/hooks/mobileSessionReads.ts": {
+    "writes": {
+      "session-v2/sessions/updateSettings": 1
+    }
+  },
+  "packages/web/src/hooks/useRemoteApp.ts": {
+    "engines": 1
+  },
+  "packages/web/src/hooks/useSessionApprovalBadges.ts": {
+    "engines": 4
+  }
+}

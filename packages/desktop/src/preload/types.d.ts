@@ -3,7 +3,7 @@ import type { CloudAccountApi } from "../shared/cloud-account.js";
 import type { AccountDeviceApi } from "../shared/account-device.js";
 import type { SessionOutputRecoveryApi } from "./session-output-recovery-api.js";
 import type { ModelTraceApi } from "./model-trace-api.js";
-import type { GoalControlApi } from "./goal-control-api";
+import type { GoalWindowApi } from "./goal-control-api";
 import type { CcRoomModeApi } from "./cc-room-mode-types";
 import type { MobileSessionAnnouncement } from "./mobile-session-announcement.js";
 import type { ApprovalSubmission } from "./approval-submission.js";
@@ -1084,7 +1084,7 @@ export type DesktopHostStatus = "connecting" | "ready" | "reconnecting" | "unava
 
 export interface CodeshellApi
   extends
-    GoalControlApi,
+    GoalWindowApi,
     SessionOutputRecoveryApi,
     ProjectAuthorityApi,
     ProjectPanelVersionApi,
@@ -1167,17 +1167,6 @@ export interface CodeshellApi
     sessionId?: string,
     options?: { keepGoal?: boolean; expectedRunId?: string },
   ): Promise<RpcResponse | undefined>;
-  /** Steer an in-flight run: queue a user message spliced at the next turn-loop
-   *  step (不打断, for 引导). `id` is a stable handle echoed back on the
-   *  steer_injected event and used to revoke via unsteer. Waits for the next
-   *  run if none is active. */
-  steer(
-    sessionId: string,
-    text: string,
-    id?: string,
-    clientMessageId?: string,
-    attachments?: InputAttachmentMeta[],
-  ): Promise<RpcResponse>;
   /** Revoke a still-pending steer entry by id (撤回). The response data carries
    *  `{ removed }` — false if the loop already consumed it. */
   unsteer(sessionId: string, id: string): Promise<RpcResponse>;
@@ -1584,16 +1573,6 @@ export interface CodeshellApi
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
     }): Promise<import("../shared/session-transport.js").ExternalSendResult>;
-    interrupt(sessionId: string): Promise<void>;
-    /** End the running Goal run after its current provider turn, without
-     *  pausing it, so queued chat input is sent next. False when none runs. */
-    yieldGoal(sessionId: string): Promise<boolean>;
-    answerRunningGoal(
-      sessionId: string,
-      key: string,
-      answer: string,
-      clientMessageId?: string,
-    ): Promise<boolean>;
     stop(sessionId: string): Promise<void>;
     /** Main started or stopped a runtime for a session. Returns unsubscribe. */
     onSessionState(cb: (payload: { sessionId: string; active: boolean }) => void): () => void;
@@ -2513,7 +2492,6 @@ export interface CodeshellApi
     }): Promise<RoomPublic>;
     open(roomId: string): Promise<{ status: "running" | "missing" | "observing" }>;
     close(roomId: string): Promise<void>;
-    send(roomId: string, text: string): Promise<boolean>;
   };
 
   /**
@@ -2555,7 +2533,23 @@ export interface CodeshellApi
       mode: "default" | "acceptEdits" | "bypassPermissions";
       cwd: string;
     }>;
-    send(roomId: string, text: string): Promise<boolean>;
+    /** Resolves for every outcome. Repeating it with the same id never sends twice. */
+    send(
+      roomId: string,
+      text: string,
+      inputId: string,
+    ): Promise<import("../shared/workbench-rooms.js").RoomSendResult>;
+    checkInput(
+      roomId: string,
+      text: string,
+      inputId: string,
+    ): Promise<import("../shared/workbench-rooms.js").RoomSendResult>;
+    queue(roomId: string): Promise<import("@cjhyy/code-shell-core").MobileTurnQueueState>;
+    queueAction(
+      roomId: string,
+      action: import("../shared/workbench-rooms.js").RoomQueueAction,
+    ): Promise<{ ok: true } | { ok: false; message: string }>;
+    stopTurn(roomId: string): Promise<boolean>;
     respondApproval(roomId: string, turnId: string, requestId: string, decision: unknown): Promise<boolean>;
     approval(roomId:string,turnId:string,requestId:string):Promise<import("../shared/workbench-rooms.js").RoomApprovalForm|null>;
     closeSession(roomId: string): Promise<void>;

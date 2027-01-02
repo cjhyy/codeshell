@@ -36,21 +36,68 @@ export interface RoomPhoneEffects {
   projects: MobileRoomContext["sendProjectList"];
   read: MobileCcRoomContext["readCcRoom"];
 }
+import { randomUUID } from "node:crypto";
+import type {
+  RoomMessage,
+  RoomQueueAction,
+  RoomSendResult,
+} from "../../shared/workbench-rooms.js";
 import { ComposerProposals, type ComposerRequest } from "../../main/mobile-remote/composer-mode.js";
 import { isRoomPhoneEvent } from "./phone-route.js";
 type Owned = ReturnType<typeof createOwnedRooms>;
+/** The computer's own place in the queue. No paired device can have this id. */
+const COMPUTER = "desktop-room";
+const NOT_DELIVERED = "这条消息没有送达，可以重新发送。";
+const NOT_ACCEPTED = "房间未接收这条消息。请检查房间状态后重试。";
+/** What a reply to a window's message means. Queue updates and the like are not answers. */
+function sendResult(event: MobileServerEvent): RoomSendResult | undefined {
+  if (event.type === "session-v2/rooms/accepted") return { status: "accepted" };
+  if (event.type === "chat.queued") return { status: "queued" };
+  if (event.type !== "session-v2/rooms/error" && event.type !== "error") return;
+  const uncertain = "uncertain" in event && event.uncertain === true;
+  return { status: uncertain ? "unknown" : "rejected", message: event.message };
+}
+
 export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
   const proposals = new ComposerProposals();
   const viewers = new Map<string, string>();
   let devices: string[] = [];
   const lifetime = new AbortController();
+  /** One per message a window is sending. */
+  const windows = new Map<
+    string,
+    { key: string; current(): void; answer(result: RoomSendResult | undefined): void }
+  >();
   const remote = {
-    hasAuthenticatedViewer: (viewer: string, device: string) =>
-      !lifetime.signal.aborted && viewers.get(viewer) === device,
-    onlineDeviceIds: () => devices,
-    sendToDevice: (id: string, event: MobileServerEvent) => effects.send("device", id, event),
-    sendToViewer: (id: string, event: MobileServerEvent) => effects.send("viewer", id, event),
+    hasAuthenticatedViewer(viewer: string, device: string) {
+      if (lifetime.signal.aborted) return false;
+      if (device !== COMPUTER) return viewers.get(viewer) === device;
+      try {
+        // Until it is answered the message is its window's. An accepted one is this computer's:
+        // approvals of its turn outlive a reload.
+        windows.get(viewer)?.current();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    onlineDeviceIds: () => [...devices, COMPUTER],
+    sendToDevice: (id: string, event: MobileServerEvent) => {
+      if (id !== COMPUTER) effects.send("device", id, event);
+      // Open windows read the room again when it changed.
+      else if (event.type === "queue.state" && event.target.kind === "room")
+        rooms.changed(event.target.roomId);
+    },
+    sendToViewer: (id: string, event: MobileServerEvent) => {
+      const window = windows.get(id);
+      if (window) window.answer(sendResult(event));
+      else if (!id.startsWith(COMPUTER)) effects.send("viewer", id, event);
+    },
     broadcast: (event: MobileServerEvent) => effects.send("broadcast", undefined, event),
+  };
+  /** Who uses this computer needs no device grant; its window is checked by `current`. */
+  const allow = async (device: string, viewer?: string) => {
+    if (device !== COMPUTER) await effects.authorize(device, viewer);
   };
   const ctx: MobileRoomContext & MobileCcRoomContext = {
     remote,
@@ -70,7 +117,22 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     requireLinkedSessionPath: requireRendererLinkedSessionPath,
     broadcastRoomState: rooms.changed,
   };
+  /** The original path may decline without a reply; a waiting window still gets its answer. */
   async function queued(dispatch: QueuedDispatch): Promise<TurnQueueDispatchResult> {
+    const result = await dispatchRoomInput(dispatch);
+    if (dispatch.deviceId === COMPUTER && dispatch.event.viewerId)
+      windows
+        .get(dispatch.event.viewerId)
+        ?.answer(
+          result.ok
+            ? { status: "accepted" }
+            : result.requeue
+              ? { status: "queued" }
+              : { status: result.uncertain ? "unknown" : "rejected", message: result.message },
+        );
+    return result;
+  }
+  async function dispatchRoomInput(dispatch: QueuedDispatch): Promise<TurnQueueDispatchResult> {
     const { event, deviceId, roomMode, assertRoomTarget } = dispatch;
     if (event.type !== "session-v2/rooms/send") throw Error("Unsupported queued room command");
     let stopped = false;
@@ -90,7 +152,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         throw Error("设备连接已结束");
     };
     const authorize = async () => {
-      await effects.authorize(deviceId, dispatch.detached ? undefined : event.viewerId);
+      await allow(deviceId, dispatch.detached ? undefined : event.viewerId);
       current();
     };
     try {
@@ -142,7 +204,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     inputEvidence: async (entry, _sentAt, terminalSeen) => {
       const { event, assertRoomTarget } = entry.payload;
       if (event.type !== "session-v2/rooms/send" || !assertRoomTarget) return "unknown";
-      await effects.authorize(entry.deviceId);
+      await allow(entry.deviceId);
       assertRoomTarget();
       const result = await roomInputEvidence(
         rooms.manager,
@@ -150,7 +212,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         roomInputReceipt(event, entry.clientMessageId, entry.deviceId),
         terminalSeen,
       );
-      await effects.authorize(entry.deviceId);
+      await allow(entry.deviceId);
       lifetime.signal.throwIfAborted();
       assertRoomTarget();
       return result;
@@ -261,10 +323,95 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     onBoundary: (roomId, reason) => queue.roomTurnEnded(roomId, reason),
     beforeClose: (roomId) => queue.pauseForStop({ kind: "room", roomId }),
   });
+  /** A window's message takes its turn behind whatever the phones already sent. */
+  const computer = {
+    async send(
+      { roomId, text, inputId }: RoomMessage,
+      current: () => void,
+    ): Promise<RoomSendResult> {
+      const room = rooms.manager.getRoom(roomId);
+      if (!room) return { status: "rejected", message: "房间不存在。" };
+      if (room.linkedSessionMode === "observe-only")
+        return { status: "rejected", message: "房间处于只读观察状态，请先接管。" };
+      // A stopped room with nothing waiting holds no one back: this message continues it.
+      const target = { kind: "room" as const, roomId };
+      if (queue.queue.snapshot(target).paused === "stopped" && !queue.queue.has(target))
+        queue.queue.resume(target);
+      const viewerId = `${COMPUTER}:${randomUUID()}`;
+      const answered = Promise.withResolvers<RoomSendResult>();
+      windows.set(viewerId, {
+        key: JSON.stringify([roomId, inputId]),
+        current,
+        answer: (result) => result && answered.resolve(result),
+      });
+      try {
+        const admitted = await queue.submit(
+          {
+            type: "session-v2/rooms/send",
+            queue: true,
+            roomId,
+            text,
+            clientMessageId: inputId,
+            deviceId: COMPUTER,
+            viewerId,
+          },
+          {
+            stopped: queue.roomStopped(roomId),
+            authorize: async () => current(),
+            assertTarget: queue.captureRoomTarget(roomId),
+          },
+        );
+        if (!admitted) return { status: "rejected", message: NOT_ACCEPTED };
+        return await answered.promise;
+      } finally {
+        windows.delete(viewerId);
+      }
+    },
+    async check({ roomId, text, inputId }: RoomMessage): Promise<RoomSendResult> {
+      const waiting = queue.queue
+        .entries({ kind: "room", roomId })
+        .find((entry) => entry.deviceId === COMPUTER && entry.clientMessageId === inputId);
+      if (waiting?.status === "queued") return { status: "queued" };
+      if (waiting?.status === "draft") {
+        // Proven undelivered. The window still holds the text, so nothing needs to stay here.
+        queue.queue.cancel(waiting.target, waiting.id);
+        return { status: "rejected", message: NOT_DELIVERED };
+      }
+      if (waiting?.status === "failed")
+        return { status: "rejected", message: waiting.message ?? NOT_ACCEPTED };
+      const key = JSON.stringify([roomId, inputId]);
+      if (waiting || [...windows.values()].some((window) => window.key === key))
+        return { status: "unknown" };
+      try {
+        // Nothing holds it any more. A receipt is reserved before the CLI can see an
+        // input, so having none proves that it never got there.
+        const receipt = roomInputReceipt({ text }, inputId, COMPUTER);
+        const found = await roomInputEvidence(rooms.manager, roomId, receipt, true);
+        if (found === "absent") return { status: "rejected", message: NOT_DELIVERED };
+        return { status: found === "delivered" ? "accepted" : "unknown" };
+      } catch {
+        // Reserved or unreadable: no proof either way.
+        return { status: "unknown" };
+      }
+    },
+    queue: (roomId: string) => queue.queue.snapshot({ kind: "room", roomId }, COMPUTER),
+    control(roomId: string, action: RoomQueueAction) {
+      const target = { kind: "room" as const, roomId };
+      if (action.kind === "resume") return queue.queue.resume(target);
+      if (action.kind === "retry") return queue.queue.retry(target, action.entryId, COMPUTER);
+      return queue.queue.cancel(target, action.entryId);
+    },
+    /** As on a phone, what waits stays and is held until someone continues it. */
+    stopTurn(roomId: string) {
+      queue.pauseForStop({ kind: "room", roomId });
+      return rooms.manager.interruptTurn(roomId);
+    },
+  };
   return {
+    computer,
     async handle(event: AuthenticatedRoomPhoneEvent, signal: AbortSignal) {
       const { deviceId, viewerId } = event;
-      if (!deviceId || !viewerId || !isRoomPhoneEvent(event))
+      if (!deviceId || deviceId === COMPUTER || !viewerId || !isRoomPhoneEvent(event))
         throw Error("Unauthenticated room command");
       const stopped = event.type === "session-v2/rooms/send" ? queue.roomStopped(event.roomId) : undefined;
       const assertTarget =
@@ -483,6 +630,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     close() {
       lifetime.abort();
       queue.dispose();
+      for (const window of windows.values()) window.answer({ status: "unknown" });
       viewers.clear();
     },
   };

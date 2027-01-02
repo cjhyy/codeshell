@@ -29,6 +29,7 @@ import { repositoryGitSync } from "../../workspace/repository-git.js";
 import { backgroundJobHistory, permissionProgressFields } from "./background-job-history.js";
 import type { SubAgentWorktree, SubAgentDelivery } from "../../types.js";
 import type { BackgroundWorktree } from "../../session/item-fold/events.js";
+import type { BrowserWork } from "../../session/item-fold/browser.js";
 import { notificationQueue } from "./agent-notifications.js";
 
 export type BackgroundWorktreeDelivery = SubAgentWorktree & Omit<SubAgentDelivery, "id">;
@@ -92,6 +93,8 @@ export interface BackgroundJobEntry {
   observeOnly?: boolean;
   /** The Host owns the work; a later worker re-follows it instead of marking it interrupted. */
   hostHeld?: boolean;
+  /** The browser wait or transfer this job follows. Its tool row stays open until told how it ended. */
+  browserWork?: BrowserWork;
   /** Human description (e.g. "Generating video: <prompt>"). Shown to the goal
    *  judge (running) and in the background panel (all). */
   description: string;
@@ -166,6 +169,7 @@ export interface BackgroundJobStartOptions {
   persist?: boolean;
   /** Persist, and let a later worker re-follow the Host-owned work (implies persist). */
   hostHeld?: boolean;
+  browserWork?: BrowserWork;
   kind?: BackgroundJobKind;
   observeOnly?: boolean;
   /** Preferred name for the external process's launch directory. */
@@ -330,6 +334,7 @@ class BackgroundJobRegistry {
       ...(options?.originClientMessageId
         ? { originClientMessageId: options.originClientMessageId }
         : {}),
+      ...(options?.browserWork ? { browserWork: options.browserWork } : {}),
       ...(options?.abort ? { abort: options.abort } : {}),
     });
     this.persist(jobId);
@@ -338,8 +343,9 @@ class BackgroundJobRegistry {
   }
 
   /** Mark a job terminal (retained, not deleted). Unknown id is a no-op (no
-   *  notify) so a double-finish or a finish after reset stays quiet. */
-  finish(jobId: string, outcome?: BackgroundJobOutcome): void {
+   *  notify) so a double-finish or a finish after reset stays quiet. `observed`
+   *  records the end in the session without waking it. */
+  finish(jobId: string, outcome?: BackgroundJobOutcome, observed = false): void {
     const entry = this.jobs.get(jobId);
     if (!entry) return;
     if (entry.status !== "running") return;
@@ -353,7 +359,7 @@ class BackgroundJobRegistry {
       entry.worktreeLifecycle = outcome.worktreeLifecycle;
     }
     this.persist(jobId);
-    if (entry.observeOnly) this.publishResult(entry);
+    if (entry.observeOnly || observed) this.publishResult(entry, true);
     this.evictTerminalOverCap(entry.sessionId);
     this.notify();
     reportBackgroundWorkChange("job", jobId, entry);
@@ -373,6 +379,7 @@ class BackgroundJobRegistry {
       {
         agentId: jobId,
         description: entry.description,
+        ...(entry.browserWork ? { browserWork: entry.browserWork } : {}),
         workKind: entry.kind === "drive-agent" ? "cc" : "video",
         workRef: backgroundWaitRef("job", jobId, entry),
         ...(observeOnly ? { delivery: "observe-only" as const } : {}),
@@ -507,7 +514,9 @@ class BackgroundJobRegistry {
     this.persist(jobId);
     // Legacy cancellation can close on a timeout. A parked turn needs evidence
     // that the owner actually stopped before it can resume on cancellation.
-    if (
+    // A cancelled browser follower publishes nothing itself. Record the end without waking a run.
+    if (entry.browserWork) this.publishResult(entry, true);
+    else if (
       entry.observeOnly ? confirmed : entry.kind === "drive-agent" && entry.status === "cancelled"
     )
       this.publishResult(entry, entry.observeOnly || source === "panel");

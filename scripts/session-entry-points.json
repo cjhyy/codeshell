@@ -126,10 +126,7 @@
   "packages/desktop/src/preload/goal-control-api.ts": {
     "why": "Goal controls of the Desktop window.",
     "sends": {
-      "agent/goalExtend": 1,
-      "agent/goalClear": 1,
-      "agent/goalUpdate": 1,
-      "agent/goalDelete": 1
+      "agent/goalUpdate": 1
     }
   },
   "packages/desktop/src/preload/index.ts": {
@@ -137,7 +134,6 @@
     "sends": {
       "agent/run": 1,
       "agent/cancel": 1,
-      "agent/steer": 1,
       "agent/unsteer": 1,
       "agent/approve": 1,
       "agent/closeSession": 1,
