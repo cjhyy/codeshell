@@ -29,11 +29,6 @@ import { workProposals } from "./mobile-remote/composer.js";
 import { MobilePermissionModes } from "./mobile-remote/permission-modes.js";
 import { isRemoteTerminalEvent } from "./mobile-remote/terminal-port.js";
 import type { RemoteTerminals } from "./mobile-remote/remote-terminals.js";
-import {
-  roomInputReceipt,
-  roomInputEvidence,
-  type RoomManager,
-} from "@cjhyy/code-shell-host/external-rooms";
 import type { ShellBusinessOperations } from "../shared/shell-business-contracts.js";
 import {
   mobileInputContentStamp,
@@ -64,11 +59,9 @@ import {
   type MobileUploadService,
   type PermissionMode,
   type RemoteHostManager,
-  type RoomPublic,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import type { AgentBridge } from "./agent-bridge.js";
 import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
-import type { ApprovalBridge } from "./cc-room/approval-bridge.js";
 import { dlog } from "./desktop-logger.js";
 import {
   handleClientEvent,
@@ -85,7 +78,6 @@ import type {
 import type { MobileOutputHistoryService } from "./mobile-remote/output-history-commands.js";
 import {
   MobileTurnQueueHost,
-  roomInputAuthority,
   runQueuedDispatch,
   type QueueableMobileSend,
   type QueuedDispatch,
@@ -111,10 +103,6 @@ import {
   getSessionWorkspaceAuthorityForUi,
 } from "./session-workspace-service.js";
 
-import {
-  mobileRoomModeRequesterKey,
-  type RoomModeAuthority,
-} from "./cc-room/room-mode-authority.js";
 
 export { injectAndAwaitResult } from "./mobile-remote/handle-client-event.js";
 export type { AuthenticatedMobileClientEvent } from "./mobile-remote/handle-client-event.js";
@@ -126,7 +114,6 @@ export interface MobileRemoteOrchestratorDeps {
   hostedRooms?: Pick<NativeRooms, "phone" | "left" | "cancel">;
   commitComposerMode?: OrchestratorCtx["commitComposerMode"];
   confirmComposerMode?: OrchestratorCtx["confirmComposerMode"];
-  readCcRoom?: OrchestratorCtx["readCcRoom"];
   readMobileInput?(
     input: ShellBusinessOperations["transcripts/mobileInput"]["input"],
   ): Promise<ShellBusinessOperations["transcripts/mobileInput"]["result"]>;
@@ -142,8 +129,6 @@ export interface MobileRemoteOrchestratorDeps {
   verifyRelay?: OrchestratorCtx["verifyRelay"];
   /** Desktop's local log of the decisions people make on a phone. */
   approvalLog: OrchestratorCtx["approvalLog"];
-  roomManager?: RoomManager;
-  approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
   /** The agent worker bridge; null until the first window creates it. */
   getBridge: () => AgentBridge | null;
   getExternalRuntimeControl?: () => ExternalRuntimeControl | null;
@@ -152,10 +137,6 @@ export interface MobileRemoteOrchestratorDeps {
   getExternalRuntimeModels?: () => Promise<ExternalRuntimeModelEntry[]>;
   startMobileRuntime?: (request: MobileRuntimeStart) => Promise<void>;
   getExternalRuntimeApprovals?: () => ExternalRuntimeApprovals | null;
-  /** Host authority for external CLI room permission modes. */
-  roomModes?: RoomModeAuthority;
-  /** Desktop's linked-session project gate (shared with ccRoom.takeOverLinkedSession). */
-  requireLinkedSessionPath?: (cwd: unknown) => Promise<string>;
   /** Send an IPC payload to every live desktop window. */
   broadcastToWindows: (channel: string, payload: unknown) => void;
   /** Shared Desktop terminals; absent hosts answer every terminal event as disabled. */
@@ -240,17 +221,10 @@ export class MobileRemoteOrchestrator {
       remote: deps.remote,
       uploads: deps.uploads,
       releaseReconciled: (session, id) => this.nativeSubmissions.releaseReconciled(session, id),
-      inputEvidence: async (entry, sentAt, terminalSeen) => {
+      inputEvidence: async (entry, sentAt) => {
         const { event, session } = entry.payload;
-        if (event.type === "session-v2/rooms/send") {
-          if (!deps.roomManager?.getRoom(event.roomId)) return "unknown";
-          return roomInputEvidence(
-            deps.roomManager,
-            event.roomId,
-            roomInputReceipt(event, entry.clientMessageId, entry.deviceId),
-            terminalSeen,
-          );
-        }
+        // Rooms have a queue of their own in the Host.
+        if (event.type === "session-v2/rooms/send") return "unknown";
         if (!event.sessionId || !deps.readMobileInput) return "unknown";
         const authority = await mobileSessionCommandAuthority(event.sessionId);
         if (session?.stamp && authority.stamp !== session.stamp) return "unknown";
@@ -268,28 +242,7 @@ export class MobileRemoteOrchestrator {
       isSessionAuthorized: (viewer, device, sessionId) =>
         this.selectedSessionAuthorized(viewer, device, sessionId),
       captureSession: (viewer, device, event) => this.captureQueuedSession(viewer, device, event),
-      room: (roomId) => {
-        const manager = deps.roomManager;
-        if (!manager) return undefined;
-        const room = manager.getRoom(roomId);
-        const mode = manager.effectiveMode(roomId);
-        return room
-          ? {
-              observing: room.linkedSessionMode === "observe-only",
-              mode,
-              authority: roomInputAuthority(room, mode),
-              busy: manager.isExecutionBusy(roomId),
-            }
-          : undefined;
-      },
       submit: (dispatch) => this.submitQueuedTurn(dispatch),
-    });
-    // Mode changes are refused while turns submitted under the current mode are
-    // pending; an explicit close (any view) pauses them before the signal.
-    deps.roomManager?.setHostTurnHooks({
-      onBoundary: (id, reason) => this.turnQueue.roomTurnEnded(id, reason),
-      hasPendingTurns: (roomId) => this.turnQueue.hasPendingTurns({ kind: "room", roomId }),
-      beforeClose: (roomId) => this.turnQueue.pauseForStop({ kind: "room", roomId }),
     });
     // Any stop of a Session run (Desktop, phone, task inbox) pauses its pending
     // turns and fences the direct sends still being prepared for it.
@@ -357,9 +310,6 @@ export class MobileRemoteOrchestrator {
     workProposals(this.deps.remote).revoke(viewerId);
     this.deps.hostedRooms?.left(viewerId);
     this.externalCommands.left(viewerId);
-    // A disconnected tab cannot keep a mode-change card alive. A room that is
-    // already running legitimately is not touched.
-    this.deps.roomModes?.cancelRequester(mobileRoomModeRequesterKey(viewerId));
     this.turnQueue.releaseViewer(viewerId);
     this.deps.terminals?.releaseViewer(viewerId);
   }
@@ -691,8 +641,6 @@ export class MobileRemoteOrchestrator {
             inputs,
           )),
       uploads: this.deps.uploads,
-      roomManager: this.deps.roomManager,
-      approvalBridge: this.deps.approvalBridge,
       pendingApprovals: this.deps.pendingApprovals,
       verifyRelay: this.deps.verifyRelay,
       approvalLog: this.deps.approvalLog,
@@ -736,13 +684,7 @@ export class MobileRemoteOrchestrator {
       broadcastDesktopSessionSettings: (params) => this.broadcastDesktopSessionSettings(params),
       broadcastMobileSession: (meta) => this.broadcastMobileSession(meta),
       broadcastApprovalResolved: (params) => this.broadcastApprovalResolved(params),
-      roomToPublic: (room) => this.roomToPublic(room),
-      ...(this.deps.roomModes ? { roomModes: this.deps.roomModes } : {}),
-      readCcRoom:
-        this.deps.readCcRoom ?? (() => Promise.reject(new Error("CLI history is unavailable"))),
-      requireLinkedSessionPath: this.deps.requireLinkedSessionPath,
       sessionReadAuthority: mobileSessionCommandAuthority,
-      broadcastRoomState: (roomId) => this.broadcastRoomState(roomId),
       sendProjectList: (deviceId) => this.sendProjectList(deviceId),
       settleMobileUploadClaims: (deviceId, claims, action) =>
         this.settleMobileUploadClaims(deviceId, claims, action),
@@ -948,7 +890,7 @@ export class MobileRemoteOrchestrator {
   /**
    * Run one queued turn through the unchanged submit path (see turn-queue-host).
    * A detached turn first re-verifies its admission authority (device still
-   * trusted, Session/project unchanged, room mode unchanged) and then runs
+   * trusted, Session/project unchanged) and then runs
    * without re-selecting any tab, on the device binding it was admitted with.
    */
   private submitQueuedTurn(dispatch: QueuedDispatch): Promise<TurnQueueDispatchResult> {
@@ -956,47 +898,9 @@ export class MobileRemoteOrchestrator {
       ctx: this.ctx(),
       isTrustedDevice: (deviceId) => this.deps.remote.isTrustedDevice(deviceId),
       sessionAuthority: mobileSessionCommandAuthority,
-      roomMode: (roomId) => this.deps.roomManager?.effectiveMode(roomId),
       handle: handleClientEvent,
     });
   }
-  // ── Rooms ──────────────────────────────────────────────────────────────────
-
-  roomToPublic(room: {
-    id: string;
-    name: string;
-    cwd: string;
-    kind: "claude-code" | "codex";
-    permissionMode: "default" | "acceptEdits" | "bypassPermissions";
-    modelKey?: string;
-    createdAt: number;
-    lastActiveAt: number;
-    linkedSessionMode?: "observe-only";
-    claudeSessionId?: string;
-  }): RoomPublic {
-    return {
-      ...room,
-      modelKey: room.modelKey ?? null,
-      open: this.deps.roomManager?.isOpen(room.id) ?? false,
-      observing: room.linkedSessionMode === "observe-only",
-      ...(room.claudeSessionId ? { sessionId: room.claudeSessionId } : {}),
-    };
-  }
-
-  /**
-   * Publish a room's authoritative mode/status to every phone and Desktop
-   * window after it changed, so no view keeps showing the mode it opened with.
-   */
-  broadcastRoomState(roomId: string): void {
-    const room = this.deps.roomManager?.getRoom(roomId);
-    if (!this.deps.roomManager) return;
-    this.deps.remote.broadcast({
-      type: "session-v2/rooms/list/ok",
-      rooms: this.deps.roomManager.listRooms().map((r) => this.roomToPublic(r)),
-    });
-    if (room) this.deps.broadcastToWindows("ccRoom:roomState", this.roomToPublic(room));
-  }
-
   private async settleMobileUploadClaims(
     deviceId: string,
     claims: ClaimedMobileUpload[],

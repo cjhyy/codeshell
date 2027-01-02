@@ -14,20 +14,12 @@ import {
   type MobileServerEvent,
   type PermissionMode,
   type RemoteHostManager,
-  type RoomPublic,
 } from "@cjhyy/code-shell-server/mobile-remote";
-import type { RoomManager, RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import { openGoalControlAdmission } from "../goal-control-admission.js";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import type { AgentBridge } from "../agent-bridge.js";
-import type { ApprovalBridge } from "../cc-room/approval-bridge.js";
-import {
-  mobileRoomModeRequesterKey,
-  type RoomModeAuthority,
-} from "../cc-room/room-mode-authority.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { handleCcRoomEvent } from "../../host/rooms/phone-cc-events.js";
 import {
   handleSubagentCommand,
   isSubagentEvent,
@@ -35,7 +27,6 @@ import {
 } from "./subagent-commands.js";
 import type { ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
 import type { mobileNewSessionAuthority } from "./output-recovery-authority.js";
-import { handleRoomEvent } from "../../host/rooms/phone-events.js";
 import {
   handleOutputHistoryRecoveryCommand,
   type MobileOutputHistoryService,
@@ -93,7 +84,6 @@ export interface OrchestratorCtx extends SessionInputDispatchContext {
   ): Promise<
     import("../../shared/goal-recovery.js").GoalRecoveryOperations["goals/read"]["result"]
   >;
-  readCcRoom: import("../../shared/cc-room-reads.js").ReadCcRoom;
   listDiskSessions?: typeof listDiskSessions;
   externalRuntimeModels?: () => Promise<ExternalRuntimeModelEntry[]>;
   outputHistoryRecovery?: MobileOutputHistoryService;
@@ -101,8 +91,6 @@ export interface OrchestratorCtx extends SessionInputDispatchContext {
   /** Throws unless none of these inputs arrived and none can arrive any more. */
   settleUnanswered?(deviceId: string, inputs: readonly SessionInputKey[]): Promise<void>;
   remote: RemoteHostManager;
-  roomManager?: RoomManager;
-  approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
   verifyRelay?: (input: {
     deviceId: string;
     viewerId: string;
@@ -137,13 +125,6 @@ export interface OrchestratorCtx extends SessionInputDispatchContext {
     approved?: boolean;
     answer?: string;
   }) => void;
-  roomToPublic: (room: RoomMeta) => RoomPublic;
-  /** Host authority for external CLI room permission modes. */
-  roomModes?: RoomModeAuthority;
-  /** Publish a room's authoritative mode/status to every phone and window. */
-  broadcastRoomState?: (roomId: string) => void;
-  /** Desktop's linked-session project gate, required for a remote take-over. */
-  requireLinkedSessionPath?: (cwd: unknown) => Promise<string>;
   /** Throws unless a device may read this top-level Session (remote Session authority). */
   sessionReadAuthority?: SubagentCommandDeps["authorizeSession"];
   /** Subagent reads (tests inject; Desktop uses the disk Session store). */
@@ -349,17 +330,6 @@ export async function handleClientEvent(
     );
     return;
   }
-  // Navigating elsewhere retires this tab's pending CLI permission-mode card
-  // (a newer ccRoom.openSession supersedes it inside the authority). Rooms
-  // that already run are never stopped by this.
-  if (
-    event.viewerId &&
-    (event.type === "session.select" ||
-      event.type === "session.create" ||
-      event.type === "session-v2/rooms/open" ||
-      event.type === "session-v2/rooms/create")
-  )
-    ctx.roomModes?.cancelRequester(mobileRoomModeRequesterKey(event.viewerId));
   const commandSelection = ctx.externalCommands?.observe(event);
   if (event.type === "attachment.upload.begin") {
     const deviceId = event.deviceId;
@@ -426,19 +396,8 @@ export async function handleClientEvent(
     );
     return;
   }
-  // CLI operations use a more specific route within the room protocol.
-  if (event.type.startsWith("session-v2/rooms/cli/")) {
-    const { roomManager, approvalBridge } = ctx;
-    if (!roomManager || !approvalBridge) throw Error("Room services unavailable");
-    await handleCcRoomEvent({ ...ctx, roomManager, approvalBridge }, event);
-    return;
-  }
-  // ── Rooms (independent of the chat worker bridge) ─────────────────────
-  if (event.type.startsWith("session-v2/rooms/")) {
-    if (!ctx.roomManager) throw Error("Room services unavailable");
-    await handleRoomEvent({ ...ctx, roomManager: ctx.roomManager }, event);
-    return;
-  }
+  // The Host answers room events before they get here.
+  if (event.type.startsWith("session-v2/rooms/")) return;
   const bridge = ctx.getBridge();
   if (!bridge) return;
   const runContext = bridge.getLastRunContext();
