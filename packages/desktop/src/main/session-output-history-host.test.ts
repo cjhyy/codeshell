@@ -39,9 +39,13 @@ test("history retirement reaches every Desktop window even when one closes durin
 
 test("the Host entry repairs through its directory, which asks what this Host runs (static assembly check)", () => {
   const utility = readFileSync(new URL("./desktop-host/utility.ts", import.meta.url), "utf8");
-  expect(utility).toContain(
-    'if (action === "repair") return directoryService.refresh([sessionId]);',
+  const registration = readFileSync(
+    new URL("./desktop-host/output-recovery-registration.ts", import.meta.url),
+    "utf8",
   );
+  expect(registration).toContain('if (action === "repair") return directory.refresh([sessionId]);');
+  const wired = utility.slice(utility.indexOf("outputRecoveryRegistrations({"));
+  expect(wired.slice(0, wired.indexOf("\n});"))).toContain("directory: directoryService,");
   const directory = utility.slice(utility.indexOf("new SessionDirectoryService("));
   expect(directory.slice(0, directory.indexOf("\n});"))).toContain(
     "idle: (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker })",
