@@ -1,6 +1,7 @@
 import type { PermissionMode } from "@cjhyy/code-shell-server/mobile-remote";
 
-/** A phone choice stays authoritative until Desktop has adopted that choice. */
+/** Compatibility for drafts, older selectors and separate desktop grants.
+ * A registered Session's own choices come from Host admission. */
 export class MobilePermissionModes extends Map<string, PermissionMode> {
   private readonly awaitingDesktop = new Map<string, PermissionMode>();
 

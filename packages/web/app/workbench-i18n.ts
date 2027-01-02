@@ -580,6 +580,7 @@ const messages = {
   approvalRiskLow: ["低风险", "Low risk"],
   approvalRiskMedium: ["中风险", "Medium risk"],
   approvalRiskHigh: ["高风险", "High risk"],
+  approvalSubmitted: ["已提交，等待主机确认。", "Submitted. Waiting for Host confirmation."],
   keepWaitingFailed: ["没能改为一直等，请重试。", "Couldn’t extend the wait. Try again."],
   approvalDeadline: [
     "请在 {time} 前确认。超时后需要重新发起。",

@@ -1680,6 +1680,22 @@ test("CLI room chat controls show the room's actual mode and cannot change it na
   expect(native).toContain("允许编辑");
 });
 
+test("paired Web uses only the current Host permission proposal on a registered Session", () => {
+  const selected = { ...noWorkRead, selection: { phase: "ready" as const, sessionId: "work" } };
+  const app = remoteApp({ workSessionRead: selected, activeSessionId: "work" });
+  const markup = (id: string, changing = false) => renderToStaticMarkup(
+    <DesktopChatControls app={{ ...app, composerChanging: changing, composerApproval: {
+      target: { id, kind: "work" }, revision: "one-use", current: "acceptEdits",
+      options: [{ value: "acceptEdits", label: "电脑允许编辑", description: "下一轮生效", risk: "elevated" }],
+      request: noop,
+    } }} />,
+  );
+  expect(markup("work")).toContain("电脑允许编辑");
+  expect(markup("work")).not.toMatch(/<button[^>]*disabled=""/);
+  expect(markup("other")).toMatch(/<button[^>]*disabled=""/);
+  expect(markup("work", true)).toMatch(/<button[^>]*disabled=""/);
+});
+
 test("a multi-question CLI clarification answers every question in one response", async () => {
   ensureMiniDom();
   const responses: unknown[] = [];

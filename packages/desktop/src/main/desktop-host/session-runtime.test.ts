@@ -17,6 +17,34 @@ const action = {
   kind: "append", inputId: "stable", id: "draft", expectedRunId: "original", text: "hello",
 } as const;
 
+test("only simultaneous stops of the same turn under the same grant share a call", async () => {
+  const host = new SessionRuntime();
+  const first = new AbortController();
+  const other = new AbortController();
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  const adapter = {
+    capabilities: nativeSessionCapabilities(),
+    async control() {
+      calls++;
+      await gate.promise;
+      return { kind: "stale" as const };
+    },
+  };
+  const stop = (scope: AbortController, expectedRunId = "old") =>
+    host.control("s", adapter, { kind: "stop", expectedRunId }, scope.signal);
+  const burst = Array.from({ length: 96 }, () => stop(first));
+  expect(calls).toBe(1);
+  const separate = [stop(other), stop(first, "new")];
+  expect(calls).toBe(3);
+  first.abort();
+  expect(await stop(first)).toEqual({ kind: "unsupported" });
+  gate.resolve();
+  expect((await Promise.all([...burst, ...separate])).every(r => r.kind === "stale")).toBe(true);
+  await stop(other);
+  expect(calls).toBe(4);
+});
+
 test.each(["disabled", "inserted", "unsupported", "lost", "malformed", "replaced", "pending"] as const)(
   "same SessionClient and runtime: %s", async mode => {
     const host = new SessionRuntime();

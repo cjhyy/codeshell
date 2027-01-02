@@ -1,5 +1,5 @@
 import { seedDirectory } from "../test-utils/directory.fixture";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import type { ActiveGoal } from "../types";
@@ -578,7 +578,7 @@ test.each([
     Object.assign(h.handlers, {
       "session-v2/sessions/control": ({ sessionId, action }: any) => {
         controls.push({ sessionId, action });
-        return { kind: "completed", value: { ok: true } };
+        return { kind: "completed", value: { ok: true, stopped: true } };
       },
     });
     h.client.dispose();
@@ -606,12 +606,21 @@ test.each([
         await shell.client.open("A");
       });
       expect(shell.client.current?.state.turns.at(-1)?.turnId).toBe("run-shown");
-      await act(async () => {
-        hook.result.current.stop();
-        await flushMicrotasks();
-      });
-      expect(cancels).toEqual([]);
-      expect(controls).toEqual([{ sessionId: "A", action: { kind: "stop", ...expected } }]);
+      const refresh = spyOn(shell.client.current!, "refresh");
+      try {
+        await act(async () => {
+          hook.result.current.stop();
+          await flushMicrotasks();
+        });
+        expect(cancels).toEqual([]);
+        expect(controls).toEqual(
+          expected ? [{ sessionId: "A", action: { kind: "stop", ...expected } }] : [],
+        );
+        // An already finished turn must refresh, never cancel the following turn.
+        if (!expected) expect(refresh).toHaveBeenCalledTimes(1);
+      } finally {
+        refresh.mockRestore();
+      }
     } finally {
       shell.dispose();
     }

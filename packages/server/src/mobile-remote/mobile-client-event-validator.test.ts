@@ -4,6 +4,13 @@ import { parseMobileClientEvent } from "./mobile-client-event-validator.js";
 import { MAX_MOBILE_ATTACHMENTS, MAX_MOBILE_IMAGE_BYTES } from "./mobile-limits.js";
 
 describe("parseMobileClientEvent", () => {
+  test("correlated stop requires both a Session and a run", () => {
+    const stop = { type: "run.stop", sessionId: "session", expectedRunId: "run", requestId: "op" };
+    expect(parseMobileClientEvent(stop)).toEqual(stop);
+    for (const patch of [{ sessionId: "" }, { expectedRunId: undefined }, { requestId: "x".repeat(129) }])
+      expect(parseMobileClientEvent({ ...stop, ...patch })).toBeUndefined();
+  });
+
   test("only known session methods and unmodified request envelopes reach the socket reader", () => {
     const frame = { type: "session.v2.read", requestId: "r", method: "initialize", params: {} };
     for (const method of Object.keys(sessionV3)) {

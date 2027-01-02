@@ -52,7 +52,10 @@ class FakeAgentClient {
     return null;
   }
 
-  async cancel(): Promise<void> {}
+  stops: unknown[][] = [];
+  async cancel(...args: unknown[]): Promise<void> {
+    this.stops.push(args);
+  }
 
   run(_task: unknown, _options?: unknown, onTransportResponse?: () => void): Promise<unknown> {
     this.transportResponse = onTransportResponse;
@@ -91,7 +94,7 @@ class FakeAgentClient {
     // Match the TCP parser's same-chunk ordering: local response callback,
     // then the queued external run's early events, then the old Promise turn.
     onTransportResponse();
-    this.emit(sessionId, { type: "session_started", sessionId, promptTokens: 0 } as StreamEvent);
+    this.emit(sessionId, { type: "session_started", sessionId, runId: "external", promptTokens: 0 } as StreamEvent);
     this.emit(sessionId, { type: "text_delta", text: "external early", tokens: 2 } as StreamEvent);
     resolveRun({ sessionId, text: "local answer", reason: "completed", turnCount: 1 });
   }
@@ -419,7 +422,7 @@ describe("App server-driven turn lifecycle", () => {
     }
   });
 
-  test("late events from a cancelled external turn stay hidden before the queued local run", async () => {
+  test("a scoped external stop holds the next input until the terminal event", async () => {
     const client = new FakeAgentClient();
     const queryGuard = new QueryGuard();
     const sessionId = "external-cancel-session";
@@ -440,7 +443,7 @@ describe("App server-driven turn lifecycle", () => {
     try {
       await flush();
       client.emit(sessionId, {
-        type: "session_started",
+        type: "session_started", runId: "external",
         sessionId,
         promptTokens: 0,
       } as StreamEvent);
@@ -450,11 +453,12 @@ describe("App server-driven turn lifecycle", () => {
       harness.stdin.write("\x1b");
       await new Promise((resolve) => setTimeout(resolve, 75));
       await flush();
-      expect(queryGuard.getSnapshot()).toBe(false);
+      expect(queryGuard.getSnapshot()).toBe(true);
+      expect(client.stops).toEqual([[sessionId, "user-cancel", "external"]]);
 
       harness.stdin.write("\r");
       await flush();
-      expect(client.hasPendingRun()).toBe(true);
+      expect(client.hasPendingRun()).toBe(false);
       expect(queryGuard.getSnapshot()).toBe(true);
 
       client.emit(sessionId, {
@@ -463,10 +467,10 @@ describe("App server-driven turn lifecycle", () => {
         tokens: 3,
       } as StreamEvent);
       client.emit(sessionId, {
-        type: "error",
-        error: "cancelled external late error",
+        type: "turn_complete", reason: "aborted_streaming", runId: "external",
       } as StreamEvent);
-      client.emit(sessionId, { type: "turn_complete" } as StreamEvent);
+      await flush();
+      expect(client.hasPendingRun()).toBe(true);
 
       client.emit(sessionId, {
         type: "session_started",
@@ -486,7 +490,7 @@ describe("App server-driven turn lifecycle", () => {
       const entries = chatStore.getEntries();
       expect(
         entries.some((entry) => JSON.stringify(entry).includes("cancelled external late")),
-      ).toBe(false);
+      ).toBe(true);
       expect(
         entries.some(
           (entry) =>
@@ -531,6 +535,18 @@ describe("Esc input history ownership", () => {
     return interact(() => harness.stdin.write(input));
   }
 
+  async function startTurn(client: FakeAgentClient, runId = "local") {
+    await interact(() => client.emit(sessionId, {
+      type: "session_started", sessionId, runId, promptTokens: 0,
+    }));
+  }
+
+  async function endStopped(client: FakeAgentClient, runId = "local") {
+    await interact(() => client.emit(sessionId, {
+      type: "turn_complete", reason: "aborted_streaming", runId,
+    } as StreamEvent));
+  }
+
   async function startLocal(prefill: string) {
     const client = new FakeAgentClient();
     const guard = new QueryGuard();
@@ -573,6 +589,8 @@ describe("Esc input history ownership", () => {
     expect(guard.getSnapshot()).toBe(true);
     expect(displays()).toContain(input);
     await press(escape);
+    expect(guard.getSnapshot()).toBe(true);
+    await endStopped(client, "external");
     expect(guard.getSnapshot()).toBe(false);
     expect(displays()).toContain(input);
     expect(await reloadedDisplays()).toContain(input);
@@ -609,7 +627,11 @@ describe("Esc input history ownership", () => {
     await press("\r");
     expect(client.hasPendingRun()).toBe(true);
     expect(displays()).not.toContain("/loop");
+    await startTurn(client);
     await press(escape);
+    expect(guard.getSnapshot()).toBe(true);
+    await endStopped(client);
+    await interact(() => client.finishLocal(sessionId));
     expect(guard.getSnapshot()).toBe(false);
     expect(displays()).toContain(input);
   });
@@ -619,6 +641,7 @@ describe("Esc input history ownership", () => {
     async (queued) => {
       const input = `running before ${queued}`;
       const { client, guard } = await startLocal(input);
+      await startTurn(client);
       const lateResponse = client.takeLocalResponse(sessionId);
       await press(queued);
       await press("\r");
@@ -626,6 +649,10 @@ describe("Esc input history ownership", () => {
       expect(displays()).toContain(queued);
       expect(client.hasPendingRun()).toBe(false);
       await press(escape + escape);
+      expect(displays()).toContain(input);
+      expect(guard.getSnapshot()).toBe(true);
+      await endStopped(client);
+      await interact(lateResponse);
       expect(displays()).not.toContain(input);
       expect(displays()).toContain(queued);
       const persisted = await reloadedDisplays();
@@ -635,9 +662,11 @@ describe("Esc input history ownership", () => {
       await press("/queue resume");
       await press("\r");
       expect(client.hasPendingRun()).toBe(true);
-      await interact(lateResponse);
+      await startTurn(client, "next");
       expect(guard.getSnapshot()).toBe(true);
       await press(escape);
+      await endStopped(client, "next");
+      await interact(() => client.finishLocal(sessionId));
       expect(guard.getSnapshot()).toBe(false);
       expect(displays()).not.toContain(queued);
       expect(await reloadedDisplays()).not.toContain(queued);

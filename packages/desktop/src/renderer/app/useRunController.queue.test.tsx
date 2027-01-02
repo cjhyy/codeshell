@@ -197,6 +197,7 @@ test.each(scenarios)(
       async control({ sessionId, action }) {
         expect(sessionId).toBe("A");
         controls.push(action);
+        if (action.kind === "stop") return { kind: "completed", value: { ok: true, stopped: true } };
         if (action.kind === "append") return offered.promise;
         return { kind: "completed", value: { removed: true } };
       },
@@ -296,6 +297,15 @@ test.each(scenarios)(
     }
     if (stopping) {
       expect(params.runtime.queuedInputs[A]).toMatchObject([{ id: "q1", otherSender: true }]);
+      if (work === "stop-running") {
+        // No selected turn or acceptance yet. A click cannot cancel the whole Session.
+        await act(async () => {
+          controller.stop();
+          await flushMicrotasks();
+        });
+        expect(controls).toEqual([]);
+        void untilTurnEnds(A, "running");
+      }
       await act(async () => {
         // A Goal continuation can launch immediately despite another sender’s backlog.
         if (work === "stop-launching") void controller.send("now", { continueGoal: true });
@@ -303,7 +313,7 @@ test.each(scenarios)(
         await flushMicrotasks();
       });
       // The Host holds the queue when Stop reaches it. A launch it never saw is this window's.
-      expect(controls.map((c) => c.kind)).toEqual(work === "stop-running" ? ["stop"] : []);
+      expect(controls).toEqual(work === "stop-running" ? [{ kind: "stop", expectedRunId: "running" }] : []);
       expect(queueActions).toEqual(work === "stop-running" ? [] : ["pause"]);
       expect(runs).toEqual([]);
       return;

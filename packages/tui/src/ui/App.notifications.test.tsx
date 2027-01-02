@@ -25,6 +25,12 @@ test.each([true, false])(
     });
     engine.run = async (task, opts) => {
       tasks.push(task);
+      opts?.onStream?.({
+        type: "session_started",
+        sessionId: sid,
+        runId: "wake-" + tasks.length,
+        promptTokens: 0,
+      });
       started();
       if (stop && task === "first" && !opts?.signal?.aborted) {
         await new Promise<void>((resolve) => {

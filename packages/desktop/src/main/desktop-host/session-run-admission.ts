@@ -232,6 +232,10 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
     if (!record || record.projectId !== projectId || record.meta.archivedAt !== undefined)
       throw new RunAdmissionError("会话不可用或已归档，请重新打开后再发送。");
     return {
+      permissionTarget: sessionId === asked.sessionId && record.source.origin !== "cli-room" &&
+        "runtime" in record.source && record.source.runtime === "native"
+        ? { projectId, rootId: authority.rootId ?? unassignedSessionProject, mainRoot, revision: record.revision }
+        : undefined,
       registration: JSON.stringify([
         projectId,
         authority.rootId,
@@ -262,7 +266,8 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
   }
 
   async function admitted(request: RunAdmissionRequest, creating = false) {
-    const { result, authority, registration, storedPermission } = await resolve(request, creating);
+    const { result, authority, registration, storedPermission, permissionTarget } =
+      await resolve(request, creating);
     if (result.kind === "invalid")
       throw new RunAdmissionError(`会话设置无效（${result.field}），请重新选择后再发送。`);
     if (result.kind === "unresolved")
@@ -271,7 +276,7 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
       );
     // Identity, archive and mount are judged again after the directory read.
     authority?.assertCurrent();
-    return registration
+    const admission = registration
       ? {
           ...result.admission,
           registration,
@@ -281,6 +286,7 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
               : storedPermission,
         }
       : result.admission;
+    return { admission, permissionTarget };
   }
 
   return {
@@ -311,13 +317,23 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
       return modes;
     },
     async admit(request: RunAdmissionRequest): Promise<AdmittedRun> {
-      return { admission: await admitted(request) };
+      const { admission } = await admitted(request);
+      return { admission };
+    },
+    async permissionTarget(sessionId: string, prepared: RunAdmission) {
+      const { admission, permissionTarget } = await admitted({ sessionId, version: 3, requested: {} });
+      if (!permissionTarget || !prepared.registration ||
+          prepared.registration !== admission.registration ||
+          prepared.settingsRevision !== admission.settingsRevision ||
+          prepared.permissionMode !== admission.permissionMode)
+        throw new RunAdmissionError("会话设置已改变，请重新确认。");
+      return permissionTarget;
     },
     /** Dispatch-time check: the same request must still resolve to the same turn. */
     async assertCurrent(request: RunAdmissionRequest, prepared: RunAdmission): Promise<void> {
       let now: RunAdmission;
       try {
-        now = await admitted(request, prepared.creating === true);
+        ({ admission: now } = await admitted(request, prepared.creating === true));
       } catch (error) {
         if (error instanceof RunAdmissionError) throw error;
         throw new RunAdmissionError("会话不可用或已归档，请重新打开后再发送。");

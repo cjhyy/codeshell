@@ -748,7 +748,7 @@ export class MobileSessionReads {
   }
 
   /** Read the selected Session again: retry a failed open, or refresh an open one. */
-  async refresh() {
+  async refresh(reopen = false) {
     const selected = this.selected;
     if (!selected || selected.registered?.current() === false) return;
     if (selected.phase === "fresh" || selected.phase === "denied") return;
@@ -759,6 +759,7 @@ export class MobileSessionReads {
     if (!view) return;
     try {
       await view.refresh({
+        reopen,
         retryWhile: () =>
           this.current(selected, port) &&
           selected.bound === port &&

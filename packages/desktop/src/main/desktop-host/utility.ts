@@ -248,7 +248,7 @@ const creation = new SessionCreation(async (input) => {
 });
 const confirmRuntime = async (event: RuntimeConfirmation) =>
   (await storage).request("session-v2/confirmRuntime", event);
-const { runAdmissions, admitLocalRun, registeredProject } = desktopRunAdmissions(
+const { runAdmissions, admitLocalRun, registeredProject, commitPermission } = desktopRunAdmissions(
   storage,
   sessionReadHostId,
   (id) => quickChat.settingsRequest(id),
@@ -609,6 +609,12 @@ const business = new HostBusinessCalls({
       if (!staged) throw Error("手机会话草稿已失效。");
     }
     return admission;
+  },
+  "session/confirmPermission": async (input) => {
+    if (!await sessionIdle(input.sessionId, { runs: runOperations, runtimes: runtimeControl, worker }))
+      throw Error("当前会话正在运行，请稍后更改批准方式。");
+    const { host, projectId } = await commitPermission(input);
+    directoryService.announce(host, projectId, input.sessionId);
   },
   "session/assertRunAdmission": ({ request, admission }) =>
     runAdmissions.assertCurrent(request, admission),

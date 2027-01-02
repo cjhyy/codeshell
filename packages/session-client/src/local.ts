@@ -17,7 +17,7 @@ export type LocalSession = Omit<LocalSessionPort, "submit" | "control"> &
       sessionId?: string,
       onResponse?: () => void,
     ): Promise<LocalSessionResult>;
-    cancel(sessionId: string, reason?: string): Promise<void>;
+    cancel(sessionId: string, reason?: string, expectedRunId?: string): Promise<void>;
   };
 
 /** Each instance owns one physical connection. No reconnect or replay of
@@ -87,8 +87,10 @@ export function connectLocalSession(port: LocalSessionPort): LocalSession & {
         typeof input === "string" ? { task: input, sessionId: sessionId ?? "" } : input;
       return submitInput(params, onResponse).completion;
     },
-    async cancel(sessionId, reason) {
-      await apply(sessionId, { kind: "stop" }, reason);
+    async cancel(sessionId, reason, expectedRunId) {
+      await apply(sessionId, {
+        kind: "stop", ...(expectedRunId !== undefined && { expectedRunId }),
+      }, reason);
     },
     goalGetState: (id) => goal(id, { kind: "goalGet" }),
     goalUpdate: (id, patch) => goal(id, { ...patch, kind: "goalUpdate" }),

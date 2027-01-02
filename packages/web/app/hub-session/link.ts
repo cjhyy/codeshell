@@ -6,6 +6,7 @@ import type {
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   SessionClient,
+  sessionStopTarget,
   watchQuickChat,
   type QuickChatView,
   type DirectoryView,
@@ -262,13 +263,17 @@ export class HubSessionLink {
     return this.client.submitInput({ ...key, channel: "work", input });
   }
   async cancel(sessionId: string) {
-    const turn = this.client.selectedSessionId === sessionId
-      ? this.client.current?.state.turns.at(-1) : undefined;
+    const view = this.client.current;
+    const target = sessionStopTarget(sessionId, this.client.selectedSessionId, view?.state.turns.at(-1));
+    if (!target) {
+      if (view && this.client.selectedSessionId === sessionId) void view.refresh().catch(() => {});
+      throw Error("当前轮次已变化，请刷新会话后重试。");
+    }
     const answer = await this.client.control(sessionId, {
-      kind: "stop", ...(turn?.status === "inProgress" && { expectedRunId: turn.turnId }),
+      kind: "stop", expectedRunId: target.expectedRunId,
     });
-    if (answer.kind !== "completed" || !(answer.value as { ok?: boolean } | null)?.ok ||
-        (answer.value as { stopped?: boolean }).stopped === false)
+    const result = answer.kind === "completed" && answer.value as { ok?: boolean; stopped?: boolean } | null;
+    if (!result || result.ok !== true || result.stopped !== true)
       throw Error("未能确认停止，请刷新会话后重试。");
   }
   async receipt(key: SessionInputKey): Promise<SessionInputReceipt> {

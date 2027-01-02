@@ -291,6 +291,9 @@ export function captureWorkbenchPort() {
             sessionId,
             operationId: crypto.randomUUID(),
             ...patch,
+            ...(hello.sessionVersion >= 4 && patch.model !== undefined && {
+              expectedModel: row.settings.model ?? null,
+            }),
           });
           verify();
           if (!matches(result.settings)) throw Error("Session settings changed");

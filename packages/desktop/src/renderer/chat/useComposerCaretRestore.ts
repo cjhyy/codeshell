@@ -89,6 +89,9 @@ export function useComposerCaretRestore(
           (expectedDraft !== undefined && textarea.value !== expectedDraft)
         )
           return;
+        // Native text replacement can select the draft without any key or
+        // pointer event. Keep that range until the following beforeinput.
+        if (textarea.selectionStart !== textarea.selectionEnd) return;
         const caret = position === "end" ? textarea.value.length : position;
         textarea.focus();
         if (textarea.selectionStart !== caret || textarea.selectionEnd !== caret) {

@@ -563,10 +563,23 @@ export class SessionV2Directory {
 
   /** Null when the Session is not registered, was replaced on disk, or the
    * writer lost its root. A replay is admitted the same way before it is answered. */
-  updateSettings(key: DirectoryWriteKey, patch: SessionSettingsPatch, access: SessionDirectoryWriteAccess) {
-    return this.write(key, access, (target) =>
-      writeSessionSettings(this.db, target, patch, this.now()),
-    );
+  updateSettings(
+    key: DirectoryWriteKey,
+    patch: SessionSettingsPatch,
+    access: SessionDirectoryWriteAccess,
+    expectedRevision?: string,
+  ) {
+    return this.write<SessionSettingChoices>(key, access, (target) => {
+      // Private Host confirmations must still match the registration reviewed
+      // on the computer. Compare under the same write lock as the update.
+      if (expectedRevision !== undefined && (
+        sessionRevision(this.db, target) !== expectedRevision ||
+        this.archives.pending(target.sessionId) ||
+        storedSessionMeta(this.db, target.sessionId).archivedAt !== undefined ||
+        storedSessionSource(this.db, target.sessionId, target.incarnation).origin === "cli-room"
+      )) return { kind: "changed" };
+      return writeSessionSettings(this.db, target, patch, this.now());
+    });
   }
 
   updateMeta(key: DirectoryWriteKey, patch: SessionMetaPatch, access: SessionDirectoryWriteAccess) {

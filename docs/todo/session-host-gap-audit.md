@@ -31,12 +31,16 @@
 
 ### H02 停止必须针对原轮次
 
+**本轮进展。** 桌面本地、配对手机、配对网页和 Hub 在已有工作会话按轮次停止。配对 Host 区分受理、过期、拒绝和未确认，终端等待执行结束才释放输入锁。旧协议、账号设备控制和 CLI 房间仍有自己的停止入口。下述原始问题用于回归。见[跨端控制验收](session-host-controls.md)。
+
 - **手机与配对 Web。** [stopRun](../../packages/web/src/hooks/useRemoteApp.ts)只在末轮为 `inProgress` 时附带 `expectedRunId`。[配对适配器](../../packages/desktop/src/main/mobile-remote/session-runtime.ts)对原生停止投递取消消息后即返回。[外部引擎停止](../../packages/desktop/src/main/mobile-remote/external-runtime-commands.ts)遇到轮次不符或已无运行可直接返回。控制调用完成不足以证明目标已停止。
 - **Web Hub。** [Hub 连接](../../packages/web/app/hub-session/link.ts)同样有条件地传轮次，但会检查控制失败和 `stopped: false`。各入口都应能区分投递成功与实际停止。
 - **TUI。** [App](../../packages/tui/src/ui/App.tsx) 的 Esc 和取消全部会先调用 `queryGuard.forceEnd`、处理流式正文和草稿，再等待取消结果。失败提示不能代替查询原轮次。
 - **要求。** 运行中绑定原轮次，尚在接收阶段绑定原输入。缺少目标先刷新，禁止把迟到的停止转给下一轮。Host 区分已受理、目标已结束或已变化、拒绝、结果待查。客户端可立即停动画，只有终态事件或快照能确认已停止。TUI 不得仅靠本地释放输入锁派发后续任务。
 
 ### H03 审批提交后能找回处理结果
+
+**本轮进展。** 配对端将已提交卡片锁为等待确认，重连后按主机重放恢复，过期错误只处理原路由。终端权限确认也保留到提交完成。跨 Host 按操作号长期查询审批结果、Hub 认领租约和 CLI 房间的恢复协议仍需分别核对。下述原始问题用于回归。见[跨端控制验收](session-host-controls.md)。
 
 - **桌面本地和 TUI。** [桌面控制器](../../packages/desktop/src/renderer/app/useRunController.ts)等主进程接受决定后再移除待办，聊天和活动页共用同一次提交。[TUI 权限弹窗](../../packages/tui/src/ui/App.tsx)先调用 `onQuestionResolved` 移除本地请求，再异步提交，失败时追加提示。
 - **配对手机和 Web。** [respondApproval](../../packages/web/src/hooks/useRemoteApp.ts) 在普通审批发到连接后先收起卡片并记为已提交，异步答题会继续等确认。CLI 房间另有答复记录。[Hub 控制器](../../packages/web/app/useHubController.tsx)维护待决操作，[Hub 租约](../../packages/server/src/hub/approval-lease.ts)与[配对校验](../../packages/desktop/src/main/mobile-remote/handle-client-event.ts)各自保护可答范围。
@@ -58,6 +62,8 @@
 | TUI | [App](../../packages/tui/src/ui/App.tsx) 本地维护 `queuedInputs` 和 `heldDrafts`，空闲时再提交。`/force`、`/queue resume` 和清空会改变本地顺序或内容 | 未提交草稿可留本机。承诺排队的条目交给进程内 Host，插队、停止后暂挂、继续与清空均查队列结果。不得把终端草稿显示为已由 Host 接收 |
 
 ### H05 生效设置和引擎能力由 Host 统一解析（主动切换模型为 P0）
+
+**本轮进展。** 在已登记的原生工作会话，电脑确认后由 Host 对照提案时的会话版本写入权限。桌面和配对端从目录同步选择。用户默认值继承的完全访问继续要求电脑授权。运行时能力解析仍需继续收拢。下述原始问题用于回归。见[跨端控制验收](session-host-controls.md)。
 
 [配对设置](../../packages/desktop/src/main/mobile-remote/composer.ts)通过 [MobilePermissionModes](../../packages/desktop/src/main/mobile-remote/permission-modes.ts) 暂存等待桌面回显的值，[桌面](../../packages/desktop/src/renderer/app/useBucketOverrides.ts)另推设置快照。[派发前](../../packages/desktop/src/main/mobile-remote/dispatch-session-input.ts)已有权限回执校验和 Host 准入检查。仍需消除两路更新的先后依赖。Host 返回本轮生效值、来源和版本，旧快照不得覆盖新确认，下一轮不沿用未经确认的提权。
 

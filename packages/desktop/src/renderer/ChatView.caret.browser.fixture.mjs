@@ -241,6 +241,19 @@ try {
     cases.push(`${token} native select-all replacement survives a stale caret callback`);
   }
 
+  await mount();
+  pick = await heldPick("Check the evidence @");
+  // Native replacement (including assistive input) can select the draft
+  // without a keydown, then deliver beforeinput in a later frame.
+  await input.evaluate((field) => field.select());
+  const replacement = await state();
+  assert.deepEqual([replacement.start, replacement.end], [0, pick.expected.length]);
+  await flush(pick.id);
+  assert.deepEqual(await state(), replacement);
+  await page.keyboard.insertText("Read @Rev");
+  assert.equal(await input.inputValue(), "Read @Rev");
+  cases.push("A delayed caret frame cannot collapse a native replacement selection");
+
   for (const key of ["Home", "End", "ArrowLeft"]) {
     await mount();
     pick = await heldPick();

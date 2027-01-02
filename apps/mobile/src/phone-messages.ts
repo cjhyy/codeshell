@@ -447,6 +447,7 @@ const messages = {
   ],
   autoSkipIn: ["{time} 后未回答将自动跳过", "Skips in {time} unless you answer"],
   keepWaiting: ["一直等", "Wait indefinitely"],
+  approvalSubmitted: ["已提交，等待主机确认。", "Submitted. Waiting for Host confirmation."],
   keepWaitingFailed: ["没能改为一直等，请重试。", "Could not extend the deadline. Try again."],
   recommended: ["（推荐）", " (Recommended)"],
   enterAnswer: ["输入回答", "Enter an answer"],

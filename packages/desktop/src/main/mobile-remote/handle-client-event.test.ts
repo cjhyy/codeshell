@@ -49,7 +49,11 @@ function createHarness(options: {
     },
     injectWorkerMessage: (line: string, meta: WorkerFrameMeta) => {
       metas.push(meta);
-      const request = JSON.parse(line) as { id: string };
+      const request = JSON.parse(line) as { id: string; method: string };
+      if (request.method === "agent/cancel") {
+        queueMicrotask(() => emit({ id: request.id, result: { ok: true, stopped: true } }));
+        return;
+      }
       try {
         const prepared = prepareAgentRunMetadata(line, meta, {
           isProjectTrusted: () => true,
@@ -107,6 +111,7 @@ function createHarness(options: {
   const ctx = {
     remote: {
       sendToDevice: (_deviceId: string, event: Record<string, unknown>) => replies.push(event),
+      sendToViewer: (_viewerId: string, event: Record<string, unknown>) => replies.push(event),
       broadcast: (event: Record<string, unknown>) => replies.push(event),
     },
     uploads: {
@@ -893,6 +898,7 @@ describe("mobile question answer acknowledgment", () => {
               {
                 type: "error",
                 approvalId: "async-question",
+                approvalRoute: { sessionId: "session-1", status: "rejected" },
                 message: "Question expired",
               },
             ],
@@ -959,6 +965,7 @@ describe("mobile question answer acknowledgment", () => {
       {
         type: "error",
         approvalId: "gone",
+        approvalRoute: { sessionId: "session-1", status: "stale" },
         message:
           "This confirmation has expired, was already handled, or belongs to another session.",
       },
@@ -1524,15 +1531,54 @@ test("a scoped external phone Stop passes the observed run and leaves admissions
   admission.release();
 });
 
+test("a scoped phone Stop waits for its worker and answers only its requesting viewer", async () => {
+  const h = createHarness({ requestedWorkspaceRoot: "/primary", lookupSession: () => undefined });
+  const bridge = h.ctx.getBridge()!;
+  const call = { type: "run.stop", viewerId: "tab", deviceId: "phone-1",
+    sessionId: "session-1", expectedRunId: "run", requestId: "stop" } as const;
+  let respond!: OutboundListener;
+  let id!: string;
+  bridge.subscribeOutbound = (listener) => { respond = listener; return () => {}; };
+  bridge.injectWorkerMessage = (raw) => { id = JSON.parse(raw).id; };
+  const replies: unknown[] = [];
+  h.ctx.remote.sendToViewer = (viewer, result) => {
+    expect(viewer).toBe("tab");
+    replies.push(result);
+    return true;
+  };
+  for (const [result, status] of [
+    [{ ok: true, stopped: false }, "stale"], [{ ok: true }, "unknown"],
+    [{ ok: false }, "rejected"], [{ ok: true, stopped: true }, "accepted"],
+  ] as const) {
+    const pending = handleClientEvent(h.ctx, call);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(replies).toHaveLength(0);
+    respond(JSON.stringify({ id, result }));
+    await pending;
+    expect(replies.pop()).toEqual({
+      type: "run.stopResult", requestId: "stop", sessionId: "session-1", expectedRunId: "run", status,
+    });
+  }
+  expect(h.replies).toEqual([]);
+});
+
 test("a phone Stop names the turn it saw, and drops what was still being prepared", async () => {
   const h = createHarness({
     requestedWorkspaceRoot: "/primary",
     lookupSession: () => undefined,
   });
   const cancels: unknown[] = [];
+  let answer!: OutboundListener;
+  h.ctx.getBridge()!.subscribeOutbound = (listener) => {
+    answer = listener;
+    return () => {};
+  };
   h.ctx.getBridge()!.injectWorkerMessage = (line: string) => {
     const message = JSON.parse(line);
-    if (message.method === "agent/cancel") cancels.push(message.params);
+    if (message.method === "agent/cancel") {
+      cancels.push(message.params);
+      answer(JSON.stringify({ id: message.id, result: { ok: true, stopped: true } }));
+    }
   };
   const admission = captureMobileRunAdmission(h.ctx.remote, "session-1");
   const stop = { type: "run.stop", deviceId: "phone-1", sessionId: "session-1" } as const;
@@ -2150,6 +2196,57 @@ test("work approval is one-use and rechecks authority, busy, approvals and the d
     expect(writes).toBe(1);
     expect(ctx.mobilePermissionModes.get("s")).toBe("bypassPermissions");
     expect((await h.read()).approval?.current).toBe("bypassPermissions");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("registered permission changes survive stale windows and reject a changed confirmation", async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "host-mode-")));
+  try {
+    const h = composerHarness(cwd);
+    const { ctx } = h;
+    ctx.getBridge()!.isSessionRunning = () => false;
+    ctx.requireModeReceipt = true;
+    ctx.pendingApprovals.pendingSessions = () => [];
+    ctx.canChangeComposerMode = () => true;
+    let revision = 1;
+    let mode: "default" | "acceptEdits" | "bypassPermissions" = "default";
+    ctx.admitRun = async () => ({
+      admission: {
+        registration: String(revision), permissionMode: mode, planMode: false,
+        modelExplicit: false, settingsRevision: String(revision),
+      },
+      async assertCurrent() {},
+    });
+    let commits = 0;
+    ctx.commitComposerMode = async input => {
+      expect(input.sessionId).toBe("s");
+      expect(input.admission.registration).toBe(String(revision));
+      commits++;
+      mode = input.mode;
+      revision++;
+    };
+    const change = async () => handleClientEvent(ctx, {
+      ...h.viewer, type: "composer.setMode", target: { kind: "work", id: "s" },
+      requestId: "change", revision: (await h.read()).approval!.revision,
+      mode: "acceptEdits", confirmed: true,
+    });
+    ctx.confirmComposerMode = async () => { revision++; return true; };
+    await change();
+    expect(commits).toBe(0);
+    ctx.confirmComposerMode = async () => true;
+    await change();
+    expect(commits).toBe(1);
+    ctx.mobilePermissionModes.set("s", "bypassPermissions");
+    expect((await h.read()).approval?.current).toBe("acceptEdits");
+    expect(await h.submit({ text: "stale", permissionMode: "bypassPermissions" })()).toMatchObject({
+      result: { receipt: { status: "rejected" } },
+    });
+    expect(await h.submit({ text: "ready", permissionMode: "acceptEdits" })()).toMatchObject({
+      result: { receipt: { status: "accepted" } },
+    });
+    expect(h.preparedRuns).toMatchObject([{ permissionMode: "acceptEdits" }]);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

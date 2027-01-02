@@ -16,6 +16,8 @@ export interface PendingApproval {
   /** Kept on screen from before a disconnect. It cannot be answered until the
    *  Host confirms that it is still waiting. */
   offline?: boolean;
+  /** A write on the socket has no authority to close this prompt. */
+  submitted?: boolean;
   /** The Host refused the response sent for this card; it can be answered again. */
   error?: string;
   toolName: string;
