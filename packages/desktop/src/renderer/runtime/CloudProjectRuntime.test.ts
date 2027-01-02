@@ -43,9 +43,12 @@ const texts = (runtime: CloudProjectRuntime) =>
   (runtime.getSnapshot().client.current?.state.items ?? [])
     .filter((item) => !item.parentItemId)
     .map((item) => ("text" in item && item.text ? `${item.type}:${item.text.text}` : item.type));
-const runs = (hub: Hub) => hub.calls.filter((call) => call.method === "agent/run");
+const runs = (hub: Hub) =>
+  hub.calls.filter((call) => call.method === "session-v2/sessions/submitInput");
 const rejected = (kind: string, code?: number) =>
   Object.assign(new Error(kind), { kind, ...(code !== undefined ? { code } : {}) });
+/** The Hub's proof that it registered nothing. */
+const refused = () => Object.assign(rejected("response", -32000), { delivery: "not_sent" });
 
 describe("cloud project runtime on the Hub's v3 reads", () => {
   test("shows the Hub's items for a listed Session under scoped UI ids", async () => {
@@ -91,19 +94,29 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     runtime.disconnect();
   });
 
-  test("send uses agent/run with only the run fields and shows the input until the Hub has it", async () => {
+  test("send submits one native input without run options and shows the input until the Hub has it", async () => {
     const hub = cloudHub();
     const runtime = await connected(hub);
     runtime.setDraft("hello");
     const send = runtime.send("hello");
+    await settle();
     const call = runs(hub)[0]!;
-    expect(Object.keys(call.params).sort()).toEqual(["clientMessageId", "sessionId", "task"]);
+    expect(call.params).toEqual({
+      hostId: "host",
+      projectId: "p",
+      sessionId: runtime.getSnapshot().remoteSessionId,
+      inputId: expect.any(String),
+      operationId: expect.any(String),
+      channel: "work",
+      input: { task: "hello", displayText: "hello" },
+    });
+    expect(call.link).toBe(hub.link);
     expect(runtime.getSnapshot().pendingSubmission?.text).toBe("hello");
     expect(runtime.getSnapshot().draft).toBe("");
     const id = runtime.getSnapshot().remoteSessionId!;
-    hub.register(id, [user("hello", String(call.params.clientMessageId))]);
+    hub.register(id, [user("hello", String(call.params.inputId))]);
     hub.rows([row(id)]);
-    hub.runs[0]!.resolve({});
+    hub.accept(0);
     await send;
     await settle();
     expect(runtime.getSnapshot().pendingSubmission).toBeNull();
@@ -253,8 +266,9 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     const hub = cloudHub();
     const runtime = await connected(hub);
     const send = runtime.send("execute once");
+    await settle();
     const id = runtime.getSnapshot().remoteSessionId!;
-    const clientMessageId = String(runs(hub)[0]!.params.clientMessageId);
+    const clientMessageId = String(runs(hub)[0]!.params.inputId);
     hub.drop();
     hub.runs[0]!.reject(rejected("transport"));
     await send;
@@ -276,11 +290,13 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     const runtime = await connected(hub);
     runtime.setDraft("restore me");
     const first = runtime.send("restore me");
-    hub.runs[0]!.reject(rejected("response"));
+    await settle();
+    hub.runs[0]!.reject(refused());
     await first;
     expect(runtime.getSnapshot().draft).toBe("restore me");
     expect(runtime.getSnapshot().pendingSubmission).toBeNull();
     const second = runtime.send("restore me");
+    await settle();
     const id = runtime.getSnapshot().remoteSessionId!;
     hub.drop();
     hub.runs[1]!.reject(rejected("transport"));
@@ -303,8 +319,9 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     await runtime.addFiles([new File(["attachment"], "original.txt", { type: "text/plain" })]);
     const originalUploads = runtime.getSnapshot().uploads;
     const send = runtime.send("original request");
+    await settle();
     runtime.setDraft("new follow-up");
-    hub.runs[0]!.reject(rejected("response"));
+    hub.runs[0]!.reject(refused());
     await send;
     const snapshot = runtime.getSnapshot();
     expect(snapshot.draft).toBe("new follow-up");
@@ -331,8 +348,9 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     });
     await runtime.addFiles([new File(["old"], "original.txt")]);
     const send = runtime.send("original request");
+    await settle();
     runtime.setDraft("new draft");
-    hub.runs[0]!.reject(rejected("response"));
+    hub.runs[0]!.reject(refused());
     await send;
     await runtime.addFiles(Array.from({ length: 16 }, (_, i) => new File(["new"], `new-${i}.txt`)));
     const id = runtime.getSnapshot().failedSubmissions[0]!.clientMessageId;
@@ -356,11 +374,12 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     await settle();
     runtime.setDraft("original request");
     const send = runtime.send("original request");
+    await settle();
     runtime.setDraft("alpha follow-up");
     runtime.selectSession(ui("session-beta"));
     await settle();
     runtime.setDraft("beta draft");
-    hub.runs[0]!.reject(rejected("response"));
+    hub.runs[0]!.reject(refused());
     await send;
     expect(runtime.getSnapshot().draft).toBe("beta draft");
     expect(runtime.getSnapshot().failedSubmissions).toEqual([]);
@@ -376,10 +395,11 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     const runtime = await connected(hub);
     runtime.setDraft("new session request");
     const send = runtime.send("new session request");
+    await settle();
     const originalId = runtime.getSnapshot().activeSessionId!;
     runtime.newSession();
     runtime.setDraft("unrelated draft");
-    hub.runs[0]!.reject(rejected("response"));
+    hub.runs[0]!.reject(refused());
     await send;
     await runtime.refresh();
     expect(runtime.getSnapshot().sessions.map((session) => session.id)).toContain(originalId);
@@ -394,6 +414,7 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     const hub = cloudHub();
     const runtime = await selected(hub);
     const send = runtime.send("uncertain request");
+    await settle();
     runtime.setDraft("newer draft");
     hub.drop();
     hub.runs[0]!.reject(rejected("transport"));
@@ -410,9 +431,10 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     const runtime = await selected(hub);
     runtime.setDraft("first message");
     const sending = runtime.send("first message");
+    await settle();
     const list = deferred<unknown[]>();
     hub.api.listSessions = () => list.promise as never;
-    hub.runs[0]!.resolve({});
+    hub.accept(0);
     await pause();
     const remoteUpload = deferred<any>();
     hub.api.upload = () => remoteUpload.promise;
@@ -428,8 +450,9 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     expect(runtime.getSnapshot().uploading).toBe(false);
     expect(runtime.getSnapshot().uploads).toEqual([uploaded]);
     const next = runtime.send("next message");
-    expect(runs(hub)[1]?.params.uploadIds).toEqual(["next-file"]);
-    hub.runs[1]!.resolve({});
+    await settle();
+    expect(runs(hub)[1]?.params.input.uploadIds).toEqual(["next-file"]);
+    hub.accept(1);
     await next;
     runtime.disconnect();
   });
@@ -473,19 +496,39 @@ describe("cloud project runtime on the Hub's v3 reads", () => {
     runtime.disconnect();
   });
 
-  test("stop asks the Hub and waits for its status instead of claiming cancellation", async () => {
+  test("stop names the running turn and waits for the Hub's status", async () => {
     const hub = cloudHub({ "session-alpha": [user("running", "r1")] });
     const runtime = await selected(hub);
     hub.status("session-alpha", "running");
     await settle();
+    const turnId = runtime.getSnapshot().client.current!.state.turns.at(-1)!.turnId;
     await runtime.stop();
-    expect(hub.calls.find((call) => call.method === "agent/cancel")?.params).toEqual({
-      sessionId: "session-alpha",
+    const stops = () => hub.calls.filter((c) => c.method === "session-v2/sessions/control");
+    expect(stops().map((c) => c.params)).toEqual([
+      {
+        hostId: "host",
+        sessionId: "session-alpha",
+        action: { kind: "stop", expectedRunId: turnId },
+      },
+    ]);
+    expect(runtime.getSnapshot()).toMatchObject({ busy: true, error: "" });
+    // The Hub that cannot confirm the stop is reported, never assumed to have stopped.
+    hub.handlers["session-v2/sessions/control"] = () => ({
+      kind: "completed",
+      value: { ok: true },
     });
-    expect(runtime.getSnapshot().busy).toBe(true);
+    await runtime.stop();
+    expect(runtime.getSnapshot()).toMatchObject({
+      busy: true,
+      error: expect.stringContaining("未能确认停止"),
+    });
+    hub.append("session-alpha", [done("end")]);
     hub.status("session-alpha", "idle");
     await settle();
     expect(runtime.getSnapshot().busy).toBe(false);
+    // Nothing runs any more: a late click must not reach whatever starts next.
+    await runtime.stop();
+    expect(stops()).toHaveLength(2);
     runtime.disconnect();
   });
 
@@ -608,7 +651,7 @@ describe("a running Session read through v3", () => {
     void runtime.send("now");
     await pause();
     expect(runs(hub)).toHaveLength(1);
-    hub.runs[0]!.resolve({});
+    hub.accept(0);
     await settle();
     runtime.disconnect();
   });
@@ -638,46 +681,102 @@ describe("a running Session read through v3", () => {
   });
 });
 
-describe("Sessions owned by the Hub Session input protocol", () => {
-  test("a Web-owned Session is read-only on selection and never takes the draft", async () => {
-    const hub = cloudHub({ "web-chat": [], "desktop-chat": [] });
-    hub.rows([row("web-chat", { inputProtocol: "session-v2" }), row("desktop-chat")]);
+describe("one Session from the Web workbench and the desktop", () => {
+  test("a Session first written in the Web continues here with files and reconnects without resending", async () => {
+    const hub = cloudHub({ "web-chat": [user("from the web", "w1"), done("web answer")] });
+    hub.rows([row("web-chat", { inputProtocol: "session-v2" })]);
     const runtime = await connected(hub);
     runtime.selectSession(ui("web-chat"));
     await settle();
-    expect(runtime.getSnapshot().webOnly).toBe(true);
-    runtime.setDraft("continue from desktop");
-    await runtime.send("continue from desktop");
     await runtime.addFiles([new File(["x"], "later.txt", { type: "text/plain" })]);
-    expect(runs(hub)).toHaveLength(0);
-    expect(runtime.getSnapshot().draft).toBe("continue from desktop");
-    expect(runtime.getSnapshot().uploads).toEqual([]);
-    runtime.selectSession(ui("desktop-chat"));
+    const sending = runtime.send("continue from desktop");
     await settle();
-    expect(runtime.getSnapshot().webOnly).toBe(false);
-    runtime.setDraft("desktop follow-up");
-    const sent = runtime.send("desktop follow-up");
     expect(runs(hub)).toHaveLength(1);
-    hub.runs[0]!.resolve({});
-    await sent;
-    runtime.selectSession(ui("web-chat"));
+    expect(runs(hub)[0]!.params).toMatchObject({
+      sessionId: "web-chat",
+      input: { task: "continue from desktop", uploadIds: ["upload-0001"] },
+    });
+    expect(runtime.getSnapshot()).toMatchObject({
+      pendingInView: true,
+      pendingSubmission: { uploads: [{ name: "later.txt" }] },
+    });
+    hub.accept(0);
+    await sending;
     await settle();
-    expect(runtime.getSnapshot()).toMatchObject({ webOnly: true, draft: "continue from desktop" });
+    hub.reconnect();
+    await settle();
+    expect(texts(runtime)).toEqual([
+      "userMessage:from the web",
+      "agentMessage:web answer",
+      "userMessage:continue from desktop",
+    ]);
+    expect(runs(hub)).toHaveLength(1);
+    expect(runtime.getSnapshot()).toMatchObject({
+      pendingSubmission: null,
+      uncertain: false,
+      draft: "",
+    });
     runtime.disconnect();
   });
 
-  test("a Session claimed by Web after selection keeps the refused input and turns read-only", async () => {
+  test("a Hub without the session input protocol keeps the draft and is never sent an old command", async () => {
+    const hub = cloudHub({ "session-alpha": [] });
+    const hello = hub.handlers.initialize!;
+    hub.handlers.initialize = (params) => hello({ ...params, ordinaryInput: undefined });
+    const runtime = await selected(hub);
+    runtime.setDraft("keep me");
+    await runtime.send("keep me");
+    await runtime.addFiles([new File(["x"], "later.txt", { type: "text/plain" })]);
+    expect(runtime.getSnapshot()).toMatchObject({
+      inputUnavailable: true,
+      draft: "keep me",
+      uploads: [],
+      busy: false,
+    });
+    expect(
+      hub.calls.every((c) => c.method === "initialize" || c.method.startsWith("session-v2/")),
+    ).toBe(true);
+    runtime.disconnect();
+  });
+
+  test("the model belongs to the Session and a new conversation follows the Hub", async () => {
+    const hub = cloudHub({ "session-alpha": [] });
+    const runtime = await connected(hub);
+    await runtime.setModel("other");
+    expect(hub.count("session-v2/sessions/updateSettings")).toBe(0);
+    hub.rows([row("session-alpha")]);
+    await runtime.refresh();
+    runtime.selectSession(ui("session-alpha"));
+    await settle();
+    await runtime.setModel("other");
+    await settle();
+    expect(
+      hub.calls.find((c) => c.method === "session-v2/sessions/updateSettings")?.params,
+    ).toMatchObject({
+      sessionId: "session-alpha",
+      model: "other",
+      effort: null,
+    });
+    expect(runtime.getSnapshot().model).toBe("other");
+    runtime.newSession();
+    expect(runtime.getSnapshot().model).toBeNull();
+    runtime.disconnect();
+  });
+
+  test("the Hub's refusal gives the message back with its reason", async () => {
     const hub = cloudHub();
     const runtime = await selected(hub);
-    expect(runtime.getSnapshot().webOnly).toBe(false);
-    runtime.setDraft("raced with web");
-    const send = runtime.send("raced with web");
-    hub.runs[0]!.reject(rejected("response", -32601));
-    await send;
-    const snapshot = runtime.getSnapshot();
-    expect(snapshot.webOnly).toBe(true);
-    expect(snapshot.draft).toBe("raced with web");
-    expect(runs(hub)).toHaveLength(1);
+    const sending = runtime.send("refused");
+    await settle();
+    hub.runs[0]!.resolve({
+      receipt: hub.receipt(0, { status: "rejected", message: "会话已归档" }),
+    });
+    await sending;
+    expect(runtime.getSnapshot()).toMatchObject({
+      draft: "refused",
+      error: "会话已归档",
+      busy: false,
+    });
     runtime.disconnect();
   });
 });
@@ -688,7 +787,8 @@ test("a disconnected idle view is not proof a listed Session missed the input", 
   try {
     runtime.setDraft("only once");
     const send = runtime.send("only once");
-    const key = String(runs(hub)[0]!.params.clientMessageId);
+    await settle();
+    const key = String(runs(hub)[0]!.params.inputId);
     hub.drop();
     hub.runs[0]!.reject(rejected("transport"));
     await send;
@@ -710,8 +810,9 @@ test("an older page can contain a lost cloud input absent from the latest page",
   const runtime = await connected(hub);
   try {
     const send = runtime.send("only once");
+    await settle();
     const id = runtime.getSnapshot().remoteSessionId!;
-    const key = String(runs(hub)[0]!.params.clientMessageId);
+    const key = String(runs(hub)[0]!.params.inputId);
     hub.drop();
     hub.runs[0]!.reject(rejected("transport"));
     await send;
@@ -722,6 +823,7 @@ test("an older page can contain a lost cloud input absent from the latest page",
       done("another turn", { runId: "later" }),
     ]);
     hub.rows([row(id)]);
+    hub.receipt(0);
     const open = hub.handlers["session-v2/sessions/open"]!;
     hub.handlers["session-v2/sessions/open"] = (params) => {
       const page = open(params) as { turns: unknown[] };
@@ -735,8 +837,7 @@ test("an older page can contain a lost cloud input absent from the latest page",
     await settle();
     const view = runtime.getSnapshot().client.current!;
     expect(view.state.hasOlder).toBe(true);
-    expect(runtime.getSnapshot().draft).toBe("");
-    expect(runtime.getSnapshot().uncertain).toBe(true);
+    expect(runtime.getSnapshot()).toMatchObject({ draft: "", uncertain: false, busy: false });
     await view.older();
     await settle();
     expect(texts(runtime)).toContain("userMessage:only once");
@@ -748,39 +849,74 @@ test("an older page can contain a lost cloud input absent from the latest page",
   }
 });
 
-for (const reason of ["accepted", "unknown status", "late acceptance", "running"] as const) {
-  test(`a missing cloud item cannot establish non-delivery with ${reason}`, async () => {
-    const hub = cloudHub();
-    const runtime = await selected(hub);
-    try {
-      const send = runtime.send("only once");
-      const params = runs(hub)[0]!.params;
-      if (reason === "accepted") hub.event("agent/runAccepted", params);
-      hub.drop();
-      if (reason !== "accepted")
-        hub.status("session-alpha", reason === "running" ? "running" : "unknown");
-      hub.runs[0]!.reject(rejected("transport"));
-      await send;
-      hub.reconnect();
-      await settle();
-      if (reason === "late acceptance") hub.event("agent/runAccepted", params);
-      expect(runtime.getSnapshot().draft).toBe("");
-      expect(runtime.getSnapshot().uncertain).toBe(true);
-      // An idle notification can precede the synchronized items for that turn.
-      hub.status("session-alpha", "idle");
-      expect(runtime.getSnapshot().draft).toBe("");
-      hub.append("session-alpha", [user("only once", params.clientMessageId), done("ran")]);
-      await settle();
-      expect(runtime.getSnapshot().uncertain).toBe(false);
-      expect(runtime.getSnapshot().draft).toBe("");
-      expect(runs(hub)).toHaveLength(1);
-    } finally {
-      runtime.disconnect();
-    }
-  });
-}
+test("an unconfirmed receipt keeps the message uncertain until the Hub settles it", async () => {
+  const hub = cloudHub();
+  const runtime = await selected(hub);
+  try {
+    const send = runtime.send("only once");
+    await settle();
+    hub.receipt(0, { status: "unknown" });
+    hub.drop();
+    hub.runs[0]!.reject(rejected("transport"));
+    await send;
+    hub.reconnect();
+    await settle();
+    expect(runtime.getSnapshot()).toMatchObject({ draft: "", uncertain: true, busy: true });
+    // Another device's run ends here; the Hub still cannot say, and nothing is resent.
+    hub.status("session-alpha", "running");
+    await settle();
+    hub.status("session-alpha", "idle");
+    await settle();
+    expect(runtime.getSnapshot()).toMatchObject({ draft: "", uncertain: true });
+    hub.receipt(0);
+    await runtime.refresh();
+    await settle();
+    expect(runtime.getSnapshot()).toMatchObject({ draft: "", uncertain: false, busy: false });
+    expect(runs(hub)).toHaveLength(1);
+  } finally {
+    runtime.disconnect();
+  }
+});
 
-test("an unrelated acceptance does not hide a missing input in an existing long session", async () => {
+test("a missing receipt on the socket that is still sending proves nothing", async () => {
+  const hub = cloudHub();
+  const runtime = await selected(hub);
+  try {
+    const send = runtime.send("slow");
+    await settle();
+    hub.runs[0]!.reject(rejected("timeout"));
+    await send;
+    await settle();
+    expect(runtime.getSnapshot()).toMatchObject({ draft: "", uncertain: true });
+    hub.accept(0);
+    await settle();
+    expect(runtime.getSnapshot()).toMatchObject({ draft: "", uncertain: false, busy: false });
+  } finally {
+    runtime.disconnect();
+  }
+});
+
+test("a reply that says the Hub failed is settled by its receipt", async () => {
+  const hub = cloudHub();
+  const runtime = await selected(hub);
+  try {
+    const send = runtime.send("hub failed");
+    await settle();
+    hub.runs[0]!.reject(rejected("response", -32000));
+    await send;
+    await settle();
+    expect(runtime.getSnapshot()).toMatchObject({
+      draft: "hub failed",
+      uncertain: false,
+      busy: false,
+    });
+    expect(runtime.getSnapshot().client.current!.state.optimistic).toEqual([]);
+  } finally {
+    runtime.disconnect();
+  }
+});
+
+test("the receipt settles a missing input in an existing long session", async () => {
   const hub = cloudHub({ "session-alpha": [user("last input"), done("done")] });
   const open = hub.handlers["session-v2/sessions/open"]!;
   hub.handlers["session-v2/sessions/open"] = (params) => ({
@@ -791,7 +927,7 @@ test("an unrelated acceptance does not hide a missing input in an existing long 
   try {
     expect(runtime.getSnapshot().client.current!.state.hasOlder).toBe(true);
     const send = runtime.send("missing input");
-    hub.event("agent/runAccepted", { sessionId: "session-alpha", clientMessageId: "other" });
+    await settle();
     hub.drop();
     hub.runs[0]!.reject(rejected("transport"));
     await send;
@@ -836,6 +972,7 @@ for (const how of ["idle", "failed", "stream-other"] as const)
     }
 
     const send = runtime.send("lost text");
+    await settle();
     hub.drop();
     hub.runs[0]!.reject(rejected("transport"));
     await send;

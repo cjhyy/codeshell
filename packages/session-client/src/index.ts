@@ -26,7 +26,9 @@ import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import { address, type History, turnOrder } from "./history.js";
 import type { QueueAction, QueueSnapshot } from "./queue.js";
 import { RevokedSessions } from "./revoked.js";
-export { sessionStopTarget } from "./stop.js";
+import { sessionStopTarget, stopOutcome, type StopOutcome } from "./stop.js";
+export { sessionStopTarget, type StopOutcome } from "./stop.js";
+export { inputNotSent } from "./inputs.js";
 export { sessionApproval, approvalRouteKey, approvalMatchesRoute, type ApprovalRoute, type SessionApprovalAnswer } from "./approvals.js";
 import { TeamRuns, type KnownTeamRun } from "./team-run.js";
 export { TeamRunWatch, type KnownTeamRun } from "./team-run.js";
@@ -684,6 +686,24 @@ export class SessionClient {
     return reply;
   }
 
+  /** Stop the turn on screen, or the one this window's accepted input started. */
+  async stopTurn(sessionId: string, acceptedTurnId?: string): Promise<StopOutcome> {
+    const view = this.current;
+    const target = sessionStopTarget(
+      sessionId,
+      this.selectedSessionId,
+      view?.state.turns.at(-1),
+      acceptedTurnId,
+    );
+    if (!target) {
+      if (view && this.selectedSessionId === sessionId) void view.refresh().catch(() => {});
+      return "stale";
+    }
+    return stopOutcome(
+      await this.control(sessionId, { kind: "stop", expectedRunId: target.expectedRunId }),
+    );
+  }
+
   /**
    * A bounded excerpt for a visible directory row. Never opens a Session,
    * selects a thread, expands an item or retains text beyond the normal cache.
@@ -1083,6 +1103,10 @@ export class SessionClient {
   retryInput(key: SessionInputKey): SessionInput | undefined {
     if (this.hello?.hostId === key.hostId && !this.blocked.has(key.sessionId))
       return this.inputs.retry(key);
+  }
+  /** The person took back a message the Host has no record of. */
+  withdrawInput(key: SessionInputKey): boolean {
+    return this.inputs.withdraw(key);
   }
   stageInput(p: SessionInput) {
     this.inScope(p.projectId);

@@ -7,13 +7,20 @@ test("native cloud uses authenticated project RPC, history, approvals and recove
   const temporary = await mkdtemp(join(tmpdir(), "cs-native-cloud-node-"));
   try {
     await symlink(resolve(import.meta.dir, "../../node_modules"), join(temporary, "node_modules"));
+    // The Hub loads its history workers as siblings of its own module.
+    const server = resolve(import.meta.dir, "../../../server/src");
+    await writeFile(join(temporary, "package.json"), JSON.stringify({ type: "module" }));
     const build = Bun.spawn(
       [
         process.execPath,
         "build",
         join(import.meta.dir, "cloud-environment-node.fixture.ts"),
+        join(server, "session-index-worker.ts"),
+        join(server, "session-index-reader.ts"),
+        join(server, "session-index-maintenance.ts"),
         "--target=node",
-        `--outfile=${join(temporary, "fixture.mjs")}`,
+        "--entry-naming=[name].js",
+        `--outdir=${temporary}`,
         "--external=ws",
         "--external=@cjhyy/code-shell-core",
         "--external=@cjhyy/code-shell-core/internal",
@@ -40,23 +47,29 @@ globalThis.fetch = (input, init) => {
 };
 `,
     );
-    const child = Bun.spawn(["node", "--import", guard, join(temporary, "fixture.mjs")], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const timer = setTimeout(() => child.kill(), 25_000);
-    try {
-      const [stdout, stderr, exit] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      expect(stderr).toBe("");
-      expect(exit).toBe(0);
-      expect(JSON.parse(stdout)).toEqual({ passed: 4 });
-    } finally {
-      clearTimeout(timer);
-    }
+    const run = async (index: number) => {
+      const entry = join(temporary, "cloud-environment-node.fixture.js");
+      const child = Bun.spawn(["node", "--import", guard, entry, String(index)], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const timer = setTimeout(() => child.kill(), 25_000);
+      try {
+        const [stdout, stderr, exit] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        expect(stderr).toBe("");
+        expect(exit).toBe(0);
+        const result = JSON.parse(stdout);
+        expect(result).toEqual({ passed: expect.any(String), cases: 4 });
+        return result.passed;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    expect(new Set(await Promise.all([0, 1, 2, 3].map(run))).size).toBe(4);
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

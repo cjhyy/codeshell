@@ -12,6 +12,7 @@ function expect(value: any) {
     toBeString: () => assert.equal(typeof value, "string"),
     toBeNumber: () => assert.equal(typeof value, "number"),
     toBeUndefined: () => assert.equal(value, undefined),
+    toMatchObject: (expected: object) => assert.partialDeepStrictEqual(value, expected),
     toHaveLength: (length: number) => assert.equal(value.length, length),
     toContain: (part: string) => assert.ok(value.includes(part)),
     not: { toMatch: (pattern: RegExp) => assert.doesNotMatch(value, pattern) },
@@ -23,12 +24,17 @@ function expect(value: any) {
   };
 }
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProjectRuntimeProvider } from "../../../server/src/project-runtime/types";
 import type { HeadlessServer } from "../../../server/src/serve/headless-server";
-import type { CloudEnvironmentEvent, CloudConnectionStatus } from "../shared/cloud-environment";
+import type {
+  CloudConnectionStatus,
+  CloudEnvironmentApi,
+  CloudEnvironmentEvent,
+} from "../shared/cloud-environment";
+import { CloudProjectRuntime, cloudSessionUiId } from "../renderer/runtime/CloudProjectRuntime";
 import { CloudEnvironmentService } from "./cloud-environment-service";
 
 const allowedOrigins = (globalThis as any).__codeshellCloudFixtureOrigins as Set<string>;
@@ -52,17 +58,19 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     runs.set(p.sessionId,msg);
     const dir=path.join(process.env.CODE_SHELL_DATA_ROOT,'sessions',p.sessionId);
     fs.mkdirSync(dir,{recursive:true});
-    fs.writeFileSync(path.join(dir,'state.json'),JSON.stringify({sessionId:p.sessionId,cwd:p.cwd,startedAt:123,status:'active',model:'fixture',turnCount:1}));
-    fs.writeFileSync(path.join(dir,'transcript.jsonl'),JSON.stringify({id:p.clientMessageId,type:'message',timestamp:123,turnNumber:0,data:{role:'user',content:p.task,clientMessageId:p.clientMessageId}})+'\\n');
+    fs.appendFileSync(path.join(process.env.CODE_SHELL_DATA_ROOT,'dispatch.jsonl'),JSON.stringify(p)+'\\n');
+    const file=path.join(dir,'state.json');
+    if(!fs.existsSync(file)) fs.writeFileSync(file,JSON.stringify({sessionId:p.sessionId,cwd:p.cwd,startedAt:123,sessionV2CreatedAt:123,status:'active',model:'fixture',kind:'work',parentSessionId:null,stateRevision:1,turnCount:1,project:{projectId:p.workspaceContext.projectId,mainRootId:p.workspaceContext.sessionMainRootId}}));
+    fs.appendFileSync(path.join(dir,'transcript.jsonl'),JSON.stringify({id:'turn-'+p.clientMessageId,type:'message',timestamp:123,turnNumber:0,data:{role:'user',content:p.task,clientMessageId:p.clientMessageId,sessionInputToken:p.sessionInputToken}})+'\\n');
     notify('agent/runAccepted',{requestId:msg.id,sessionId:p.sessionId,clientMessageId:p.clientMessageId});
     notify('agent/streamEvent',{sessionId:p.sessionId,event:{type:'text_delta',text:'remote reply'}});
-    notify('agent/approvalRequest',{sessionId:p.sessionId,requestId:'approve-'+p.sessionId,request:{tool:'Shell',args:{command:'echo fixture'}},connectionId:'remote-worker',generation:1});
+    if(!p.task.includes('without approval')) notify('agent/approvalRequest',{sessionId:p.sessionId,requestId:'approve-'+p.clientMessageId,request:{toolName:'Shell',args:{command:'echo fixture'}},connectionId:'remote-worker',generation:1});
   } else if(msg.method==='agent/approve'||msg.method==='agent/cancel') {
-    send({id:msg.id,result:{ok:true}});
+    send({id:msg.id,result:{ok:true,stopped:msg.method==='agent/cancel'}});
     const run=runs.get(p.sessionId);
     if(run) {
       runs.delete(p.sessionId);
-      notify('agent/approvalResolved',{sessionId:p.sessionId,requestId:'approve-'+p.sessionId});
+      notify('agent/approvalResolved',{sessionId:p.sessionId,requestId:'approve-'+run.params.clientMessageId,connectionId:'remote-worker',generation:1});
       notify('agent/streamEvent',{sessionId:p.sessionId,event:{type:'turn_complete'}});
       send({id:run.id,result:{echo:run.params,cancelled:msg.method==='agent/cancel'}});
     }
@@ -171,6 +179,8 @@ async function fixture() {
   const events: CloudEnvironmentEvent[] = [];
   const statuses: CloudConnectionStatus[] = [];
   const httpPaths: string[] = [];
+  const listeners = new Set<(event: CloudEnvironmentEvent) => void>();
+  const statusListeners = new Set<(status: CloudConnectionStatus) => void>();
   const service = new CloudEnvironmentService({
     store,
     assertLocalProject: async (id) => {
@@ -181,8 +191,12 @@ async function fixture() {
     onEvent: (owner, event) => {
       expect(owner).toBe(1);
       events.push(event);
+      for (const listener of listeners) listener(event);
     },
-    onStatus: (_owner, status) => statuses.push(status),
+    onStatus: (_owner, status) => {
+      statuses.push(status);
+      for (const listener of statusListeners) listener(status);
+    },
     transport: {
       async fetch(origin, path, init) {
         expect(origin).toBe(control.url);
@@ -236,6 +250,31 @@ async function fixture() {
     events,
     statuses,
     httpPaths,
+    /** What the Hub handed to its worker, in order. */
+    dispatched: (): any[] => {
+      const file = join(root, project.id, "data", "worker", "dispatch.jsonl");
+      return existsSync(file)
+        ? readFileSync(file, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line))
+        : [];
+    },
+    /** One window's cloud API over this service, as the preload exposes it. */
+    window: (): CloudEnvironmentApi =>
+      ({
+        connect: (input) => service.connect(1, input),
+        request: (input) => service.request(1, input),
+        listSessions: (input) => service.listSessions(1, input),
+        readConfiguration: (input) => service.readConfiguration(1, input),
+        upload: (input) => service.upload(1, input),
+        disconnect: async (input) => service.disconnect(1, input),
+        onEvent: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+        onStatus: (listener) => (
+          statusListeners.add(listener),
+          () => statusListeners.delete(listener)
+        ),
+      }) as unknown as CloudEnvironmentApi,
     admin,
     login,
     bind,
@@ -252,9 +291,9 @@ async function fixture() {
 }
 
 async function until(predicate: () => boolean): Promise<void> {
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 15_000;
   while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error("fixture event timeout");
+    if (Date.now() >= deadline) throw new Error("fixture event timeout: " + predicate);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
@@ -282,76 +321,77 @@ test("native login binds an existing project and runs, streams, approves, stops 
     bytes: new TextEncoder().encode("Only these selected bytes reach the remote project."),
   });
   expect(attachment.name).toBe("fixture.txt");
-  const params = {
-    sessionId: "remote-session.v1",
-    task: "Do remote work",
-    clientMessageId: "submit-1",
-    model: "fixture",
-  };
-  const run = f.service.request(1, {
-    connectionId: connection.connectionId,
-    method: "agent/run",
-    params: { ...params, uploadIds: [attachment.id] },
+  const { ask, key } = await protocol(f, connection);
+  const send = (inputId: string, sessionId: string, input: Record<string, unknown>) =>
+    ask("session-v2/sessions/submitInput", { ...key(inputId, sessionId), channel: "work", input });
+  const first = { task: "Do remote work", uploadIds: [attachment.id] };
+  expect(((await send("submit-1", "remote-session.v1", first)) as any).receipt).toMatchObject({
+    status: "accepted",
+    turnId: "turn-submit-1",
   });
-  await until(() => f.events.some((event) => event.method === "agent/approvalRequest"));
   const streamed = f.events.find((event) => event.method === "agent/streamEvent")!;
   expect(streamed.projectId).toBe(binding.remoteProjectId);
   expect(streamed.environmentId).toBe(binding.environmentId);
   expect(streamed.params.hubEpoch).toBeString();
   expect(streamed.params.hubSequence).toBeNumber();
+  const [echo] = f.dispatched();
+  expect(echo.task).toBe(first.task);
+  expect(echo.cwd).toBe(connection.configuration.workspace.path);
+  expect(echo.attachments.length).toBe(1);
+  // The same identity names the same run: the Hub answers from its record.
+  expect(((await send("submit-1", "remote-session.v1", first)) as any).receipt.status).toBe(
+    "accepted",
+  );
+  expect(f.dispatched()).toHaveLength(1);
   await f.service.request(1, {
     connectionId: connection.connectionId,
     method: "agent/approve",
     params: {
-      sessionId: params.sessionId,
-      requestId: "approve-remote-session.v1",
+      sessionId: "remote-session.v1",
+      requestId: "approve-submit-1",
       decision: { approved: true },
     },
   });
-  const result = (await run) as any;
-  expect(result.echo.task).toBe(params.task);
-  expect(result.echo.cwd).toBe(connection.configuration.workspace.path);
-  expect(result.echo.projectId).toBeUndefined();
-  expect(result.echo.attachments.length).toBe(1);
-  const { hostId } = (await f.service.request(1, {
-    connectionId: connection.connectionId,
-    link: connection.link,
-    method: "initialize",
-    params: { sessionVersions: [3] },
-  })) as { hostId: string };
-  await expect(
-    f.service.request(1, {
-      connectionId: connection.connectionId,
-      link: connection.link,
-      method: "session-v2/sessions/open",
-      params: { hostId, sessionId: params.sessionId },
-    }),
-  ).rejects.toMatchObject({ kind: "response", code: -32010 });
+  const opened = (await ask("session-v2/sessions/open", {
+    hostId: key("", "").hostId,
+    sessionId: "remote-session.v1",
+  })) as any;
+  expect(opened.session.sessionId).toBe("remote-session.v1");
   const listing = (await f.service.listSessions(1, {
     connectionId: connection.connectionId,
   })) as any;
-  expect(listing.sessions.some((session: any) => session.sessionId === params.sessionId)).toBe(
-    true,
-  );
-  const next = f.service.request(1, {
-    connectionId: connection.connectionId,
-    method: "agent/run",
-    params: { ...params, clientMessageId: "submit-2" },
-  });
-  await until(
-    () => f.events.filter((event) => event.method === "agent/approvalRequest").length === 2,
-  );
-  await f.service.request(1, {
-    connectionId: connection.connectionId,
-    method: "agent/cancel",
-    params: { sessionId: params.sessionId },
-  });
-  expect(((await next) as any).cancelled).toBe(true);
+  expect(
+    listing.sessions.find((session: any) => session.sessionId === "remote-session.v1")
+      .inputProtocol,
+  ).toBe("session-v2");
   expect(
     f.httpPaths.some((path) => path === `/p/${binding.remoteProjectId}/api/v1/configuration`),
   ).toBe(true);
   expect(f.statuses.some((status) => status.status === "connected")).toBe(true);
 });
+
+/** Negotiate like a client and address inputs to the Hub's only project. */
+async function protocol(
+  f: Awaited<ReturnType<typeof fixture>>,
+  { connectionId, link }: { connectionId: string; link: number },
+) {
+  const ask = (method: string, params: Record<string, unknown>) =>
+    f.service.request(1, { connectionId, method: method as never, params, link });
+  const { hostId } = (await ask("initialize", {
+    sessionVersions: [3],
+    inputReceipts: true,
+    ordinaryInput: true,
+  })) as { hostId: string };
+  const { projects } = (await ask("session-v2/projects/list", { hostId })) as any;
+  const key = (inputId: string, sessionId: string) => ({
+    hostId,
+    projectId: projects[0].projectId as string,
+    sessionId,
+    inputId,
+    operationId: "op-" + inputId,
+  });
+  return { ask, key };
+}
 
 test("remote identity, local project authority, window ownership and method policy fail closed", async () => {
   const f = await fixture();
@@ -393,14 +433,14 @@ test("remote identity, local project authority, window ownership and method poli
   await expect(
     f.service.request(1, {
       connectionId: connection.connectionId,
-      method: "agent/run",
-      params: { sessionId: "s", task: "x", clientMessageId: "i", cwd: "/local" },
+      method: "agent/run" as never,
+      params: { sessionId: "s", task: "x", clientMessageId: "i" },
     }),
   ).rejects.toMatchObject({ kind: "not-sent", reason: "invalid-input" });
   await expect(
     f.service.request(1, {
       connectionId: connection.connectionId,
-      method: "agent/configure",
+      method: "agent/configure" as never,
       params: {},
     }),
   ).rejects.toMatchObject({ kind: "not-sent" });
@@ -414,52 +454,63 @@ test("remote identity, local project authority, window ownership and method poli
   ).rejects.toMatchObject({ status: 403 });
 });
 
-test("lost replies stay uncertain and reconnect never resends a run", async () => {
+test("a Session from the Web continues on the desktop, stops its turn and survives a lost reply", async () => {
   const f = await fixture();
   const binding = await f.bind();
   await f.service.start({ bindingId: binding.id });
-  const connection = await f.service.connect(1, { bindingId: binding.id });
-  const run = f.service.request(1, {
-    connectionId: connection.connectionId,
-    method: "agent/run",
-    params: {
-      sessionId: "uncertain",
-      task: "once",
-      clientMessageId: "intent-once",
-      model: "fixture",
-    },
+  // Another client of the same Hub user writes the first message.
+  const web = await f.service.connect(1, { bindingId: binding.id });
+  const other = await protocol(f, web);
+  await other.ask("session-v2/sessions/submitInput", {
+    ...other.key("web-1", "shared"),
+    channel: "work",
+    input: { task: "from the web" },
   });
-  // Observe the rejection before deliberately closing the transport.
-  const rejected = expect(run).rejects.toMatchObject({ kind: "transport" });
-  await until(() => f.events.some((event) => event.method === "agent/approvalRequest"));
-  const socket = (f.service as any).connections.get(connection.connectionId).socket;
-  socket.terminate();
-  await rejected;
-  await until(() => f.statuses.filter((status) => status.status === "connected").length === 2);
-  const { hostId } = (await f.service.request(1, {
-    connectionId: connection.connectionId,
-    link: 2,
-    method: "initialize",
-    params: { sessionVersions: [3] },
-  })) as { hostId: string };
-  await expect(
-    f.service.request(1, {
-      connectionId: connection.connectionId,
-      link: 2,
-      method: "session-v2/sessions/open",
-      params: { hostId, sessionId: "uncertain" },
-    }),
-  ).rejects.toMatchObject({ kind: "response", code: -32010 });
-  expect(f.events.filter((event) => event.method === "agent/runAccepted")).toHaveLength(1);
   await f.service.request(1, {
-    connectionId: connection.connectionId,
-    method: "agent/cancel",
-    params: { sessionId: "uncertain" },
+    connectionId: web.connectionId,
+    method: "agent/approve",
+    params: { sessionId: "shared", requestId: "approve-web-1", decision: { approved: true } },
   });
+
+  const runtime = new CloudProjectRuntime(binding, f.window());
+  await runtime.connect();
+  const state = () => runtime.getSnapshot();
+  runtime.selectSession(cloudSessionUiId(binding.id, "shared"));
+  await until(() => state().viewing && !state().loading && !state().busy);
+  expect(state()).toMatchObject({ error: "", historyFailed: false, inputUnavailable: false });
+  await runtime.addFiles([new File(["notes"], "notes.txt", { type: "text/plain" })]);
+  await runtime.send("continue without approval");
+  await until(() => f.dispatched().length === 2);
+  const [, second] = f.dispatched();
+  expect(second).toMatchObject({ sessionId: "shared", task: "continue without approval" });
+  expect(second.attachments).toHaveLength(1);
+  // This worker writes no output journal, so the run state is all history can show.
+  await until(() => state().client.current?.state.status?.runState === "running");
+  await runtime.stop();
+  expect(state().error).toBe("");
+
+  // The socket dies with the next message on it; its receipt settles it later.
+  const socket = () => (f.service as any).connections.get(state().connectionId).socket;
+  const write = socket().send.bind(socket());
+  socket().send = (data: string, done: (error?: Error) => void) => {
+    write(data, done);
+    if (data.includes("lost reply")) socket().terminate();
+  };
+  await until(() => !state().busy);
+  const links = f.statuses.filter((status) => status.status === "connected").length;
+  await runtime.send("lost reply without approval");
+  await until(() => f.statuses.filter((status) => status.status === "connected").length > links);
+  await until(() => !state().uncertain && !state().pendingSubmission);
+  const copies = f.dispatched().filter((run) => run.task === "lost reply without approval").length;
+  // Either it arrived once, or it never did and the text is back in the composer.
+  expect({ copies, draft: state().draft }).toEqual(
+    copies ? { copies: 1, draft: "" } : { copies: 0, draft: "lost reply without approval" },
+  );
+  runtime.disconnect();
   f.revokeLocalProject();
-  (f.service as any).connections.get(connection.connectionId).socket.terminate();
-  await until(() => f.statuses.some((status) => status.status === "closed"));
-  const closed = f.statuses.find((status) => status.status === "closed")!;
+  (f.service as any).connections.get(web.connectionId).socket.terminate();
+  await until(() => f.statuses.some((status) => status.status === "closed" && status.error));
+  const closed = f.statuses.find((status) => status.status === "closed" && status.error)!;
   expect(closed.error).toBe("local project not found");
 });
 
@@ -500,22 +551,6 @@ test("session protocol requests are schema-checked, pinned to one socket and not
     projectId: project,
   })) as any;
   expect(watch.subscriptionId).toBeString();
-  // A Session created by agent/run is not registered in the Hub's v3 directory.
-  const run = f.service.request(1, {
-    connectionId: connection.connectionId,
-    method: "agent/run",
-    params: { sessionId: "legacy-run", task: "hello", clientMessageId: "legacy-1" },
-  });
-  await until(() => f.events.some((event) => event.method === "agent/approvalRequest"));
-  await expect(
-    ask("session-v2/sessions/open", { hostId: hello.hostId, sessionId: "legacy-run" }),
-  ).rejects.toMatchObject({ kind: "response", code: -32010 });
-  await f.service.request(1, {
-    connectionId: connection.connectionId,
-    method: "agent/cancel",
-    params: { sessionId: "legacy-run" },
-  });
-  await run;
   expect(f.events.every((event) => event.link === 1)).toBe(true);
   // Reconnect: a new socket, a new link; requests pinned to the old one stay unsent.
   (f.service as any).connections.get(connection.connectionId).socket.terminate();
@@ -528,7 +563,9 @@ test("session protocol requests are schema-checked, pinned to one socket and not
   expect(((await ask("initialize", { sessionVersions: [3] }, 2)) as any).hostId).toBe(hello.hostId);
 });
 
-for (const entry of cases) {
+// One case per process: they share nothing, so the test runs them side by side.
+const entry = cases[Number(process.argv[2])];
+if (entry)
   try {
     await entry.run();
   } catch (error) {
@@ -537,5 +574,4 @@ for (const entry of cases) {
   } finally {
     await cleanupAfterCase();
   }
-}
-process.stdout.write(JSON.stringify({ passed: cases.length }));
+process.stdout.write(JSON.stringify({ passed: entry?.name, cases: cases.length }));

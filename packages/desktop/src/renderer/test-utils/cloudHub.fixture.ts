@@ -6,6 +6,7 @@ import {
   sessionHistoryReadMethods,
   sessionV3,
   sessionV3Notifications,
+  type SessionInputReceipt,
   type SessionV3Method,
   type SessionV3NotificationName,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -16,7 +17,7 @@ import type {
   CloudEnvironmentEvent,
 } from "../../shared/cloud-environment";
 import type { CloudProjectBinding } from "../../shared/project-runtime";
-import { project, type Frame } from "../../../scripts/session-items-fixture";
+import { project, user, type Frame } from "../../../scripts/session-items-fixture";
 
 export {
   delta,
@@ -80,7 +81,10 @@ export function cloudHub(sessions: Record<string, Frame[]> = {}) {
   const runStates = new Map<string, RunState>();
   const subscriptions = new Map<string, { id: string; n: number; link: number }>();
   const calls: Call[] = [];
+  /** Every submitted input, answered by the test through `accept` or the promise. */
   const runs: Array<ReturnType<typeof deferred> & { params: Record<string, any> }> = [];
+  const receipts = new Map<string, SessionInputReceipt>();
+  const settings = new Map<string, Record<string, unknown>>();
   const failures = new Map<string, unknown>();
   const holds = new Map<string, Promise<unknown>>();
   let serial = 0;
@@ -89,7 +93,14 @@ export function cloudHub(sessions: Record<string, Frame[]> = {}) {
   const opened = (sessionId: string) => {
     const { open } = project(frames[sessionId]!, sessionId);
     const runState = runStates.get(sessionId) ?? "idle";
-    return { ...open, session: { ...open.session, runState } };
+    return {
+      ...open,
+      session: {
+        ...open.session,
+        runState,
+        settings: { ...open.session.settings, ...settings.get(sessionId) },
+      },
+    };
   };
   const handlers: Partial<Record<SessionV3Method, (p: any) => unknown>> = {
     initialize: (p) =>
@@ -121,6 +132,30 @@ export function cloudHub(sessions: Record<string, Frame[]> = {}) {
         next: open.watermark,
         more: false,
         reset: false,
+      };
+    },
+    "session-v2/projects/list": ({ hostId }) => ({
+      hostId,
+      projects: [{ projectId: "p", name: "Existing" }],
+    }),
+    "session-v2/sessions/submitInput": (params) => {
+      const run = Object.assign(deferred(), { params });
+      runs.push(run);
+      return run.promise;
+    },
+    "session-v2/sessions/getInputReceipt": (key) =>
+      receipts.get(key.inputId) ?? { ...key, status: "missing" },
+    "session-v2/sessions/control": () => ({
+      kind: "completed",
+      value: { ok: true, stopped: true },
+    }),
+    "session-v2/sessions/updateSettings": ({ sessionId, model }) => {
+      settings.set(sessionId, { model });
+      const { session } = opened(sessionId);
+      return {
+        settings: session.settings,
+        effective: session.effective,
+        directoryVersion: 1,
       };
     },
     "session-v2/items/list": ({ sessionId, turnId, parentItemId }) => ({
@@ -190,11 +225,6 @@ export function cloudHub(sessions: Record<string, Frame[]> = {}) {
         if (!handle) throw new Error("Unexpected request " + method);
         return sessionV3[method].result.parse(await handle(params));
       }
-      if (call.method === "agent/run") {
-        const run = Object.assign(deferred(), { params: call.params });
-        runs.push(run);
-        return run.promise;
-      }
       return {};
     },
   } as unknown as CloudEnvironmentApi;
@@ -202,6 +232,29 @@ export function cloudHub(sessions: Record<string, Frame[]> = {}) {
     api,
     calls,
     runs,
+    receipts,
+    /** What the Hub durably knows about a submitted input. */
+    receipt(index: number, answer: Record<string, unknown> = { status: "accepted" }) {
+      const { channel: _channel, input: _input, ...key } = runs[index]!.params;
+      const receipt = {
+        ...key,
+        ...(answer.status === "accepted" && { turnId: "turn-" + key.inputId }),
+        ...answer,
+      } as unknown as SessionInputReceipt;
+      receipts.set(key.inputId, receipt);
+      return receipt;
+    },
+    /** The Hub accepts an input: it registers the Session and journals the message. */
+    accept(index: number) {
+      const { sessionId, inputId, input } = runs[index]!.params;
+      const receipt = this.receipt(index);
+      frames[sessionId] ??= [];
+      if (!JSON.stringify(frames[sessionId]).includes(inputId))
+        this.append(sessionId, [user(input.task, inputId)]);
+      if (!rows.some((row: any) => row.sessionId === sessionId))
+        rows = [...rows, { sessionId, title: sessionId, startedAt: 1, lastActiveAt: 2 }];
+      runs[index]!.resolve({ receipt });
+    },
     frames,
     handlers,
     get link() {
