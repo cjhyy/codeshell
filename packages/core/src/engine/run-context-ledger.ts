@@ -47,6 +47,8 @@ export interface PreloadedToolTexts {
   routedTools?: string;
   /** Tools of this turn's team role, whichever turn of the Session it is. */
   teamTools?: string;
+  /** Whom a lead can message this turn. Changes far more often than the tools. */
+  teamTargets?: string;
 }
 
 /**
@@ -64,6 +66,7 @@ export function engineContextSections(
     // callable as discoveries and join the head at the next cold boundary.
     { key: "task-tools", text: args.routedTools ?? "", compare: "snapshot-only" },
     { key: "team-tools", text: args.teamTools ?? "" },
+    { key: "team-targets", text: args.teamTargets ?? "" },
     { key: "date", text: args.dateChange ?? "" },
   ];
   return sections.filter((section) => Boolean(section.text));

@@ -87,6 +87,7 @@ const assigned = (asked: string[] = []): EngineRunOptions => ({
 });
 const count = (text: string, part: string) => text.split(part).length - 1;
 const TEAM = '<context-section key=\\"team-tools\\">';
+const TARGETS = '<context-section key=\\"team-targets\\">';
 const GONE = '<context-section-removed key=\\"team-tools\\" />';
 
 test("an assigned member can call TeamControl without looking it up", async () => {
@@ -139,10 +140,10 @@ test("a Session that is both a direct chat and a member has the tool only when a
   }
 });
 
-test("a lead has its team tools on a user turn, an ordinary Session with targets does not", async () => {
-  const { engine, root, targets, turn } = setup();
-  const sent: string[] = [];
+/** A Session whose saved plan makes it the lead of "web" and "api". */
+function createLead({ engine, root }: ReturnType<typeof setup>) {
   const host = createWorkOrderHost({ members: ["web", "api"], leadOnly: true });
+  const sent: string[] = [];
   engine.setSessionMessageRouter(async (input) => {
     sent.push(input.target.sessionId);
     return { messageId: input.workOrder?.order.messageId ?? "m", status: "queued" };
@@ -160,6 +161,36 @@ test("a lead has its team tools on a user turn, an ordinary Session with targets
       },
     },
   });
+  return sent;
+}
+
+test("a lead whose targets change each turn is told only the targets again", async () => {
+  const s = setup();
+  createLead(s);
+  const [web, api] = s.targets;
+  const line = (id: string) => `- ${id}: ${id}; digital human: ${id}`;
+  let text = "";
+  const turns = [[web!], [api!], [web!, api!], [web!, api!], [web!]];
+  for (const [index, sessionMessageTargets] of turns.entries()) {
+    const [request] = await s.turn("lead", { sessionMessageTargets });
+    text = request!.text;
+    expect(count(text, "### SendMessageToSession")).toBe(1);
+    // The latest list names this turn's targets and no one else.
+    const latest = text.slice(text.lastIndexOf(TARGETS)).split("</context-section>")[0]!;
+    for (const target of s.targets)
+      expect(latest.includes(line(target.sessionId))).toBe(sessionMessageTargets.includes(target));
+    // The repeated fourth turn adds nothing.
+    expect(count(text, TARGETS)).toBe([1, 2, 3, 3, 4][index]!);
+  }
+  expect(count(text, TEAM)).toBe(1);
+  expect(count(text, "### TeamControl")).toBe(1);
+  expect(text).not.toContain(GONE);
+});
+
+test("a lead has its team tools on a user turn, an ordinary Session with targets does not", async () => {
+  const s = setup();
+  const { targets, turn } = s;
+  const sent = createLead(s);
   nextCall = {
     id: "dispatch",
     toolName: "CallTool",

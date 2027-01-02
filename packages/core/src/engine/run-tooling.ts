@@ -52,6 +52,11 @@ import { addShellWorkspaceOption } from "../tool-system/builtin/bash.js";
 import { callToolDef } from "../tool-system/builtin/call-tool.js";
 import { formatPreloadedToolSchemas } from "../tool-system/builtin/tool-search.js";
 import {
+  formatSessionMessageTargets,
+  sendMessageToSessionToolDef,
+} from "../tool-system/builtin/send-message-to-session.js";
+import type { SessionMessageTarget } from "../session/session-message.js";
+import {
   rebaseToolSelection,
   selectionForToolCacheCycle,
   toolCacheIdleLimitMs,
@@ -106,19 +111,35 @@ const TEAM_ROLE_TOOLS = {
  * direct chat on one turn and an assigned member on the next. The frozen head
  * stays as it is; the schemas ride a context section of their own, sent again
  * only when they change and withdrawn on a turn without the role.
+ *
+ * The catalog's SendMessageToSession names this turn's targets, which change
+ * with every @. Here it is described without them, and they go in a small
+ * section of their own, so a new choice of targets does not repeat the schemas.
  */
 export function preloadTeamTools(
   surface: RunToolSurface,
   role: keyof typeof TEAM_ROLE_TOOLS | undefined,
-): string {
+  targets: readonly SessionMessageTarget[] = [],
+): Pick<PreloadedToolTexts, "teamTools" | "teamTargets"> {
   // Without the discovery adapter every eligible tool is already in the head.
-  if (!role || !surface.isEligible("CallTool")) return "";
+  if (!role || !surface.isEligible("CallTool")) return {};
   const names = TEAM_ROLE_TOOLS[role].filter((name) => surface.isEligible(name));
-  if (names.length === 0) return "";
-  const { output, loaded } = formatPreloadedToolSchemas(surface.getCatalog(), names);
-  if (loaded.length === 0) return "";
+  if (names.length === 0) return {};
+  const { name: messaging, description, inputSchema } = sendMessageToSessionToolDef;
+  const { output, loaded } = formatPreloadedToolSchemas(
+    surface
+      .getCatalog()
+      .map((tool) => (tool.name === messaging ? { ...tool, description, inputSchema } : tool)),
+    names,
+  );
+  if (loaded.length === 0) return {};
   surface.select(loaded);
-  return `Tools loaded for your role in the team, no ToolSearch needed:\n\n${output}`;
+  return {
+    teamTools: `Tools loaded for your role in the team, no ToolSearch needed:\n\n${output}`,
+    ...(loaded.includes(messaging) && {
+      teamTargets: `For ${messaging}, target_session_id must be one of these ids.\n${formatSessionMessageTargets(targets)}`,
+    }),
+  };
 }
 
 export function registerRunTools(
@@ -295,8 +316,13 @@ export function initializeRunToolSurface(
       preloadRoutedTools(surface, routed.initialToolNames ?? []),
       "routedTools",
     );
-  const teamTools = preloadTeamTools(surface, toolCtx.teamControl?.role);
+  const { teamTools, teamTargets } = preloadTeamTools(
+    surface,
+    toolCtx.teamControl?.role,
+    toolCtx.sessionMessages?.targets,
+  );
   if (teamTools) routing?.onPreloadedTools?.(teamTools, "teamTools");
+  if (teamTargets) routing?.onPreloadedTools?.(teamTargets, "teamTargets");
   persistSelection?.(surface.getSelection());
   toolCtx.refreshRunToolEligibility = () => surface.updateCatalog(assembleModelCatalog());
   let previousNames: string[] | undefined;
