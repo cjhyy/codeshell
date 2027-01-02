@@ -371,6 +371,10 @@ export function SessionChatControls({
         </Text>
       )}
       {app.composerChanging && <Text style={ui.muted}>{t("awaitMode")}</Text>}
+      {writable && !approval && app.composerCatalog?.approvalBlocked === "desktopOnly" &&
+        sameTarget(target, app.composerCatalog.target) && (
+        <Text style={ui.muted}>{t("permissionOnComputer")}</Text>
+      )}
       {canMode && (
         <Pressable
           accessibilityRole="button"

@@ -172,6 +172,8 @@ export type MobileComposerCatalog = {
   >;
   target: MobileComposerTarget;
   approval?: MobileComposerApproval;
+  /** Why the selected Session offers no `approval` to change right now. */
+  approvalBlocked?: "desktopOnly" | "busy";
   commands?: Array<{
     command: string;
     name: string;

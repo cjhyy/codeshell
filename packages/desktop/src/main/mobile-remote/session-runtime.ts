@@ -1,29 +1,31 @@
 import { SessionRuntime, nativeSessionCapabilities } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionControl, SessionControlResult } from "@cjhyy/code-shell-core/session-v2";
-import { builtinExternalRuntimes } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type { AgentBridge } from "../agent-bridge.js";
 import type { OrchestratorCtx, injectAndAwaitResult } from "./handle-client-event.js";
 import { ExternalStopUnconfirmed } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { externalSessionCapabilities } from "../session-capabilities.js";
-import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
+import { boundCapabilities, modelCapabilities } from "../session-capabilities.js";
+import type { SessionInputDispatchContext } from "./dispatch-session-input.js";
 
 // A viewer selection and its owner, never the phone's last rendered model,
 // select the actual producer. Admission still belongs to that producer.
 export const mobileRuntime = new SessionRuntime();
 
-export function mobileCapabilities(external: boolean, model?: string) {
-  if (!external) return nativeSessionCapabilities();
-  const parsed = parseExternalRuntimeModelKey(model);
-  const descriptor = parsed && !parsed.runtimeId && builtinExternalRuntimes.get(parsed.kind);
-  if (descriptor) return externalSessionCapabilities(descriptor);
-  // A legacy live binding can lack a model key. Its Goal owner must still
-  // prove consent and tools before every operation. Never elevate a local CLI.
-  return {
-    ...nativeSessionCapabilities(), permissionModes: parsed?.runtimeId ? ["default" as const]
-      : ["default" as const, "acceptEdits" as const, "bypassPermissions" as const],
-    goal: !parsed?.runtimeId, append: false, quickChat: false, effort: false, compact: false,
-    handoff: true,
-  };
+/** `null` is a native Session, `undefined` a bound runtime whose model was never recorded. */
+export async function readModelCapabilities(
+  ctx: Pick<SessionInputDispatchContext, "modelCapabilities">,
+  model: string | null | undefined,
+  cwd?: string,
+) {
+  // Its Goal owner still proves consent and tools before every operation. The rest must be declared.
+  if (model === undefined)
+    return {
+      ...boundCapabilities(null),
+      goal: true,
+      quickChat: false,
+      effort: false,
+      compact: false,
+    };
+  return ctx.modelCapabilities?.(model, cwd) ?? modelCapabilities(model);
 }
 
 export function mobileSessionControls(
@@ -33,7 +35,8 @@ export function mobileSessionControls(
   const commands = ctx.externalCommands;
   const external = commands?.isExternal(sessionId, viewer) === true;
   const adapter = {
-    capabilities: mobileCapabilities(external, external ? commands?.boundModel?.(sessionId) : undefined),
+    // Stop needs none: it works when the runtime's descriptor is already gone.
+    capabilities: nativeSessionCapabilities(),
     async control(action: Exclude<SessionControl, { kind: "append" }>): Promise<SessionControlResult> {
       if (action.kind === "stop") {
         if (external) {
@@ -98,7 +101,12 @@ export function mobileSessionControls(
       return "rejected" as const;
     },
     async run(action: SessionControl) {
-      const result = await mobileRuntime.control(sessionId, adapter, action);
+      const capabilities = await readModelCapabilities(
+        ctx,
+        external ? commands?.boundModel?.(sessionId) : null,
+      );
+      if (!capabilities) throw Error("所选会话不支持此操作。");
+      const result = await mobileRuntime.control(sessionId, { ...adapter, capabilities }, action);
       if (result.kind !== "completed") throw Error("所选会话不支持此操作。");
       return result.value;
     },

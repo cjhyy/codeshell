@@ -169,6 +169,7 @@ import {
   isRpcResponse,
 } from "../../shared/desktop-host-protocol.js";
 import { failedCommand } from "./revocation-log.js";
+import { RetiredRuntimes } from "./retired-runtimes.js";
 import { DesktopSessionListVisibility, unlistedSession } from "./session-list-visibility.js";
 import {
   DesktopHostServer,
@@ -513,6 +514,7 @@ const directoryService = new SessionDirectoryService({
     void index.changed(id).catch(() => {});
   },
   idle: (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
+  modelSaved: (id, model) => retiredRuntimes.modelSaved(id, model),
 });
 const outputRecoveryRegistration = outputRecoveryRegistrations({
   storage, historyFence, directory: directoryService, hostId: sessionReadHostId,
@@ -609,6 +611,10 @@ const business = new HostBusinessCalls({
       if (!staged) throw Error("手机会话草稿已失效。");
     }
     return admission;
+  },
+  "session/runtimeCapabilities": ({ model, cwd }) => {
+    if (!server) throw Error("Session Host unavailable");
+    return server.runtimeCapabilities(model, cwd);
   },
   "session/confirmPermission": async (input) => {
     if (!await sessionIdle(input.sessionId, { runs: runOperations, runtimes: runtimeControl, worker }))
@@ -845,6 +851,11 @@ const runtimePorts = new HostedExternalRuntimePorts(() => output.drain(), histor
 
 const runtimeScopes = new HostedExternalRuntimeScopes(runtimePorts, () => output.drain(), hostRuntimePath.ready);
 let runtimeControl: ReturnType<typeof serveExternalRuntimeControl> | undefined;
+const retiredRuntimes = new RetiredRuntimes({
+  view: id => runtimeControl?.view(id),
+  stop: async id => runtimeControl?.stop(id),
+  failed: (id, error) => console.warn("[Desktop Host] external runtime kept running after a model switch", id, error),
+});
 
 parent.on("message", ({ data, ports }) => {
   if (stopping) {
@@ -944,6 +955,7 @@ parent.on("message", ({ data, ports }) => {
         observe: observeBackgroundWorkChange,
       }, sessionReads);
       runtimeControl = connection;
+      connection.subscribeViews(id => void retiredRuntimes.changed(id));
       const retire = () => { if (runtimeControl === connection) runtimeControl = undefined; };
       void connection.closed.then(retire, retire);
     }

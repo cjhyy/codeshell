@@ -277,6 +277,10 @@ export class DesktopHostServer {
     return this.runtime.send(channel, params, ctx);
   }
 
+  runtimeCapabilities(model: string | null, cwd?: string) {
+    return this.runtime.capabilities(model, cwd);
+  }
+
   observeMobileRun(requestId: string, sessionId: string, input: MobileUserEvent): () => void {
     const run = { sessionId, shared: this.sessions.isUnowned(sessionId), input };
     this.mobileRuns.set(requestId, run);

@@ -425,7 +425,10 @@ jobs:
         run: node scripts/run-bun-test-shard.mjs --timeout 30000 tests/release-recovery.test.ts tests/release-push-guard.test.ts
       - name: test Desktop Host transport and authority
         if: matrix.shard == 'desktop'
-        run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/main/desktop-host packages/desktop/src/main/task-inbox packages/desktop/src/preload/desktop-host-client.test.ts tests/desktop-host-operation-review.test.ts tests/desktop-host-run-ledger.test.ts
+        run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/main/desktop-host
+      - name: test Desktop task inbox and Host ledgers
+        if: matrix.shard == 'desktop'
+        run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/main/task-inbox packages/desktop/src/preload/desktop-host-client.test.ts tests/desktop-host-operation-review.test.ts tests/desktop-host-run-ledger.test.ts
       - name: test Desktop native account boundaries
         if: matrix.shard == 'desktop'
         run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/main/cloud-account-links.test.ts packages/desktop/src/main/link-account-access.test.ts packages/desktop/src/main/cloud-account-manager.test.ts packages/desktop/src/main/cloud-management-http.test.ts packages/desktop/src/main/cloud-account-http.test.ts packages/desktop/src/main/desktop-remote-services.test.ts packages/desktop/src/main/cloud-account.native.test.ts packages/desktop/src/main/cloud-account-relay.test.ts packages/desktop/src/main/cloud-account-ipc.test.ts packages/desktop/src/main/cloud-account-store.test.ts

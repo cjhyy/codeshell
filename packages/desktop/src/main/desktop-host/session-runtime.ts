@@ -7,10 +7,6 @@ import {
 import type { ExternalRuntimeDescriptor } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 import { isQuickChatAddress } from "../../shared/desktop-agent-methods.js";
-import {
-  parseExternalRuntimeModelKey,
-  isSessionModelKey,
-} from "@cjhyy/code-shell-core/browser/session";
 import type { ExternalRuntimeSessionView } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { InvalidParams, type DesktopHostMethod } from "./server.js";
@@ -30,7 +26,7 @@ export interface RuntimeBindings {
 }
 
 export { externalSessionCapabilities } from "../session-capabilities.js";
-import { externalSessionCapabilities } from "../session-capabilities.js";
+import { boundCapabilities, modelCapabilities } from "../session-capabilities.js";
 
 function completed(value: unknown): SessionControlResult {
   return { kind: "completed", value: JSON.parse(JSON.stringify(value ?? null)) };
@@ -51,19 +47,13 @@ export class DesktopSessionRuntime {
   }
 
   private resolve(model: string | null, cwd?: string, includeSessionMessages = false) {
-    const native = () => ({
-      ...nativeSessionCapabilities(),
-      ...(includeSessionMessages && { sessionMessages: true }),
-    });
-    if (!model) return native();
-    if (!isSessionModelKey(model)) return null;
-    if (!parseExternalRuntimeModelKey(model))
-      return model.startsWith("external-runtime/") ? null : native();
-    const descriptor = this.bindings?.descriptor(model, cwd);
-    return descriptor ? {
-      ...externalSessionCapabilities(descriptor),
-      ...(includeSessionMessages && { sessionMessages: false }),
-    } : null;
+    const caps = this.capabilities(model, cwd);
+    return caps && includeSessionMessages ? { ...caps, sessionMessages: !caps.handoff } : caps;
+  }
+
+  /** The same answer for a desktop window, a phone turn and a phone control. */
+  capabilities(model: string | null, cwd?: string) {
+    return modelCapabilities(model, key => this.bindings?.descriptor(key, cwd));
   }
 
   private async check(ctx: HostRequestContext, hostId: string) {
@@ -157,14 +147,9 @@ export class DesktopSessionRuntime {
     // descriptor disappears. Access and the turn are still checked above.
     const capabilitiesForTurn = () => {
       if (selected) return selected;
-      const defaults = nativeSessionCapabilities();
-      if (!external) return defaults;
+      if (!external) return nativeSessionCapabilities();
       const declared = live?.modelKey ? this.resolve(live.modelKey, live.cwd) : null;
-      return {
-        ...(declared ?? defaults),
-        append: declared?.append === true,
-        goal: live?.goalToolsAvailable === true && declared?.goal === true,
-      };
+      return boundCapabilities(declared, live?.goalToolsAvailable === true);
     };
     return {
       get capabilities() { return capabilitiesForTurn(); },

@@ -1,4 +1,5 @@
-import { mobileCapabilities, mobileRuntime } from "./session-runtime.js";
+import { readModelCapabilities, mobileRuntime } from "./session-runtime.js";
+import type { modelCapabilities } from "../session-capabilities.js";
 import { goalRunFields } from "@cjhyy/code-shell-host/session-v2";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import {
@@ -75,6 +76,11 @@ export interface SessionInputDispatchContext {
   beforePhysicalSubmit?: () => void;
   /** The Host's decision of permission and model for every dispatched or dequeued turn. */
   admitRun?: AdmitRun;
+  /** The Host's own reading of a runtime. Absent: only the built-in runtimes are known. */
+  modelCapabilities?(
+    model: string | null,
+    cwd?: string,
+  ): Promise<ReturnType<typeof modelCapabilities>>;
 }
 
 interface SessionInputDispatch {
@@ -349,6 +355,12 @@ export async function dispatchSessionInput(
         return reject(errorMessage(error, "无法启动桌面的外部运行时。请重新选择会话。"), true);
       }
     }
+    const capabilities = await readModelCapabilities(
+      ctx,
+      external ? (externalTarget?.modelKey ?? stored ?? input.modelKey) : null,
+      externalTarget?.cwd,
+    ).catch(() => null);
+    if (!capabilities) return reject("无法确认这个运行时支持的操作，请重新选择模型。", external);
     const chosen = nativeTarget ?? externalTarget;
     const pinned = reserved?.authority;
     if (pinned && chosen && chosen.cwd !== pinned.cwd) {
@@ -447,7 +459,7 @@ export async function dispatchSessionInput(
             ? async (request): Promise<MobileRunAcceptance> => {
                 const target = externalTarget;
                 const acceptance = await mobileRuntime.send({
-                  capabilities: mobileCapabilities(!!target, target?.modelKey ?? stored ?? input.modelKey),
+                  capabilities,
                   send: target ? target.submit : (message: typeof request) =>
                     injectMobileRunAndAwaitAcceptance(bridge, message, { ...meta, mirrorMobileChat: true }),
                 }, request, { permission: permissionMode, goal: !!goal, effort: choice?.effort });

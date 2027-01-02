@@ -93,6 +93,10 @@ export interface ShellBusinessOperations
     input: import("../main/desktop-host/session-run-admission.js").RunAdmissionRequest;
     result: import("@cjhyy/code-shell-host/session-v2").RunAdmission;
   };
+  "session/runtimeCapabilities": {
+    input: { model: string | null; cwd?: string };
+    result: import("@cjhyy/code-shell-core/session-v2").SessionRuntimeCapabilities | null;
+  };
   "session/confirmPermission": {
     input: {
       sessionId: string;
