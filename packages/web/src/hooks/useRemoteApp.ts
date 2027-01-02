@@ -1246,7 +1246,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           if (event.status !== "accepted") {
             notifyLocal(setNotice, event.status === "stale" ? "mobile.notice.stopStale"
               : event.status === "rejected" ? "mobile.notice.stopRejected" : "mobile.notice.stopUnconfirmed");
-            requestActiveResyncRef.current();
+            void sessionReads.refresh(true);
           }
           break;
         }
@@ -2174,7 +2174,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     );
     const refresh = () => {
       notifyLocal(setNotice, "mobile.notice.stopUnconfirmed");
-      requestActiveResyncRef.current();
+      void sessionReads.refresh(true);
     };
     if (!target) return refresh();
     const prior = pendingStop.current;

@@ -467,6 +467,14 @@ export class MobileExternalRuntimeCommands {
     }
   }
 
+  /** A lifetime for joining the same in-flight stop, never a command grant. */
+  stopScope(viewer: string, device: string, sessionId: string) {
+    const selected = this.selections.get(viewer);
+    if (!selected || selected.sessionId !== sessionId || selected.deviceId !== device ||
+        !this.deps.authenticated(viewer, device)) throw Error("Session selection unavailable");
+    return selected.lifetime.signal;
+  }
+
   /** Capture a selected tab without starting a runtime or granting a new producer. */
   captureSelectedAuthority(viewer: string, device: string, sessionId: string) {
     const selection = this.selections.get(viewer);

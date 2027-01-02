@@ -1,6 +1,6 @@
+import type { MobileServerEvent } from "@cjhyy/code-shell-core";
 import type { ApprovalRoute } from "../session/client.js";
 export { approvalMatchesRoute, approvalRouteKey, type ApprovalRoute } from "../session/client.js";
-import type { MobileServerEvent } from "@cjhyy/code-shell-core";
 
 export function rawApprovalResolvedRequestId(raw: unknown): string | null {
   const obj = raw as Record<string, unknown> | null;

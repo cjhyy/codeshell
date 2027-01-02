@@ -1531,6 +1531,37 @@ test("a scoped external phone Stop passes the observed run and leaves admissions
   admission.release();
 });
 
+test("a scoped phone Stop waits for its worker and answers only its requesting viewer", async () => {
+  const h = createHarness({ requestedWorkspaceRoot: "/primary", lookupSession: () => undefined });
+  const bridge = h.ctx.getBridge()!;
+  const call = { type: "run.stop", viewerId: "tab", deviceId: "phone-1",
+    sessionId: "session-1", expectedRunId: "run", requestId: "stop" } as const;
+  let respond!: OutboundListener;
+  let id!: string;
+  bridge.subscribeOutbound = (listener) => { respond = listener; return () => {}; };
+  bridge.injectWorkerMessage = (raw) => { id = JSON.parse(raw).id; };
+  const replies: unknown[] = [];
+  h.ctx.remote.sendToViewer = (viewer, result) => {
+    expect(viewer).toBe("tab");
+    replies.push(result);
+    return true;
+  };
+  for (const [result, status] of [
+    [{ ok: true, stopped: false }, "stale"], [{ ok: true }, "unknown"],
+    [{ ok: false }, "rejected"], [{ ok: true, stopped: true }, "accepted"],
+  ] as const) {
+    const pending = handleClientEvent(h.ctx, call);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(replies).toHaveLength(0);
+    respond(JSON.stringify({ id, result }));
+    await pending;
+    expect(replies.pop()).toEqual({
+      type: "run.stopResult", requestId: "stop", sessionId: "session-1", expectedRunId: "run", status,
+    });
+  }
+  expect(h.replies).toEqual([]);
+});
+
 test("a phone Stop names the turn it saw, and drops what was still being prepared", async () => {
   const h = createHarness({
     requestedWorkspaceRoot: "/primary",

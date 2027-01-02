@@ -39,6 +39,10 @@ export function mobileSessionControls(
           const stopped = await commands!.stop(viewer, device, sessionId, action.expectedRunId);
           return stopped ? { kind: "completed", value: { ok: true, stopped } } : { kind: "stale" };
         }
+        if (viewer && commands && action.expectedRunId) {
+          const grant = await commands.authorizeNative(viewer, device, sessionId);
+          grant.assertCurrent();
+        }
         const reply = await inject(bridge, "agent/cancel", {
           sessionId, expectedRunId: action.expectedRunId,
         }, { origin: "mobile", producer: "mobile-run-stop" });
@@ -77,7 +81,11 @@ export function mobileSessionControls(
   return {
     readUnavailable: external,
     async stop(expectedRunId?: string) {
-      const result = await mobileRuntime.control(sessionId, adapter, { kind: "stop", expectedRunId });
+      const selection = expectedRunId && viewer && device
+        ? commands?.stopScope(viewer, device, sessionId) : undefined;
+      const result = await mobileRuntime.control(
+        sessionId, adapter, { kind: "stop", expectedRunId }, selection,
+      );
       if (result.kind === "completed") return "accepted" as const;
       if (result.kind === "stale" || result.kind === "unknown") return result.kind;
       return "rejected" as const;

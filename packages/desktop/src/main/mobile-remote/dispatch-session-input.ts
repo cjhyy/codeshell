@@ -138,11 +138,13 @@ export async function dispatchSessionInput(
   const assertMode = () => {
     if (!ctx.requireModeReceipt) return;
     // Registered turns use the same admission as Desktop, including a
-    // dispatch-time recheck. A window snapshot is only a draft receipt.
+    // dispatch-time recheck. An inherited full-access default still needs
+    // the computer's separate grant until the user confirms a Session choice.
     if (settings?.admission.registration !== undefined) {
-      if (input.permissionMode !== undefined && input.permissionMode !== permissionMode)
+      if ((input.permissionMode ?? "default") !== permissionMode)
         throw Error("会话权限已在别处更改，请刷新会话后重新发送。");
-      return;
+      if (permissionMode !== "bypassPermissions" ||
+          settings.admission.storedPermission === permissionMode) return;
     }
     if ((!ctx.admitRun || settings) && permissionMode !== authorizedMode())
       throw Error("手机与电脑的会话权限尚未同步，请重新打开会话后再发送。");

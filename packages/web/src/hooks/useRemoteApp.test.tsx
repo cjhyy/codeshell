@@ -8634,6 +8634,58 @@ test("a CLI room from the work list opens its original room for sending", async 
   }
 });
 
+test("paired stop waits for a turn and an old receipt never cancels a replacement", async () => {
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  setupBrowser();
+  const hook = await renderHook(() => useRemoteApp());
+  const ws = FakeWebSocket.instances[0]!;
+  const host = new V3Host(ws, true);
+  host.rows = [v3Row("work")];
+  const stops = () => ws.sent.map(line => JSON.parse(line)).filter(e => e.type === "run.stop");
+  let active = false;
+  host.answers["session-v2/sessions/open"] = () => ({
+    result: {
+      ...v3Opened(host.rows[0]!).result,
+      turns: active ? [{
+        turnId: "desktop-turn", ordinal: 1, updatedOrdinal: 1, status: "inProgress",
+        stats: { operations: 0, subAgents: 0, byType: {}, backgroundRunning: 0 },
+        itemsView: "summary", items: [],
+      }] : [],
+      watermark: 1,
+    },
+  });
+  try {
+    await act(async () => {
+      ws.open();
+      ws.message({ type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: v3HostId, capabilities: {} });
+      await host.drain(settle);
+      hook.result.current.selectSession("work");
+      await host.drain(settle);
+    });
+    await act(async () => {
+      active = true;
+      hook.result.current.stopRun();
+      await host.drain(settle);
+    });
+    expect(stops()).toEqual([]);
+    await act(async () => {
+      hook.result.current.stopRun();
+      hook.result.current.stopRun();
+      await host.drain(settle);
+    });
+    expect(stops()).toHaveLength(1);
+    expect(stops()[0]).toMatchObject({ sessionId: "work", expectedRunId: "desktop-turn" });
+    await act(async () => {
+      ws.message({ ...stops()[0], type: "run.stopResult", expectedRunId: "old", status: "stale" });
+      hook.result.current.stopRun();
+      await host.drain(settle);
+    });
+    expect(stops()).toHaveLength(1);
+  } finally {
+    await hook.unmount();
+  }
+});
+
 test("paired web and phone guide only the displayed work turn and the observed queue version", async () => {
   const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
   setupBrowser();

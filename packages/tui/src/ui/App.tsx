@@ -460,7 +460,6 @@ export function App({
   const [streamMode, setStreamMode] = useState<"responding" | "tool-use" | "thinking">("thinking");
   const [thinkingContent, setThinkingContent] = useState<string | null>(null);
   const activeTurn = useRef<{ sessionId: string; runId: string; stopping?: boolean } | null>(null);
-  const deciding = useRef(new Set<PendingQuestion>());
   /** Monotonic cancellation fence captured independently by each local run. */
   const cancellationEpochRef = useRef(0);
   /** Local Run whose transport response has not been parsed yet. */
@@ -1433,8 +1432,8 @@ export function App({
       addStatus("Waiting for the current turn. Try Stop again when it starts.");
       return;
     }
-    if (turn?.stopping) return;
     if (reason !== "user-force") holdDrafts();
+    if (turn?.stopping) return;
     if (turn) turn.stopping = true;
     // Keep the guard until the original response or external turn_complete.
     void client.cancel(id, childrenOnly ? "user-cancel-children" : reason, turn?.runId).catch((error) => {
@@ -2316,17 +2315,18 @@ export function App({
       riskLevel={pendingApproval.permission.riskLevel}
       cwd={cwd}
       args={pendingApproval.permission.args}
-      onDecision={(approved, scope) => {
-        if (deciding.current.has(pendingApproval)) return;
-        deciding.current.add(pendingApproval);
-        void answerPendingQuestion(
-          client,
-          pendingApproval,
-          approved ? { approved: true, always: scope !== "once", scope } : { approved: false },
-        ).then(
-          () => onQuestionResolved(pendingApproval),
-          (error) => addStatus("Could not submit permission decision: " + String(error)),
-        ).finally(() => deciding.current.delete(pendingApproval));
+      onDecision={async (approved, scope) => {
+        try {
+          await answerPendingQuestion(
+            client,
+            pendingApproval,
+            approved ? { approved: true, always: scope !== "once", scope } : { approved: false },
+          );
+          onQuestionResolved(pendingApproval);
+        } catch (error) {
+          addStatus("Could not submit permission decision: " + String(error));
+          throw error;
+        }
       }}
     />
   ) : undefined;

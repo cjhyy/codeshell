@@ -14,7 +14,7 @@ interface PermissionPromptProps {
   riskLevel: string;
   args: Record<string, unknown>;
   cwd: string;
-  onDecision: (approved: boolean, scope: ApprovalScope) => void;
+  onDecision: (approved: boolean, scope: ApprovalScope) => unknown;
 }
 
 const PREVIEW_MAX_LINES = 40;
@@ -34,6 +34,16 @@ export function PermissionPrompt({
     renderCursor(next);
   };
   const decided = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  const submit = (approved: boolean, scope: ApprovalScope) => {
+    decided.current = true;
+    setSubmitting(true);
+    void Promise.resolve(onDecision(approved, scope)).catch(() => {
+      setCursor(-1);
+      setSubmitting(false);
+      decided.current = false;
+    });
+  };
   const previewKind = previewKindFor(toolName);
   const detail = previewKind === "generic" ? describeArgs(toolName, args) : { body: [] };
   const scope = visible(scopeLabel(toolName, args));
@@ -52,12 +62,10 @@ export function PermissionPrompt({
     } else if (key.downArrow) {
       setCursor(cursor < options.length - 1 ? cursor + 1 : 0);
     } else if (key.escape || input.toLowerCase() === "n") {
-      decided.current = true;
-      onDecision(false, "once");
+      submit(false, "once");
     } else if (key.return && cursor >= 0) {
-      decided.current = true;
       const choice = options[cursor]!;
-      onDecision(choice.approved, choice.scope);
+      submit(choice.approved, choice.scope);
     } else {
       setCursor(-1);
     }
@@ -107,7 +115,8 @@ export function PermissionPrompt({
       </Box>
 
       <Box marginTop={1}>
-        <Text>Do you want to proceed? ↑/↓ select · Enter confirm · Esc deny</Text>
+        <Text>{submitting ? "Submitted. Waiting for Host confirmation." :
+          "Do you want to proceed? ↑/↓ select · Enter confirm · Esc deny"}</Text>
       </Box>
       <Box flexDirection="column" marginLeft={1}>
         {options.map((opt, i) => (
