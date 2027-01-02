@@ -36,11 +36,14 @@ export function WorkbenchSheet({
   return (
     <Modal visible transparent animationType={animationType} onRequestClose={onBack ?? onClose}>
       <View style={[styles.overlay, { alignItems: side === "left" ? "flex-start" : "flex-end" }]}>
-        <Pressable
-          accessibilityLabel={closeLabel ?? t("closePanel")}
-          onPress={onClose}
-          style={StyleSheet.absoluteFill}
-        />
+        {side !== "full" && (
+          <Pressable
+            accessible={false}
+            aria-hidden
+            onPress={onClose}
+            style={StyleSheet.absoluteFill}
+          />
+        )}
         <View
           accessibilityViewIsModal
           style={[

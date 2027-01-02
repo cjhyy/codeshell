@@ -1,4 +1,5 @@
-import { removesHistory } from "@cjhyy/code-shell-core/session-v2";
+import type { BotChat } from "@codeshell/web/lib/botChats";
+import { teamExchange, removesHistory } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import type { PhoneMessageKey, PhoneTranslate } from "./phone-messages";
 import type { WorkSelection } from "./work-session-state";
@@ -37,7 +38,7 @@ export type WorkTurnView = {
  * Turns newest first, each with its texts, requests and errors in place and the
  * steps between them as groups. The shared client decides what a group is.
  */
-export function workTurns(state: State): WorkTurnView[] {
+export function workTurns(state: State, receipts?: BotChat["receipts"]): WorkTurnView[] {
   const byTurn = new Map<string, SessionItem[]>();
   for (const item of state.visibleItems) {
     if (item.parentItemId) continue;
@@ -59,6 +60,7 @@ export function workTurns(state: State): WorkTurnView[] {
       const parts = turnParts(
         turn,
         items.filter((item) => item !== first && item !== changes),
+        receipts ? (item) => (teamExchange(item, receipts) ? "entry" : undefined) : undefined,
       );
       const missing = missingReplies(turn, items);
       const unplaced = !missing && unplacedSteps(turn, parts);
@@ -221,6 +223,11 @@ export function fileDiffLines(file: ChangedFile) {
 }
 
 export function changedFileTitle(file: ChangedFile, t: PhoneTranslate) {
-  const label = file.status === "added" ? "roomAdded" : file.status === "deleted" ? "roomRemoved" : "roomUpdated";
+  const label =
+    file.status === "added"
+      ? "roomAdded"
+      : file.status === "deleted"
+        ? "roomRemoved"
+        : "roomUpdated";
   return t(label) + " " + (file.movePath ? file.path + " → " + file.movePath : file.path);
 }

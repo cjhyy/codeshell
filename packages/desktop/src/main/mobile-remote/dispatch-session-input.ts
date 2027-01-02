@@ -32,6 +32,8 @@ import type { AdmitRun, AdmittedRunSettings } from "../run-admission-client.js";
 type PermissionMode = MobileRemotePermissionMode;
 
 export interface SelectedSessionInput {
+  /** Private launch binding prepared by the Session Host after reservation. */
+  bot?: import("@cjhyy/code-shell-host/session-v2").BotRunFields;
   cwd: string;
   projectId: string;
   rootId?: string;
@@ -163,7 +165,8 @@ export async function dispatchSessionInput(
       return reject(errorMessage(error, "会话选择不可用。"));
     }
     if (ctx.admitRun) {
-      const selected = input.modelKey ?? input.nativeConnectionId;
+      const profile = reserved?.authority.bot;
+      const selected = profile?.model ?? input.modelKey ?? input.nativeConnectionId;
       try {
         settings = await ctx.admitRun({
           sessionId,
@@ -171,6 +174,7 @@ export async function dispatchSessionInput(
           requested: {
             permission: requestedPermission,
             model: selected,
+            ...(profile?.effort && { effort: profile.effort }),
           },
           ...(reserved?.authority.draft && { draftToken: reserved.token }),
           created: { mainRoot: reserved?.authority.cwd ?? selection.fallbackCwd() },
@@ -233,6 +237,8 @@ export async function dispatchSessionInput(
     let external =
       !!requestedRuntime ||
       (externalCommands?.isExternal(sessionId, viewerId, selection.freshNative) ?? false);
+    if (input.bot && (!reserved?.authority.bot || external))
+      return reject("当前会话无法执行数字人任务，请在 Session 中检查运行能力。");
     // Without a selected model the mirror may still point to the executor from before a clear.
     if (
       external &&
@@ -411,6 +417,7 @@ export async function dispatchSessionInput(
             if (settings?.admission.effort) request.params.effort = settings.admission.effort;
           }
           if (checkTurnModel) request.params.turnModel = checkTurnModel();
+          if (input.bot && pinned?.bot) Object.assign(request.params, pinned.bot);
           nativeTarget?.assertCurrent();
         } catch (error) {
           return Promise.resolve({

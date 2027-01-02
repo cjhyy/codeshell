@@ -1,7 +1,8 @@
 /**
  * MentionPopover — the picker that opens when the user types `@` in the
- * composer. Shows two sections:
+ * composer. The available sections depend on the conversation:
  *
+ *   成员 — reachable teammates of the current flexible team lead
  *   插件 — installed skills filtered by the query after `@`
  *   文件 — fuzzy file search in the active repo
  *
@@ -27,8 +28,11 @@ import { useT } from "../i18n/I18nProvider";
 import { filterMentionSkills } from "./mention";
 import { ComposerSuggestions, suggestionOptionId } from "./ComposerSuggestions";
 import { nativeBasename } from "../nativePath";
+import { TeamAvatar } from "../digital-humans/TeamAvatar";
+import type { TeamMemberSlot } from "../../shared/digital-human-team-briefing";
 
 export type MentionItem =
+  | { kind: "member"; member: TeamMemberSlot }
   | { kind: "skill"; skill: SkillSummary }
   | { kind: "file"; file: FileSearchHit }
   | { kind: "recent"; attachment: InputAttachmentMeta };
@@ -36,7 +40,7 @@ export type MentionItem =
 interface Props {
   listboxId: string;
   anchorRef: RefObject<HTMLElement | null>;
-  /** Active repo cwd. When null the popover only shows skills (no files). */
+  /** Active repo cwd. Null keeps only group members and skips repository reads. */
   cwd: string | null;
   /** Authoritative root within a multi-root project. */
   rootId: string | null;
@@ -45,7 +49,8 @@ interface Props {
   projectRoots?: Array<{ id: string; path: string }>;
   /** Query string after the `@` — empty when user has only typed `@`. */
   query: string;
-  /** Index into the flat list (skills first, then files). */
+  members?: readonly TeamMemberSlot[];
+  /** Index into the flat list in display order. */
   selected: number;
   /** Pick callback — ChatView turns this into a textarea replacement. */
   onPick: (item: MentionItem) => void;
@@ -63,6 +68,7 @@ export function MentionPopover({
   configurationTarget,
   projectId,
   projectRoots = EMPTY_PROJECT_ROOTS,
+  members,
   query,
   selected,
   onPick,
@@ -172,20 +178,27 @@ export function MentionPopover({
     return filtered.slice(0, 8);
   }, [query, recent]);
 
+  const visibleMembers = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return members?.filter((m) => !q || m.label.toLowerCase().includes(q) ||
+      m.profileName.toLowerCase().includes(q)) ?? [];
+  }, [members, query]);
   // Build the flat list (used for keyboard cursor + onPick lookups).
   const items: MentionItem[] = useMemo(
     () => [
+      ...visibleMembers.map((member) => ({ kind: "member" as const, member })),
       ...filteredSkills.map((s) => ({ kind: "skill" as const, skill: s })),
       ...visibleFolders.map((f) => ({ kind: "file" as const, file: f })),
       ...visibleFiles.map((f) => ({ kind: "file" as const, file: f })),
       ...visibleRecent.map((a) => ({ kind: "recent" as const, attachment: a })),
     ],
-    [filteredSkills, visibleFiles, visibleFolders, visibleRecent],
+    [visibleMembers, filteredSkills, visibleFiles, visibleFolders, visibleRecent],
   );
 
-  // Notify parent whenever the flat list changes so the cursor stays in range.
+  // Publish the keyboard choices before painting the list. A fast Enter
+  // must use the visible member, never an old list or the send fallback.
   const lastSentRef = useRef<MentionItem[] | null>(null);
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     // Cheap identity check — if the list is the same reference, skip.
     if (lastSentRef.current === items) return;
     lastSentRef.current = items;
@@ -206,6 +219,36 @@ export function MentionPopover({
       selected={selected}
       items={items}
     >
+      {visibleMembers.length > 0 && (
+        <div className="py-1">
+          <div className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+            {t("digitalHumans.chat.mentionMembers")}
+          </div>
+          <ul role="presentation" className="space-y-0.5">
+            {visibleMembers.map((member, index) => (
+              <li
+                key={member.sessionId}
+                id={suggestionOptionId(listboxId, JSON.stringify(["member", member.sessionId]))}
+                ref={index === selected ? activeOptionRef : undefined}
+                role="option"
+                aria-selected={index === selected}
+                className={cn("flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm",
+                  index === selected && "bg-accent text-accent-foreground")}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onPick({ kind: "member", member });
+                }}
+              >
+                <TeamAvatar id={member.profileName} label={member.label} className="size-6 rounded-lg text-[10px] shadow-none" />
+                <span className="min-w-0 truncate font-medium">{member.label}</span>
+                {!member.label.endsWith("·" + member.profileName) && (
+                  <span className="ml-auto max-w-[42%] truncate text-xs text-muted-foreground">{member.profileName}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {filteredSkills.length > 0 && (
         <div className="py-1">
           <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -213,7 +256,7 @@ export function MentionPopover({
           </div>
           <ul role="presentation" className="space-y-0.5">
             {filteredSkills.map((s, idx) => {
-              const flatIndex = idx;
+              const flatIndex = visibleMembers.length + idx;
               const active = flatIndex === selected;
               return (
                 <li
@@ -251,7 +294,7 @@ export function MentionPopover({
           </div>
           <ul role="presentation" className="space-y-0.5">
             {visibleFolders.map((f, idx) => {
-              const flatIndex = filteredSkills.length + idx;
+              const flatIndex = visibleMembers.length + filteredSkills.length + idx;
               const active = flatIndex === selected;
               return (
                 <li
@@ -288,7 +331,7 @@ export function MentionPopover({
           </div>
           <ul role="presentation" className="space-y-0.5">
             {visibleFiles.map((f, idx) => {
-              const flatIndex = filteredSkills.length + visibleFolders.length + idx;
+              const flatIndex = visibleMembers.length + filteredSkills.length + visibleFolders.length + idx;
               const active = flatIndex === selected;
               return (
                 <li
@@ -326,7 +369,7 @@ export function MentionPopover({
           <ul role="presentation" className="space-y-0.5">
             {visibleRecent.map((attachment, idx) => {
               const flatIndex =
-                filteredSkills.length + visibleFolders.length + visibleFiles.length + idx;
+                visibleMembers.length + filteredSkills.length + visibleFolders.length + visibleFiles.length + idx;
               const active = flatIndex === selected;
               const name =
                 attachment.originalName ||

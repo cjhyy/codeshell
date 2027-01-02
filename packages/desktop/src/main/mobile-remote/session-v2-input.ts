@@ -283,6 +283,7 @@ export async function submitPhoneSessionInput(
         const admitted = await deps.reserve(deviceId, submitted, lifetime, authority.draft);
         if ("token" in admitted) {
           if (admitted.registered) authority = { ...authority, draft: undefined };
+          if (admitted.bot) authority = { ...authority, bot: admitted.bot };
           renewAfterMs = admitted.renewAfterMs;
           return admitted;
         }

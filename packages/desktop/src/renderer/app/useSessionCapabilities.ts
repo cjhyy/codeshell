@@ -23,6 +23,7 @@ export function useSessionCapabilities(
   model: string | null,
   enabled: boolean,
   settingsRevision: number,
+  includeSessionMessages = false,
 ) {
   const client = workbenchClient();
   const hello = useSyncExternalStore(
@@ -39,13 +40,13 @@ export function useSessionCapabilities(
     // never the model list. A failed refresh grants no new capabilities.
     invalidate(v => v + 1);
   }), []);
-  const binding = useMemo(() => ({ target, model, enabled, hello, settingsRevision, revision, revoked }),
-    [target, model, enabled, hello, settingsRevision, revision, revoked]);
+  const binding = useMemo(() => ({ target, model, enabled, hello, settingsRevision, revision, revoked, includeSessionMessages }),
+    [target, model, enabled, hello, settingsRevision, revision, revoked, includeSessionMessages]);
   const [answer, setAnswer] = useState<{
     binding: typeof binding;
     value: Capabilities;
   }>();
-  const key = JSON.stringify([hello?.hostId, target, model]);
+  const key = JSON.stringify([hello?.hostId, target, model, includeSessionMessages]);
   useEffect(() => {
     if (client && revoked) knownFor(client).delete(key);
   }, [client, revoked, key]);
@@ -59,7 +60,10 @@ export function useSessionCapabilities(
       else knownFor(client).delete(key);
       setAnswer({ binding, value });
     };
-    void client.runtimeCapabilities({ target: binding.target, model: binding.model })
+    void client.runtimeCapabilities({
+      target: binding.target, model: binding.model,
+      ...(binding.includeSessionMessages && { includeSessionMessages: true as const }),
+    })
       .then(save, () => save(null));
     return () => { current = false; };
   }, [binding, client, key]);

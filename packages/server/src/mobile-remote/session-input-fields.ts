@@ -1,9 +1,11 @@
+import { botInput, type BotInput } from "@cjhyy/code-shell-core/session-v2";
 import type { MobileAttachment, MobileRemotePermissionMode } from "@cjhyy/code-shell-core";
 import { isMobileImage, MAX_MOBILE_ATTACHMENTS, validMobileUpload } from "./mobile-limits.js";
 
 type Fields = Record<string, unknown>;
 export type MobileSessionInputFields = {
   text: string;
+  bot?: BotInput;
   turnModel?: import("@cjhyy/code-shell-core").MobileTurnModel;
   goalInput?: import("@cjhyy/code-shell-core").MobileGoalInput;
   command?: import("@cjhyy/code-shell-core").MobileCommandIntent;
@@ -21,6 +23,7 @@ export const MOBILE_INPUT_PERMISSION_MODES: ReadonlySet<string> = new Set([
   "bypassPermissions",
 ]);
 const inputFields = new Set([
+  "bot",
   "text",
   "command",
   "turnModel",
@@ -101,6 +104,18 @@ export function parseMobileWorkSessionInput(input: Fields): MobileSessionInputFi
     return;
   const { text, attachments, permissionMode, nativeConnectionId, modelKey, modelTraceSource } =
     input;
+  const bot = input.bot === undefined ? undefined : botInput.safeParse(input.bot);
+  if (
+    bot &&
+    (!bot.success ||
+      input.command !== undefined ||
+      input.turnModel !== undefined ||
+      nativeConnectionId ||
+      modelKey ||
+      modelTraceSource ||
+      input.goalInput !== undefined)
+  )
+    return;
   const goal: unknown = input.goalInput;
   let goalInput: MobileSessionInputFields["goalInput"];
   if (goal !== undefined) {
@@ -177,6 +192,7 @@ export function parseMobileWorkSessionInput(input: Fields): MobileSessionInputFi
     nativeConnectionId,
     modelKey,
     modelTraceSource,
+    ...(bot?.success && { bot: bot.data }),
     ...(goalInput && { goalInput }),
     ...(command && { command }),
     ...(turnModel && { turnModel }),

@@ -18,10 +18,54 @@ const roster = [
 ];
 
 describe("buildTeamBriefings", () => {
+  test("keeps a lead-only launch goal out of member drafts and explains the relay", () => {
+    const [lead, ...members] = buildTeamBriefings(team, roster, "仅供团长参考", true);
+    expect(lead!.text).toContain("仅供团长参考");
+    expect(lead!.text).toContain("直接送达成员");
+    expect(lead!.text).toContain("每次授权只适用于原请求");
+    expect(lead!.text).toContain("不展示内部编号");
+    for (const member of members) expect(member.text).not.toContain("仅供团长参考");
+  });
+
+  test("binds ordered parallel steps to this launch, keeping the goal and shared rules", () => {
+    const definition = {
+      ...team,
+      workflow: [
+        { members: ["video-engineer", "video-doctor"], task: "各自检查素材" },
+        { members: ["video-engineer"], task: "整理检查结果" },
+      ],
+    };
+    const [lead, member] = buildTeamBriefings(definition, roster, "准备交付");
+    expect(lead.sessionMessagePlan?.steps).toEqual([["s-eng", "s-doc"], ["s-eng"]]);
+    expect(lead.text).toContain("准备交付");
+    expect(lead.text).toContain(team.playbook!);
+    expect(lead.text).toContain("第 1 步 · 视频工程师 (`s-eng`)、成片医生 (`s-doc`)");
+    expect(lead.text.indexOf("各自检查素材")).toBeLessThan(lead.text.indexOf("整理检查结果"));
+    expect(member.sessionMessagePlan).toBeUndefined();
+    expect(member.text).toContain("自动回传");
+    expect(() => buildTeamBriefings(definition, roster.slice(0, 2), undefined)).toThrow();
+    const other = roster.map((slot) => ({ ...slot, sessionId: slot.sessionId + "-new" }));
+    expect(buildTeamBriefings(definition, other, undefined)[0]?.sessionMessagePlan?.steps).toEqual([
+      ["s-eng-new", "s-doc-new"],
+      ["s-eng-new"],
+    ]);
+  });
+
+  test("gives the lead the exact same disambiguated tokens as the @ picker", () => {
+    const people = roster.map((m, i) => (i ? { ...m, label: "审核" } : m));
+    const [lead, member] = buildTeamBriefings(team, people, undefined);
+    expect(lead!.text).toContain(`审核·${people[1]!.profileName} — Session id \`s-eng\``);
+    expect(lead!.text).toContain(`审核·${people[2]!.profileName} — Session id \`s-doc\``);
+    expect(member!.text).toContain(`审核·${people[1]!.profileName}`);
+    expect(people[1]!.label).toBe("审核");
+  });
+
   test("gives the lead every teammate's Session id plus the playbook", () => {
     const briefings = buildTeamBriefings(team, roster, "做一条介绍视频");
     const lead = briefings.find((b) => b.sessionId === "s-dir");
     expect(lead).toBeDefined();
+    expect(lead?.sessionMessagePlan).toEqual({ members: ["s-eng", "s-doc"] });
+    expect(lead?.text).toContain("追问");
     // Without the ids the lead cannot use SendMessageToSession at all — that is
     // the whole reason teams did nothing before.
     expect(lead!.text).toContain("s-eng");

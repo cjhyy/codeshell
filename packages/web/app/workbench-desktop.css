@@ -321,8 +321,8 @@
 @media (max-width: 760px) {
   .composer-toolbar.with-model-selector {
     display: grid;
-    /* The last column holds the submit group: send, or queue + stop while busy. */
-    grid-template-columns: 44px 44px 44px minmax(0, 1fr) auto;
+    /* Give the last column room for Guide, Queue and Stop on narrow screens. */
+    grid-template-columns: 44px 44px minmax(0, 44px) minmax(0, 1fr) auto;
     column-gap: 2px;
     row-gap: 4px;
   }
@@ -363,7 +363,7 @@
   }
   .composer-toolbar.with-composer-controls {
     display: grid;
-    grid-template-columns: 44px 44px 44px minmax(0, 1fr) auto;
+    grid-template-columns: 44px 44px minmax(0, 44px) minmax(0, 1fr) auto;
     column-gap: 2px;
     row-gap: 4px;
   }

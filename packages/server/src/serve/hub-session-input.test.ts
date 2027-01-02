@@ -813,3 +813,43 @@ test("a Hub keeps its durable workspace across restarts and fences live replacem
     rmSync(h.root,{recursive:true,force:true});
   }
 });
+
+test("Hub seals bot addresses behind the reservation and refuses mixed or stale launch intents",()=>{
+  const h=hub();
+  const previous=process.env.CODE_SHELL_HOME;
+  process.env.CODE_SHELL_HOME=join(h.root,"profile-store");
+  try{
+    for(const [name,label] of [["owner","负责人"],["web","前端"],["qa","测试"]]){
+      const path=join(process.env.CODE_SHELL_HOME,"profiles",name!);
+      mkdirSync(path,{recursive:true});
+      writeFileSync(join(path,"profile.json"),JSON.stringify({
+        name,label,basePreset:"general",mainInstruction:"private",plugins:[],skills:[],portableMemory:false
+      }));
+    }
+    const bot={kind:"group",members:["web","qa","owner"],lead:"owner",name:"注册体验"};
+    const key={hostId:h.hostId,projectId:"hub-project",sessionId:"fresh-chat",inputId:"input",operationId:"op"};
+    const send=(choice:object,extra:object={},channel="work")=>h.call("session-v2/sessions/submitInput",{
+      ...key,channel,input:{task:"@前端 检查",bot:choice,...extra},
+    });
+    expect(send(bot,{},"native").error.code).toBe(-32602);
+    expect(send(bot,{sessionBrief:"bad"}).error.code).toBe(-32602);
+    expect(send({...bot,sessionMessageTargets:[]}).error.code).toBe(-32602);
+    const first=send(bot).run;
+    expect(first.params).not.toHaveProperty("bot");
+    expect(first.params).not.toHaveProperty("sessionMessagePlan");
+    expect(first.workerParams.workspaceProfile).toBe("owner");
+    const {members,group}=first.workerParams.sessionMessagePlan;
+    expect(group.name).toBe(bot.name);
+    expect(members).toHaveLength(2);
+    expect(first.workerParams.sessionMessageTargets.map((t:any)=>t.sessionId)).toEqual([members[0]]);
+    expect(send(bot).result.receipt.status).toBe("unknown");
+    expect(send({...bot,name:"other"}).error.code).toBe(-32022);
+    expect(first.finish("cancelled").receipt.status).toBe("rejected");
+    expect(send(bot).result.receipt.status).toBe("rejected");
+  }finally{
+    h.handler.close();
+    if(previous===undefined)delete process.env.CODE_SHELL_HOME;
+    else process.env.CODE_SHELL_HOME=previous;
+    rmSync(h.root,{recursive:true,force:true});
+  }
+});

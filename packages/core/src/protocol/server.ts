@@ -78,14 +78,9 @@ import type {
   RouteSessionMessageInput,
   SessionMessageReceipt,
 } from "../session/session-message.js";
-import { trackSessionMessage } from "./session-message-result.js";
+import { deliverSessionMessage, type TeamSessionCreation } from "./session-message-delivery.js";
 import { resolveSessionMessageWorkspace } from "./session-message-workspace.js";
-import {
-  assertNativePluginSessionStorage,
-  createNativePluginWakeOptions,
-  publishRoutedSessionMessage,
-  recordNativePluginSessionMessage,
-} from "./native-plugin-session-message.js";
+import { assertNativePluginSessionStorage } from "./native-plugin-session-message.js";
 import { validateWorkspaceContext, workspacePrimaryRoot } from "../workspace/workspace-context.js";
 import { canonicalKey } from "../workspace/canonical-key.js";
 import {
@@ -124,10 +119,8 @@ import {
 } from "./chat-session.js";
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
 import {
-  admittedTurnOpts,
   backgroundRunAdmission,
   continuedTurnOpts,
-  heldRunPermission,
   lastRunPermission,
   wakeSessionForBackgroundResults,
 } from "./background-result-wakeup.js";
@@ -265,6 +258,9 @@ export interface AgentServerOptions {
   workspaceBridge?: boolean;
   /** The parent Host can admit native background wakeups over the private loopback. */
   backgroundRunAdmission?: boolean;
+  /** Private worker receipt for a new team member created without a client input.
+   * The proof must never travel on a client stream. */
+  onTeamSessionCreated?(creation: TeamSessionCreation): void;
   /** Enable model-driven panel discovery/focus for interactive Desktop sessions. */
   panelBridge?: boolean;
   /** Stable transport connection identity. Supplying it enables strict
@@ -347,6 +343,7 @@ export class AgentServer {
     | null;
   /** Set where a Host decides what a turn that no client sent runs with. */
   private readonly admitBackground: AgentServer["admitBackgroundRun"] | undefined;
+  private readonly onTeamSessionCreated: AgentServerOptions["onTeamSessionCreated"];
   private readonly workspaceBridgeEnabled: boolean;
   private readonly panelBridgeEnabled: boolean;
   private readonly connectionId: string;
@@ -525,6 +522,7 @@ export class AgentServer {
       ? (session, run) => this.admitBackgroundRun(session, run)
       : undefined;
     this.workspaceBridgeEnabled = options.workspaceBridge === true;
+    this.onTeamSessionCreated = options.onTeamSessionCreated;
     this.panelBridgeEnabled = options.panelBridge === true;
     this.connectionId =
       options.connectionId ?? (options.clientToolGrant ? nanoid() : "legacy-agent-server");
@@ -784,10 +782,27 @@ export class AgentServer {
    */
   private maybeWakeIdleSession(sessionId: string): void {
     if (!this.ownsBackgroundWakeups) return;
-    if (this.diskSessions().readSessionState(sessionId)?.backgroundStopped) return;
+    const state = this.diskSessions().readSessionState(sessionId);
+    if (state?.backgroundStopped) return;
     const parkedBefore = this.backgroundPark?.status(sessionId);
     if (parkedBefore === "waiting") return;
     if (this.wakeupsInFlight.has(sessionId)) return;
+    // A run boundary probes even when the mailbox is empty. Reserving an
+    // async wake for that no-op would hide a result arriving before its
+    // promise settles. A refused or stopped wake must still stay stopped.
+    if (parkedBefore !== "ready" && !this.notificationMailbox.hasWakeableResults(sessionId))
+      return;
+    // Check synchronously before reserving the wake. The next result must be
+    // able to wake immediately, even if it arrives in this same tick.
+    if (
+      parkedBefore !== "ready" &&
+      state?.sessionMessagePlan?.group?.leadOnly &&
+      this.chatManager?.get(sessionId)?.engine.waitingForTeamReports?.(
+        state,
+        this.notificationMailbox.getSnapshot(sessionId),
+      )
+    )
+      return;
     this.wakeupsInFlight.add(sessionId);
     void this.wakeIdleSession(sessionId)
       .then((ranTurn) => {
@@ -1150,67 +1165,19 @@ export class AgentServer {
     this.observeSessionAttached(targetId, targetSession.lastActivityAt);
     this.wireInteractiveSession(targetSession, targetId);
 
-    const messageId = `session-message-${nanoid(12)}`;
-    const publishMessage = () =>
-      publishRoutedSessionMessage(input, messageId, (event) => {
-        this.observeSessionStream(targetId, event);
-        this.notify(Methods.StreamEvent, { sessionId: targetId, event });
-      });
-    if (plugin && !plugin.wake) {
-      const recorded = targetSession.atRunBoundary(() => {
-        if (manager.isUnavailable(targetId)) throw new Error("SESSION_UNAVAILABLE");
-        plugin.assertTarget();
-        recordNativePluginSessionMessage(targetSession.engine, input, messageId);
-        publishMessage();
-      });
-      return { messageId, status: recorded ? "completed" : "queued" };
-    }
-    // Neither the sending run's permission nor the target's own may be exceeded.
-    const sent = sourceSession ? lastRunPermission(sourceSession, sourceSession.id) : "default";
-    const admitted = (await this.admitBackground?.(targetSession, sent)) ?? {
-      permissionMode: heldRunPermission(targetSession, sent),
-    };
-    assertStillAuthorized();
-    const wake =
-      plugin &&
-      createNativePluginWakeOptions(
-        plugin,
-        messageId,
-        () => !manager.isUnavailable(targetId) && !targetSession.wasCancelledSinceLastTurn(),
-      );
-    wake?.assertCanStart();
-    const tracker = trackSessionMessage(input, messageId, {
-      start: () => {
-        if (plugin) publishMessage();
-        this.observeRunBoundary(targetId, "start");
-      },
-      end: () => this.observeRunBoundary(targetId, "end"),
+    return deliverSessionMessage({
+      input, manager, sourceSession, targetSession, targetSlice, targetAlreadyExists,
+      assertStillAuthorized,
+      approvalRouter: this.approvalRouter,
+      workspaceBridgeEnabled: this.workspaceBridgeEnabled,
+      admitBackground: this.admitBackground,
+      onTeamSessionCreated: this.onTeamSessionCreated,
+      observeRunBoundary: (phase) => this.observeRunBoundary(targetId, phase),
+      observeStream: (event) => this.observeSessionStream(targetId, event),
       notify: (event) => this.notify(Methods.StreamEvent, { sessionId: targetId, event }),
       enqueueResult: (result) => this.notificationMailbox.enqueue(result),
-      wake: () => {
-        void this.maybeWakeIdleSession(targetId);
-      },
+      wake: () => this.maybeWakeIdleSession(targetId),
     });
-    if (!plugin) publishMessage();
-    const run = targetSession.enqueueTurn(input.message, {
-      cwd: targetSlice.cwd,
-      workspaceContext: targetSlice.workspaceContext,
-      // A planned Session needs its renderer-selected initial profile. Once a
-      // Session exists, omitting this field makes Engine use the target's own
-      // persisted binding, so a stale source catalog cannot switch it back.
-      workspaceProfile: targetAlreadyExists ? undefined : input.target.workspaceProfile,
-      sessionMessageTargets: input.catalog,
-      trigger: "host_message",
-      ...admittedTurnOpts(admitted),
-      ...wake,
-      onStream: (event: StreamEvent) => {
-        tracker.observe(event);
-        this.observeSessionStream(targetId, event);
-        this.notify(Methods.StreamEvent, { sessionId: targetId, event });
-      },
-      approvalRouter: this.approvalRouter,
-    });
-    return tracker.acknowledge(run);
   }
 
   // ─── Request Dispatch ───────────────────────────────────────────
@@ -1979,6 +1946,7 @@ export class AgentServer {
           profileChoice: params.profileChoice,
           permissionCeiling: params.permissionCeiling,
           sessionBrief: params.sessionBrief,
+          sessionMessagePlan: params.sessionMessagePlan,
           sessionMessageTargets: params.sessionMessageTargets,
           petRuntimeContext: params.petRuntimeContext,
           petWorkspaces: params.petWorkspaces,
@@ -2197,6 +2165,7 @@ export class AgentServer {
         profileChoice: params.profileChoice,
         permissionCeiling: params.permissionCeiling,
         sessionBrief: params.sessionBrief,
+        sessionMessagePlan: params.sessionMessagePlan,
         sessionMessageTargets: params.sessionMessageTargets,
         petRuntimeContext: params.petRuntimeContext,
         petWorkspaces: params.petWorkspaces,
@@ -3455,6 +3424,12 @@ export class AgentServer {
       };
       const sessionId = effectiveRoute.sessionId;
       const session = this.chatManager && sessionId ? this.chatManager.get(sessionId) : undefined;
+      const runId = scope ? scope.runId : (options?.origin?.runId ?? session?.activeRunId);
+      // Keep only this assignment's counters. A detached tool, child or a
+      // different turn on the same Session cannot speak for this member.
+      const team = !scope && !options?.origin?.detached && runId && runId === session?.activeRunId
+        ? session.activeTeamAssignment
+        : undefined;
       // Public tools cannot use __* names. Unknown reserved loopbacks stay
       // private too; only the user-question channel is meant for clients.
       const internal = request.toolName.startsWith("__") && request.toolName !== "__ask_user__";
@@ -3489,8 +3464,12 @@ export class AgentServer {
             surfaceable: !internal,
           },
           (decision: unknown) => {
-            this.decisions.resolved(requestId, decision);
+            const outcome = this.decisions.resolved(requestId, decision);
             resolve(decision as ApprovalResult);
+            if (
+              team && team === session.activeTeamAssignment && runId === session.activeRunId &&
+              (outcome === "approved" || outcome === "denied")
+            ) team[outcome]++;
           },
           scope,
         );
@@ -3537,7 +3516,6 @@ export class AgentServer {
       // executor names its tool call. Child identity comes from the parent binding.
       // Work that outlives its turn names the run that launched it: by now the
       // active run is another one, or none.
-      const runId = scope ? scope.runId : (options?.origin?.runId ?? session?.activeRunId);
       const recorded =
         !!session &&
         !internal &&

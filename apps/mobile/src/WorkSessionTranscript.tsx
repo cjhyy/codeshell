@@ -2,6 +2,7 @@ import { WorkspaceFilePreview, type FileRequest, type OpenFile } from "./Workspa
 import {
   memo,
   useCallback,
+  useContext,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -15,13 +16,20 @@ import { ActivityIndicator, StyleSheet, FlatList, Pressable, Text, View } from "
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { usePhoneLanguage } from "./phone-language";
 import { ReadStatus } from "./ReadStatus";
+import { BotContext, BotItem, botOutgoing } from "./BotChats";
 import { WorkItem, type WorkItemProps } from "./WorkItemView";
 import { workScreen } from "./work-session-state";
 import { MarkdownBody } from "./MarkdownBody";
 import { LatestMessageButton } from "./HistoryPaging";
 import { useInvertedChatScroll } from "./inverted-chat-scroll";
 import { RowAnchorContext, useHeldSection, useTranscriptAnchor } from "./transcript-anchor";
-import { stepsTitle, turnStatusLine, turnSummary, workTurns, type WorkTurnView } from "./work-turns";
+import {
+  stepsTitle,
+  turnStatusLine,
+  turnSummary,
+  workTurns,
+  type WorkTurnView,
+} from "./work-turns";
 import type { StepsPart } from "@cjhyy/code-shell-session-client";
 import { TurnSources } from "./TurnSources";
 import { colors, ui } from "./theme";
@@ -149,6 +157,7 @@ function SessionBody({
   latest?: ShowLatest;
 }) {
   const { t } = usePhoneLanguage();
+  const bot = useContext(BotContext);
   const screen = workScreen(selection);
   const state = selection?.session;
   const first = selection?.firstInput;
@@ -161,13 +170,13 @@ function SessionBody({
       <FlatList
         testID="work-session-transcript"
         inverted
+        contentContainerStyle={bot && styles.botHistory}
         data={[first]}
         keyExtractor={(input) => input.clientMessageId}
         renderItem={({ item }) => <PendingInput input={item} verify={inputs?.verify} />}
       />
     );
-  if (screen.kind === "loading")
-    return <ReadStatus busy text={t("loadingWorkSession")} />;
+  if (screen.kind === "loading") return <ReadStatus busy text={t("loadingWorkSession")} />;
   if (screen.kind === "notice")
     return (
       <Notice
@@ -207,6 +216,7 @@ function Turns({
   latest?: ShowLatest;
 }) {
   const { t } = usePhoneLanguage();
+  const bot = useContext(BotContext);
   const list = useRef<FlatList<Row>>(null);
   const scroll = useInvertedChatScroll();
   // Opened groups by turn and group id: a row that scrolls out of the list stays open.
@@ -239,7 +249,7 @@ function Turns({
       )
       .reverse()
       .map((input) => ({ key: "input:" + input.clientMessageId, input })),
-    ...workTurns(state).map((turn) => ({ key: turn.turn.turnId, turn })),
+    ...workTurns(state, bot?.receipts).map((turn) => ({ key: turn.turn.turnId, turn })),
   ];
   const preview = selection.phase !== "ready";
   const failed = state.phase === "failed";
@@ -263,7 +273,7 @@ function Turns({
         ref={list}
         testID="work-session-transcript"
         inverted
-        contentContainerStyle={{ paddingVertical: 8 }}
+        contentContainerStyle={bot ? styles.botHistory : { paddingVertical: 8 }}
         data={rows}
         keyExtractor={(row) => row.key}
         // Both would correct the same change.
@@ -335,9 +345,10 @@ function Turns({
 
 function PendingInput({ input, verify }: { input: Optimistic; verify?: () => void }) {
   const { t } = usePhoneLanguage();
+  const bot = useContext(BotContext);
   return (
     <View style={[styles.row, styles.owner]}>
-      <View style={styles.bubble}>
+      <View style={[styles.bubble, bot && botOutgoing]}>
         {typeof input.input.text === "string" && <MarkdownBody text={input.input.text} done />}
         <Text style={ui.muted}>
           {input.status === "accepted"
@@ -414,16 +425,29 @@ const Turn = memo(function Turn({
     if (expanded && !others.some((other) => next.has(groupKey(turn.turnId, other))))
       return run(read.collapse(turn.turnId));
   };
-  const summary = turnSummary(turn, t, turnStatusLine(view, t));
+  const bot = useContext(BotContext);
+  const summary = bot
+    ? turn.stats.backgroundRunning
+      ? t("workTurnBackground", { count: turn.stats.backgroundRunning })
+      : undefined
+    : turnSummary(turn, t, turnStatusLine(view, t));
   const changed = turn.stats.changedFiles;
   const shared = { read, sessionId, hostId, openFile, openSubagent };
   return (
     <RowAnchorContext.Provider value={place}>
       <View ref={row} collapsable={false}>
-        {first && <WorkItem item={first} {...shared} />}
+        {first && turn.trigger === "hostMessage" && (
+          <Text style={[ui.muted, { textAlign: "right", paddingHorizontal: 16 }]}>
+            {t("incomingTask")}
+          </Text>
+        )}
+        {first && <WorkItem item={first} incoming={turn.trigger === "hostMessage"} {...shared} />}
         {(missing > 0 || unplaced) && (
           <GroupLine
-            title={[missing ? t("workTurnMissingReplies", { count: missing }) : "", t("workTurnWhole")]
+            title={[
+              missing ? t("workTurnMissingReplies", { count: missing }) : "",
+              t("workTurnWhole"),
+            ]
               .filter(Boolean)
               .join(" · ")}
             busy={busy}
@@ -432,8 +456,10 @@ const Turn = memo(function Turn({
         )}
         {parts.map((part) =>
           part.kind === "item" ? (
-            <WorkItem key={part.id} item={part.item} {...shared} />
-          ) : (
+            <BotItem item={part.item} key={part.id}>
+              <WorkItem item={part.item} {...shared} />
+            </BotItem>
+          ) : bot?.activityHidden ? null : (
             <Steps
               key={"steps:" + part.id}
               part={part}
@@ -458,7 +484,7 @@ const Turn = memo(function Turn({
           </Text>
         )}
         {!turn.error &&
-          !turn.model &&
+          (!turn.model || !!bot) &&
           (turn.status === "failed" || turn.status === "interrupted") && (
             <Text style={[styles.row, ui.muted]}>
               {t(turn.status === "failed" ? "workTurnFailed" : "workTurnInterrupted")}
@@ -578,6 +604,8 @@ function GroupLine({
 const styles = StyleSheet.create({
   notice: { gap: 8, padding: 12 },
   row: { paddingHorizontal: 16, paddingVertical: 7 },
+  // The list is inverted. Anchor short chats at the top of the screen.
+  botHistory: { paddingVertical: 8, flexGrow: 1, justifyContent: "flex-end" },
   owner: { alignItems: "flex-end" },
   bubble: {
     maxWidth: "92%",

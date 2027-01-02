@@ -1,4 +1,6 @@
 import { useWorkbenchLanguage } from "./workbench-i18n.js";
+import { approvalRouteKey } from "../src/hooks/remoteAppSync.js";
+import { submitsOnEnter } from "./composer-input.js";
 import { remoteSessionFeed, remoteSessionRunning } from "./remote-session-feed.js";
 import React from "react";
 import type {
@@ -547,7 +549,7 @@ export function DesktopApproval({ approval, app }: { approval: PendingApproval; 
     return <DesktopAskQuestions approval={approval} app={app} />;
   // Kept from before a disconnect: readable, but not answerable until confirmed.
   const shown = approval.offline ? { ...app, status: "offline" as const } : app;
-  return <DesktopApprovalCard approval={approval} app={shown} />;
+  return <DesktopApprovalCard key={approvalRouteKey(approval)} approval={approval} app={shown} />;
 }
 
 /** A model question's live countdown with 一直等; other requests show a fixed deadline. */
@@ -562,33 +564,36 @@ function QuestionCountdown({
   onKeepWaiting: () => void;
   failed: boolean;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const deadline = approval.keepWaitable ? approval.expiresAt : undefined;
   const now = useNow(deadline);
   if (deadline === undefined || now >= deadline) return null;
   return (
     <div className="approval-deadline approval-countdown">
-      <span role="timer">{autoResolveText(deadline - now, approval.recommended)}</span>
+      <span role="timer">{autoResolveText(deadline - now, approval.recommended, translate)}</span>
       <button className="library-button" disabled={app.status !== "online"} onClick={onKeepWaiting}>
-        一直等
+        {translate("waitIndefinitely")}
       </button>
-      {failed ? <span role="alert">没能改为一直等，请重试。</span> : null}
+      {failed ? <span role="alert">{translate("keepWaitingFailed")}</span> : null}
     </div>
   );
 }
 
 function ApprovalDeadline({ expiresAt }: { expiresAt?: number }) {
+  const { translate } = useWorkbenchLanguage();
   return typeof expiresAt === "number" && Number.isFinite(expiresAt) ? (
     <p className="approval-deadline">
-      请在 {new Date(expiresAt).toLocaleTimeString()} 前确认；超时后需要重新发起。
+      {translate("approvalDeadline", { time: new Date(expiresAt).toLocaleTimeString() })}
     </p>
   ) : null;
 }
 
 /** The Host refused the last response; the request is still waiting for one. */
 function ApprovalError({ approval }: { approval: PendingApproval }) {
+  const { translate } = useWorkbenchLanguage();
   return approval.error ? (
     <p className="approval-deadline" role="alert">
-      上次回复没有送达：{approval.error}。请重新选择。
+      {translate("approvalNotDelivered", { error: approval.error })}
     </p>
   ) : null;
 }
@@ -684,7 +689,8 @@ function DesktopAskQuestions({ approval, app }: { approval: PendingApproval; app
 function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app: RemoteApp }) {
   const [scope, setScope] = React.useState<ApprovalScope>("once");
   const [pathScope, setPathScope] = React.useState<ApprovalPathScope>("tool");
-  const [answer, setAnswer] = React.useState("");
+  const saved = app.relayDrafts?.forQuestion(approval);
+  const [answer, setAnswer] = React.useState(() => saved?.read() ?? "");
   const { translate } = useWorkbenchLanguage();
   const isAsk = !approval.tooLong && !approval.parameters && (
     Boolean(approval.options?.length) ||
@@ -692,6 +698,7 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
     approval.toolName === "AskUserQuestion");
   // A Host card for one CLI room mode change: no scope, no reuse.
   const hostModeCard = approval.purpose === "room-permission-mode";
+  const relayedQuestion = !!approval.relayedBy && isAsk && !approval.optionsOnly;
   const keptWaiting = React.useRef(false);
   const [keepWaitingFailed, setKeepWaitingFailed] = React.useState(false);
   const keepWaiting = () => {
@@ -724,14 +731,35 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
         approved ? "approve" : "reject",
         isAsk
           ? { answer: selectedAnswer }
-          : { scope, pathScope: approval.pathScoped ? pathScope : undefined },
+          : approval.relayedBy ? { scope: "once" } : { scope, pathScope: approval.pathScoped ? pathScope : undefined },
       );
   };
+  const answerButton = isAsk && !approval.optionsOnly && (
+    <button
+      className="send"
+      disabled={!answer.trim() || app.status !== "online"}
+      onClick={() => respond(true, answer.trim())}
+    >
+      {translate("answer")}
+    </button>
+  );
   return (
     <div className="approval">
       <div className="approval-title">
-        {isAsk ? "Agent 提问" : `工具审批：${approval.toolName}`}
-        <em> · {approval.risk}</em>
+        {isAsk
+          ? translate(approval.relayedBy ? "relayQuestion" : "agentQuestion")
+          : translate("toolApproval", { tool: approval.toolName })}
+        {approval.relayedBy ? (
+          !isAsk && (
+            <span className="bc-risk" data-risk={approval.risk}>
+              {translate(
+                approval.risk === "high"
+                  ? "approvalRiskHigh"
+                  : approval.risk === "medium" ? "approvalRiskMedium" : "approvalRiskLow",
+              )}
+            </span>
+          )
+        ) : <em> · {approval.risk}</em>}
       </div>
       {approval.keepWaitable && !approval.roomId ? (
         <QuestionCountdown
@@ -743,7 +771,9 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
       ) : (
         <ApprovalDeadline expiresAt={approval.expiresAt} />
       )}
-      {approval.description ? <div className="approval-desc">{approval.description}</div> : null}
+      {approval.description && approval.description !== approval.summary ? (
+        <div className="approval-desc">{approval.description}</div>
+      ) : null}
       <div className="approval-summary">{approval.summary}</div>
       {approval.tooLong ? <p role="alert">{translate("approvalTooLong")}</p> :
         approval.parameters ? <pre tabIndex={0} className="approval-args" aria-label={translate("rawArguments")}>{approval.parameters}</pre> : null}
@@ -759,7 +789,7 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
                 onClick={() => respond(true, option)}
               >
                 {index + 1}. {option}
-                {approval.recommendedOptions?.includes(option) ? "（推荐）" : ""}
+                {approval.recommendedOptions?.includes(option) ? translate("recommended") : ""}
               </button>
             ))}
           </div>
@@ -767,28 +797,30 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
             <>
               <textarea
                 className="approval-answer"
-                aria-label="自定义回答"
-                placeholder="输入回答…"
+                aria-label={translate("customAnswer")}
+                placeholder={translate("answerPlaceholder")}
                 value={answer}
+                onKeyDown={(event) => {
+                  if (!relayedQuestion) return;
+                  const narrow = window.matchMedia("(max-width: 760px)").matches;
+                  if (!submitsOnEnter(event, narrow)) return;
+                  event.preventDefault();
+                  if (answer.trim()) respond(true, answer.trim());
+                }}
                 onChange={(event) => {
                   // Codex-style: typing keeps the question open.
                   keepWaiting();
+                  saved?.edit(event.target.value);
                   setAnswer(event.target.value);
                 }}
               />
-              <button
-                className="send"
-                disabled={!answer.trim() || app.status !== "online"}
-                onClick={() => respond(true, answer.trim())}
-              >
-                回答
-              </button>
+              {!relayedQuestion && answerButton}
             </>
           ) : null}
         </>
       ) : hostModeCard ? (
         <div className="approval-desc">只对这一次切换有效；拒绝或超时会保持当前模式。</div>
-      ) : (
+      ) : approval.relayedBy ? null : (
         <div className="desktop-approval-scope">
           <label>
             授权范围
@@ -819,13 +851,14 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
         </div>
       )}
       <div className="approval-actions">
+        {relayedQuestion && answerButton}
         {!isAsk ? (
           <button className="send" disabled={app.status !== "online" || approval.tooLong} onClick={() => respond(true)}>
-            {hostModeCard ? "批准全放行" : "允许"}
+            {hostModeCard ? "批准全放行" : translate(approval.relayedBy ? "relayAllowOnce" : "allow")}
           </button>
         ) : null}
         <button className="stop" disabled={app.status !== "online"} onClick={() => respond(false)}>
-          {hostModeCard ? "保持当前模式" : approval.skippable ? "跳过" : "拒绝"}
+          {hostModeCard ? "保持当前模式" : translate(approval.skippable ? "skip" : "deny")}
         </button>
       </div>
     </div>

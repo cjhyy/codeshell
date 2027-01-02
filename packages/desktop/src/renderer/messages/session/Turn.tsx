@@ -1,7 +1,7 @@
 import { BrowserActivity } from "./BrowserActivity";
 import { browserStep, browserGroups } from "./browserGroups";
 import React, { useId, useState } from "react";
-import { ChevronRight, LoaderCircle } from "lucide-react";
+import { ChevronRight, CornerDownLeft, LoaderCircle } from "lucide-react";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import {
   missingReplies,
@@ -11,6 +11,7 @@ import {
   turnState,
   type StepsPart,
 } from "@cjhyy/code-shell-session-client";
+import { useTeamChat } from "../../digital-humans/teamChat";
 import { formatTok } from "../../chat/ContextRing";
 import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
 import { useT } from "../../i18n/I18nProvider";
@@ -25,6 +26,7 @@ import {
   useScope,
   type PageRoute,
 } from "./scope";
+import { TeamExchange } from "./TeamExchange";
 import { Sources } from "./Sources";
 import { toolTitle } from "./Tools";
 
@@ -103,10 +105,11 @@ export function Turn({
 }) {
   const { t } = useT(),
     anchor = useAnchoredLayoutChange(),
-    { view } = useScope(),
+    { view, teamEntries } = useScope(),
     { read: load, phase } = useRead();
   const [routes] = useState(() => new Map<string, PageRoute>());
   const items = withoutRepeatedRounds(all.filter((item) => !blank(item)));
+  const hideActivity = useTeamChat()?.activityHidden && !!teamEntries;
   const live = turn.status === "inProgress";
   const time = live ? undefined : elapsed(turn, all);
   // Only the actual final item may break an otherwise continuous browser task.
@@ -114,7 +117,9 @@ export function Turn({
     browserGroups(items, turn.finalAgentItemId).map((task) => [task[0]!, task]),
   );
   // Each text stays in its place; the steps between two of them fold by themselves.
-  const parts = turnParts(turn, [...tasks.keys()], role);
+  const parts = turnParts(turn, [...tasks.keys()], (item) =>
+    teamEntries?.has(item) ? "entry" : role(item),
+  );
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const ended = turn.status === "interrupted" || turn.status === "failed";
   const outcome = t(
@@ -180,11 +185,34 @@ export function Turn({
         data-turn-status={turn.status}
         className="min-w-0 space-y-1"
       >
-        {turn.trigger === "backgroundWake" && (
-          <p className="px-4 text-xs text-muted-foreground">{t("sessionItems.backgroundWake")}</p>
+        {!hideActivity && turn.trigger === "backgroundWake" && (
+          <p
+            className={
+              teamEntries && !live && !ended ? "sr-only" : "px-4 text-xs text-muted-foreground"
+            }
+          >
+            {t("sessionItems.backgroundWake")}
+          </p>
+        )}
+        {turn.trigger === "hostMessage" && (
+          <p
+            data-host-message=""
+            title={t("sessionItems.hostMessageDetail")}
+            className="flex items-center justify-end gap-1 px-5 pt-2 text-xs text-muted-foreground"
+          >
+            <CornerDownLeft size={13} aria-hidden />
+            {t("sessionItems.hostMessage")}
+          </p>
         )}
         {parts.map((part) => {
           if (part.kind === "item") {
+            const entry = teamEntries?.get(part.item);
+            if (entry)
+              return (
+                <TeamExchange key={itemKey(part.item)} entry={entry}>
+                  <Item item={part.item} childRows={childRows} live={live} />
+                </TeamExchange>
+              );
             const task = tasks.get(part.item)!;
             return browserStep(part.item) ? (
               <BrowserActivity key={itemKey(part.item)} items={task}>
@@ -194,6 +222,7 @@ export function Turn({
               <Item key={itemKey(part.item)} item={part.item} childRows={childRows} live={live} />
             );
           }
+          if (hideActivity && !ended) return null;
           // Reasoning alone folds behind its own line.
           if (!part.count && !part.partial)
             return part.items.map((item) => (
@@ -289,6 +318,7 @@ function Steps({
 }) {
   const { t } = useT(),
     id = useId();
+  const { teamEntries } = useScope();
   const draw = (row: SessionItem) => (
     <Item nested key={itemKey(row)} item={row} childRows={childRows} />
   );
@@ -297,7 +327,10 @@ function Steps({
   const several = approvals.length > 1;
   const step = operation(part.items.filter((item) => item.status === "inProgress").at(-1));
   return (
-    <div className="cs-process min-w-0 px-4">
+    <div
+      className="cs-process min-w-0 px-4"
+      data-team-process={(!!teamEntries && !part.running && !open) || undefined}
+    >
       <button
         className="cs-process-heading"
         type="button"

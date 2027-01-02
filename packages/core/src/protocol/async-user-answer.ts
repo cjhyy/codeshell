@@ -69,7 +69,16 @@ export async function deliverAsyncUserAnswer({
   requireCurrent();
   const engine = session.engine;
   if (session.settled === requestingRun) {
-    const steered = engine.enqueueSteer(session.id, text, requestId, clientMessageId);
+    // Only this identity-checked path can mark an answer. An agent/steer RPC
+    // with the same text or client message id is still an ordinary follow-up.
+    const steered = engine.enqueueSteer(
+      session.id,
+      text,
+      requestId,
+      clientMessageId,
+      undefined,
+      "answer",
+    );
     if (steered.accepted) {
       // Acceptance is the ACK boundary. At run completion, reclaim only our
       // unconsumed entry and queue it with the original turn's authority.

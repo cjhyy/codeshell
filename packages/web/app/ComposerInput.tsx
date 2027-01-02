@@ -1,4 +1,6 @@
 import React from "react";
+import { BotAvatar } from "./BotWorkspace.js";
+import type { BotMentionChoice } from "../src/lib/botChats.js";
 import { detectMention, filterMentionSkills } from "../src/lib/composer-mention.js";
 import { isImeComposing } from "./composer-input.js";
 import { useFileMentions } from "./useFileMentions.js";
@@ -13,6 +15,7 @@ type Props = React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
   skills?: readonly HubSkill[];
   workspace?: ApiScope;
   compact?: boolean;
+  members?: BotMentionChoice;
   onComplete(value: string): void;
 };
 
@@ -30,6 +33,7 @@ export function ComposerInput({
   skills,
   onComplete,
   compact = false,
+  members,
   workspace,
   value,
   onKeyDown,
@@ -42,7 +46,10 @@ export function ComposerInput({
   const [selected, setSelected] = React.useState(0);
   const composing = React.useRef(false);
   const pendingCaret = React.useRef<{ scope: string; text: string; at: number } | null>(null);
-  const canMention = !!skills?.length || !!workspace;
+  const memberMode = !!members;
+  const canMention = !memberMode && (!!skills?.length || !!workspace);
+  const memberRange =
+    cursor?.scope === scope && cursor.text === value ? members?.suggest(cursor.at) : undefined;
   const range =
     cursor?.scope === scope && cursor.text === value
       ? completionAt(value, cursor.at, canMention, compact)
@@ -50,7 +57,19 @@ export function ComposerInput({
   const slash = range?.prefix === "/";
   const query = range?.prefix === "@" ? range.query : undefined;
   const files = useFileMentions(scope, workspace, query);
-  const options = React.useMemo(() => {
+  const options = React.useMemo<
+    { type: string; name: string; hint: string; profile?: string }[]
+  >(() => {
+    if (members) {
+      return (
+        memberRange?.matches.map(({ name, profile }) => ({
+          type: "member",
+          name,
+          hint: "@" + profile,
+          profile,
+        })) ?? []
+      );
+    }
     if (slash) return [{ type: "command", name: "compact", hint: translate("compactCommand") }];
     const enabled = skills?.filter((skill) => skill.enabled) ?? [];
     const found = query !== undefined ? filterMentionSkills(enabled, query) : [];
@@ -62,7 +81,7 @@ export function ComposerInput({
         hint: translate(entry.kind === "directory" ? "mentionDirectory" : "mentionFile"),
       })),
     ];
-  }, [skills, query, files, slash, translate]);
+  }, [skills, query, files, slash, translate, members, memberRange]);
   const index = Math.min(selected, options.length - 1);
 
   React.useEffect(() => {
@@ -78,18 +97,18 @@ export function ComposerInput({
       document.activeElement !== input ||
       composing.current ||
       input.selectionStart !== input.selectionEnd ||
-      !completionAt(input.value, input.selectionStart, canMention, compact)
+      (!memberMode && !completionAt(input.value, input.selectionStart, canMention, compact))
     )
       return;
     setSelected(0);
     setCursor({ scope, text: input.value, at: input.selectionStart });
-  }, [scope, canMention, compact, inputRef]);
+  }, [scope, canMention, compact, inputRef, memberMode]);
 
   function track(input: HTMLTextAreaElement) {
     if (
       composing.current ||
       input.selectionStart !== input.selectionEnd ||
-      !completionAt(input.value, input.selectionStart, canMention, compact)
+      (!memberMode && !completionAt(input.value, input.selectionStart, canMention, compact))
     ) {
       setCursor(undefined);
       return;
@@ -105,13 +124,21 @@ export function ComposerInput({
     const input = inputRef.current;
     if (
       !input ||
-      !range ||
       !cursor ||
       input.value !== value ||
       input.selectionStart !== cursor.at ||
       input.selectionEnd !== cursor.at
     )
       return;
+    if (item.profile) {
+      const picked = memberRange?.pick(item.profile);
+      if (!picked) return;
+      pendingCaret.current = { scope, ...picked };
+      setCursor(undefined);
+      onComplete(picked.text);
+      return;
+    }
+    if (!range) return;
     const insert = range.prefix + item.name + (slash ? "" : " ");
     const text = value.slice(0, range.start) + insert + value.slice(cursor.at);
     pendingCaret.current = { scope, text, at: range.start + insert.length };
@@ -137,7 +164,7 @@ export function ComposerInput({
         {...props}
         ref={inputRef}
         value={value}
-        aria-autocomplete={skills || workspace || compact ? "list" : undefined}
+        aria-autocomplete={memberMode || skills || workspace || compact ? "list" : undefined}
         aria-controls={options.length ? list : undefined}
         aria-activedescendant={index >= 0 ? list + "-" + index : undefined}
         onChange={(event) => {
@@ -156,7 +183,7 @@ export function ComposerInput({
         }}
         onKeyDown={(event) => {
           if (composing.current || isImeComposing(event)) return;
-          if (range && event.key === "Escape") {
+          if ((range || memberRange) && event.key === "Escape") {
             event.preventDefault();
             setCursor(undefined);
             return;
@@ -189,10 +216,11 @@ export function ComposerInput({
           role="listbox"
           aria-label={translate(slash ? "slashOptions" : "mentionOptions")}
           className="composer-mentions"
+          data-bot-options={memberMode || undefined}
         >
           {options.map((item, i) => (
             <button
-              key={item.type + ":" + item.name}
+              key={item.type + ":" + (item.profile ?? item.name)}
               type="button"
               role="option"
               aria-selected={i === index}
@@ -201,8 +229,11 @@ export function ComposerInput({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(item)}
             >
+              {item.profile && members && (
+                <BotAvatar people={members.peers.filter((p) => p.name === item.profile)} />
+              )}
               <strong>
-                {range?.prefix}
+                {item.profile ? "@" : range?.prefix}
                 {item.name}
               </strong>
               {item.hint && <span>{item.hint}</span>}

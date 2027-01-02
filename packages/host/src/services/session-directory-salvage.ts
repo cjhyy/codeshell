@@ -1,4 +1,4 @@
-import { closeSync, copyFileSync, openSync, readSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, fstatSync, openSync, readSync, writeSync } from "node:fs";
 import type {
   sqliteDriver,
   SqlValue,
@@ -88,8 +88,14 @@ function repairFirstPage(copy: string) {
     if (page[100] === 5) {
       // The list of tables goes on in several pages. End it before one that is gone.
       const kind = Buffer.alloc(1);
+      // A truncated leaf can still start with 13. Keeping it in the schema
+      // tree makes even intact tables on earlier leaves unreadable.
+      const size = fstatSync(fd).size;
       const listed = (child: number) =>
-        child > 1 && readSync(fd, kind, 0, 1, (child - 1) * PAGE) === 1 && kind[0] === 13;
+        child > 1 &&
+        child * PAGE <= size &&
+        readSync(fd, kind, 0, 1, (child - 1) * PAGE) === 1 &&
+        kind[0] === 13;
       const pages: number[] = [];
       for (let cell = 0; cell < page.readUInt16BE(103) && cell < 512; cell++) {
         const at = page.readUInt16BE(112 + 2 * cell);

@@ -29,7 +29,7 @@ export async function waitFor(check, label, timeout = 30_000) {
   throw expired();
 }
 
-export async function createWebHostOperationsFixture({ lateTitle = false } = {}) {
+export async function createWebHostOperationsFixture({ lateTitle = false, scripted } = {}) {
   const repository = resolve(fileURLToPath(new URL("../..", import.meta.url)));
   const root = await realpath(await mkdtemp(join(tmpdir(), "codeshell-web-real-host-")));
   const clean = createBunTestEnvironment(process.env, root);
@@ -86,6 +86,49 @@ export async function createWebHostOperationsFixture({ lateTitle = false } = {})
       const parts = [];
       for await (const part of req) parts.push(part);
       const body = JSON.parse(Buffer.concat(parts).toString("utf8"));
+      if (scripted) {
+        const answer = scripted.respond(body);
+        requests.push({ marker: answer.marker, body });
+        if (body.stream !== true) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              id: "owned-title",
+              object: "chat.completion",
+              model: body.model,
+              choices: [
+                {
+                  index: 0,
+                  message: { role: "assistant", content: answer.text },
+                  finish_reason: "stop",
+                },
+              ],
+            }),
+          );
+        } else {
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+          if (answer.call) {
+            const { id, name, args } = answer.call;
+            const first = frame(body.model, null);
+            first.choices[0].delta.tool_calls = [
+              {
+                index: 0,
+                id,
+                type: "function",
+                function: { name, arguments: JSON.stringify(args) },
+              },
+            ];
+            res.end(
+              "data: " +
+                JSON.stringify(first) +
+                "\n\ndata: " +
+                JSON.stringify(frame(body.model, null, "tool_calls")) +
+                "\n\ndata: [DONE]\n\n",
+            );
+          } else finish(res, body.model, answer.text);
+        }
+        return;
+      }
       if (body.stream !== true) {
         const system = body.messages.find((message) => message.role === "system");
         const user = body.messages.find((message) => message.role === "user");
@@ -290,6 +333,8 @@ export async function createWebHostOperationsFixture({ lateTitle = false } = {})
     settings.credentials[0].apiKey = "owned-local-provider-key";
     settings.credentials[0].baseUrl = providerOrigin + "/v1";
     settings.modelConnections[0].model = "gpt-4o-mini";
+    for (const [id, model] of Object.entries(scripted?.textModels ?? {}))
+      settings.modelConnections.push({ ...settings.modelConnections[0], id, model });
     await mkdir(join(workspace, ".code-shell"), { recursive: true, mode: 0o700 });
     await writeFile(join(workspace, ".code-shell/settings.local.json"), JSON.stringify(settings), {
       mode: 0o600,
@@ -305,6 +350,7 @@ export async function createWebHostOperationsFixture({ lateTitle = false } = {})
       CODESHELL_WEB_HOST_CONTROL: nonce,
       CODESHELL_SELF_UPDATE_CHECK: "0",
     };
+    await scripted?.seed(env.CODE_SHELL_HOME);
     const entry = join(repository, "packages/server/dist/bin/code-shell-serve.js");
     child = spawn(
       process.execPath,

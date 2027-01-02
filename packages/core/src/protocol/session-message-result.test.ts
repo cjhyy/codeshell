@@ -9,6 +9,7 @@ import type { TerminalReason } from "../types.js";
 import {
   sessionMessageOutcome,
   sessionMessageResultNotification,
+  trackSessionMessage,
 } from "./session-message-result.js";
 
 function engineResult(overrides: Partial<EngineResult> = {}): EngineResult {
@@ -107,6 +108,52 @@ describe("sessionMessageOutcome", () => {
 });
 
 describe("sessionMessageResultNotification", () => {
+  test.each(["launch", undefined])(
+    "scopes question outcomes to the assigned team (%s)",
+    async (teamId) => {
+      const queue = new NotificationQueue();
+      const turn = Promise.withResolvers<EngineResult>();
+      const done = Promise.withResolvers<void>();
+      const tracker = trackSessionMessage(messageInput({ teamId }), "message-1", {
+        start() {},
+        end() {},
+        notify() {},
+        enqueueResult(result) {
+          queue.enqueue(result);
+          done.resolve();
+        },
+        wake() {},
+      });
+      expect((await tracker.acknowledge(turn.promise)).status).toBe("queued");
+      const result = {
+        id: "question",
+        toolName: "AskUserQuestion",
+        question: { status: "answered", answer: "private-note" },
+      } as const;
+      tracker.observe({ type: "tool_result", result });
+      tracker.observe({ type: "tool_result", result, agentId: "nested" });
+      tracker.observe({ type: "tool_result", result: { ...result, toolName: "other" } });
+      tracker.observe({
+        type: "tool_result",
+        result: { id: "free-text", toolName: "AskUserQuestion", result: "answered" },
+      });
+      for (const status of ["skipped", "timed_out", "cancelled"] as const) {
+        tracker.observe({
+          type: "tool_result",
+          result: { ...result, id: status, question: { status } },
+        });
+      }
+      turn.resolve(engineResult());
+      await done.promise;
+      const results = queue.drainAll("source-session");
+      expect(results[0]!.payload.finalText).toBe(engineResult().text);
+      const notification = buildNotificationMessage(results);
+      expect(notification).not.toContain("private-note");
+      if (teamId) expect(notification).toContain("User questions answered: 1, unanswered: 3");
+      else expect(notification).not.toContain("questions answered");
+    },
+  );
+
   test("addresses one result to the source Session with the dispatch correlation id", () => {
     const input = messageInput();
     const notification = sessionMessageResultNotification(

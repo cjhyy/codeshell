@@ -4,6 +4,7 @@ interface PendingRestore {
   frame: number;
   dispose: () => void;
   expectedDraft?: string;
+  inline?: { field: HTMLTextAreaElement; at: number };
 }
 
 export function useComposerCaretRestore(
@@ -23,9 +24,23 @@ export function useComposerCaretRestore(
   useLayoutEffect(() => cancelCaretRestore, [scope, cancelCaretRestore]);
   useLayoutEffect(() => {
     const restore = pending.current;
-    if (restore?.expectedDraft !== undefined && restore.expectedDraft !== draft)
-      cancelCaretRestore();
-  }, [draft, cancelCaretRestore]);
+    if (restore?.expectedDraft === undefined) return;
+    if (restore.expectedDraft !== draft) return cancelCaretRestore();
+    // A controlled textarea resets its caret to the end when React commits
+    // the replacement. A fast beforeinput can arrive before the next frame.
+    // Restore the insertion point now, without transferring focus.
+    if (restore.inline) {
+      const { field, at } = restore.inline;
+      if (
+        textareaRef.current === field &&
+        field.isConnected &&
+        field.ownerDocument.activeElement === field &&
+        field.value === draft
+      ) {
+        field.setSelectionRange(at, at);
+      }
+    }
+  }, [draft, cancelCaretRestore, textareaRef]);
 
   const restoreCaret = useCallback(
     (position: number | "end", expectedDraft?: string) => {
@@ -41,6 +56,13 @@ export function useComposerCaretRestore(
       const restore: PendingRestore = {
         frame: 0,
         expectedDraft,
+        inline:
+          typeof position === "number" &&
+          expectedDraft !== undefined &&
+          position < expectedDraft.length &&
+          document.activeElement === textarea
+            ? { field: textarea, at: position }
+            : undefined,
         dispose: () => {
           for (const event of events) document.removeEventListener(event, cancelCaretRestore, true);
           document.removeEventListener("focusin", onFocus, true);
@@ -69,7 +91,9 @@ export function useComposerCaretRestore(
           return;
         const caret = position === "end" ? textarea.value.length : position;
         textarea.focus();
-        textarea.setSelectionRange(caret, caret);
+        if (textarea.selectionStart !== caret || textarea.selectionEnd !== caret) {
+          textarea.setSelectionRange(caret, caret);
+        }
       });
     },
     [textareaRef, cancelCaretRestore],

@@ -1,5 +1,5 @@
 import { readHubField, type HubFieldRead } from "@codeshell/account-ui/hub-session/range";
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { memo, useContext, useEffect, useState, type ReactNode } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
@@ -11,7 +11,15 @@ import { WorkSessionAttachment } from "./WorkSessionAttachment";
 import { MarkdownBody } from "./MarkdownBody";
 import { useHeldSection } from "./transcript-anchor";
 import { blocks, DiffLines, LongText, TerminalBlock } from "./item-blocks";
-import { commandTerminal, changedFileTitle, fileDiffLines, itemText, itemTitle, workItemKind } from "./work-turns";
+import {
+  commandTerminal,
+  changedFileTitle,
+  fileDiffLines,
+  itemText,
+  itemTitle,
+  workItemKind,
+} from "./work-turns";
+import { BotContext, botOutgoing } from "./BotChats";
 import { colors, ui } from "./theme";
 
 type Read = Pick<RemoteApp["workSessionRead"], "readItem" | "readRange" | "readMessage">;
@@ -20,6 +28,7 @@ type ChangedFile = NonNullable<Of<"fileChange">["files"]>[number];
 
 export type WorkItemProps = {
   item: SessionItem;
+  incoming?: boolean;
   read: Read;
   sessionId: string;
   hostId?: string;
@@ -51,6 +60,7 @@ export const WorkItem = memo(function WorkItem(props: WorkItemProps) {
 
 function Message({
   item,
+  incoming,
   read,
   sessionId,
   hostId,
@@ -71,6 +81,7 @@ function Message({
       setDetail("failed");
     }
   };
+  const bot = useContext(BotContext);
   const owner = item.type === "userMessage";
   const address = { sessionId, turnId: item.turnId, itemId: item.itemId };
   return (
@@ -78,7 +89,11 @@ function Message({
       style={[styles.row, owner && styles.owner]}
       accessibilityLabel={owner ? undefined : t("assistantReply")}
     >
-      <View style={owner ? styles.bubble : undefined}>
+      <View
+        style={
+          owner ? [styles.bubble, bot && (incoming ? styles.incoming : botOutgoing)] : undefined
+        }
+      >
         <MarkdownBody
           text={full ?? item.text.text}
           done={item.status !== "inProgress"}
@@ -457,6 +472,7 @@ const styles = StyleSheet.create({
   fullMessage: { minHeight: 44, justifyContent: "center", alignSelf: "flex-start" },
   row: { paddingHorizontal: 16, paddingVertical: 7 },
   owner: { alignItems: "flex-end" },
+  incoming: { backgroundColor: colors.panelAlt, borderRadius: 12, borderBottomRightRadius: 12 },
   bubble: {
     maxWidth: "92%",
     backgroundColor: colors.userBubble,

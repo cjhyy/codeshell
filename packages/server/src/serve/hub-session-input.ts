@@ -6,6 +6,7 @@ import type { SessionManager } from "@cjhyy/code-shell-core";
 import { createWorkspaceContext, readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 import {
+  botInput,
   encodeSessionInputIntent,
   isSessionMethod,
   negotiateSessionVersion,
@@ -26,7 +27,7 @@ import {
   type SupportedSessionVersion,
 } from "@cjhyy/code-shell-core/session-v2";
 import { hubQuickChats } from "./hub-quick-chat.js";
-import { nativeSessionCapabilities, goalRunFields, isHostQuickChatId, type QuickChatGrant, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { BotSelectionError, teamCreationModel, prepareBotTurn, type BotRunFields, nativeSessionCapabilities, goalRunFields, isHostQuickChatId, type QuickChatGrant, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionIndex } from "../session-index.js";
 import { createHubSessionHistory } from "./hub-session-history.js";
 import { hubDirectory } from "./hub-session-directory.js";
@@ -48,7 +49,9 @@ export interface HubSessionConnection {
 }
 
 function nativeInput(input: SessionInput["input"]) {
-  const { action, ...fields } = input;
+  const { action, bot, ...fields } = input;
+  const selection = bot === undefined ? undefined : botInput.safeParse(bot);
+  if (selection && (!selection.success || action !== undefined || fields.modelTraceSource !== undefined)) return;
   const goal = action === undefined ? undefined : sessionGoalAction.safeParse(action);
   if (goal && !goal.success) return;
   const { task, displayText, modelTraceSource, uploadIds } = fields;
@@ -67,7 +70,7 @@ function nativeInput(input: SessionInput["input"]) {
     (!task.trim() && (!Array.isArray(uploadIds) || uploadIds.length === 0))
   )
     return;
-  return { fields, goal: goal?.data };
+  return { fields, goal: goal?.data, bot: selection?.data };
 }
 
 const error = (code: number, message: string, data?: { delivery: "not_sent" }) => ({
@@ -226,6 +229,35 @@ export function createHubSessionInput(
         throw Error("Session access denied");
       return directory.archiveRegistered(sessionId, archived);
     },
+    registerMember(message: unknown) {
+      if (!message || typeof message !== "object" || !current()) return false;
+      const event = message as Record<string, unknown>;
+      const { sessionId, proofId, createdAt } = event;
+      if (typeof sessionId !== "string" || !/^s-bot-[a-f0-9-]{36}$/.test(sessionId) ||
+          typeof proofId !== "string" || !proofId || typeof createdAt !== "number" ||
+          event.projectId !== projectId || event.rootId !== rootId || event.cwd !== workspaceCwd)
+        return false;
+      try {
+        const grant = directory.directory.issuedBotMember(projectId, rootId, sessionId);
+        const state = sessions.readSessionState(sessionId);
+        const proof = state?.sessionV2Creation;
+        if (!grant || grant.teamId !== event.teamId || !state || state.ephemeral ||
+            state.sessionMessageTeamId !== grant.teamId || state.workspaceProfile !== grant.profile ||
+            !proof || proof.id !== proofId || proof.origin !== "hub" || !current()) return false;
+        const binding = teamCreationModel(event);
+        if (!binding) return false;
+        const answer = directory.commitCreation({
+          ...binding,
+          sessionId, proofId, createdAt, incarnation: proof.coverage,
+          projectId, rootId, cwd: workspaceCwd, source: { origin: "hub", runtime: "native" },
+        });
+        if (answer !== "created") return false;
+        void connectDirectory?.refresh([sessionId]).catch(() => {});
+        return true;
+      } catch {
+        return false;
+      }
+    },
     hostRun(
       sessionId: string,
       hostMode?: import("@cjhyy/code-shell-core").PermissionMode,
@@ -235,7 +267,17 @@ export function createHubSessionInput(
         throw Error("This Session is archived or unavailable in the Hub");
       };
       const prepare = () => {
-        if (!current() || !sessions.exists(sessionId)) return denied();
+        if (!current()) return denied();
+        if (!sessions.exists(sessionId)) {
+          const grant = continues && hostMode &&
+            directory.directory.issuedBotMember(projectId, rootId, sessionId);
+          if (!grant || !/^s-bot-[a-f0-9-]{36}$/.test(sessionId) ||
+              !directory.historyIdentity({ hostId, projectId, sessionId: grant.leader }, rootIds, workspaceCwd))
+            return denied();
+          const settings = runSettings(sessionId, 3, hostMode, continues);
+          if (!settings.admission?.creating) return denied();
+          return { settings, startedAt: grant.teamId };
+        }
         const state = sessions.readSessionState(sessionId);
         const archive = directory.archiveState(sessionId);
         if (
@@ -378,7 +420,7 @@ export function createHubSessionInput(
       if (side ? !grant || grant.ref !== side.target.ref : isHostQuickChatId(key.sessionId))
         return denied();
       const command = nativeInput(side ? { task: side.text } : input);
-      if (!command) return invalid();
+      if (!command || (command.bot && (channel !== "work" || !!grant))) return invalid();
       if (key.hostId !== hostId || key.projectId !== projectId) return denied();
       const digest = createHash("sha256")
         .update(encodeSessionInputIntent({ input, channel }))
@@ -406,19 +448,37 @@ export function createHubSessionInput(
         directory.rejectInput(key, token, message);
         return { result: { receipt: { ...key, status: "rejected" as const, message } } };
       };
+      let bot: BotRunFields | undefined;
+      const scope = { projectId, sessionId: key.sessionId };
+      const group = () => {
+        const view = directory.directory.run({ kind: "botGroup", ...scope });
+        if (view.kind !== "botGroup" || !view.lead || !view.conversation ||
+            ![view.lead, ...(view.registered ?? [])].every((peer) =>
+              peer.rootId === rootId && peer.projectId === projectId &&
+              directory.historyIdentity({ hostId, projectId, sessionId: peer.sessionId }, rootIds, workspaceCwd)))
+          throw new BotSelectionError("群成员或项目授权已变化，请刷新后再发送。");
+        return view.conversation;
+      };
+      const botTurn = (creating: boolean) => prepareBotTurn({
+        ...scope, creating, workspaceRoot: workspaceCwd,
+        choice: command.bot, text: String(command.fields.displayText ?? command.fields.task),
+      }, creating ? undefined : group());
       let settings: ReturnType<typeof prepare>;
       try {
         settings = prepare();
         const invalidGoal = settings.admission?.creating && goal &&
           (goal.kind !== "startGoal" || goal.expected !== null);
-        if (
-          invalidGoal ||
-          !settings.admission ||
-          (settings.admission.creating &&
-            !directory.stageDraftSettings(key.sessionId, token, settings.admission.initial ?? {}))
-        )
+        if (invalidGoal || !settings.admission)
           return refuse(invalidGoal ? "新会话不能继续或替换已有目标。" : settings.rejection ?? "会话草稿已失效。");
-      } catch {
+        if (command.bot) bot = botTurn(!!settings.admission.creating);
+        if (settings.admission.creating &&
+            !directory.stageDraftSettings(key.sessionId, token, {
+              ...settings.admission.initial,
+              ...(bot?.model && { model:bot.model }),
+              ...(bot?.effort && { effort:bot.effort }),
+            })) return refuse("会话草稿已失效。");
+      } catch (error) {
+        if (error instanceof BotSelectionError) return refuse(error.message);
         // Registered but never handed to a worker: record that, or it stays unconfirmed.
         return refuse("无法准备这次发送，消息没有发送，请重试。");
       }
@@ -431,6 +491,7 @@ export function createHubSessionInput(
             clientMessageId: key.inputId,
           },
           workerParams: {
+            ...bot,
             workspaceContext,
             ...(grant
               ? { requireExisting: true, requireUnarchived: true, behaviorMode: "quickChatRestricted" }
@@ -445,6 +506,13 @@ export function createHubSessionInput(
             const held = heldInput();
             if (held?.kind !== "existing" || held.token !== token || held.rejection || held.turnId)
               return "会话输入已失效。";
+            if (command.bot?.kind === "reply") {
+              try {
+                if (JSON.stringify(botTurn(false)) !== JSON.stringify(bot)) return "群成员已变化，请重新发送。";
+              } catch {
+                return "群成员已变化，请重新发送。";
+              }
+            }
             const now = prepare();
             if (now.revision !== settings.revision || !current())
               return now.rejection ?? "会话设置或身份已改变，请重新发送。";

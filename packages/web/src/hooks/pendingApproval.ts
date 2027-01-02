@@ -3,6 +3,8 @@ import type { Risk } from "../lib/riskClassify.js";
 /** An approval or question card the phone can answer. */
 export interface PendingApproval {
   requestId: string;
+  /** The lead displaying this prompt. The producer remains sessionId. */
+  relayedBy?: { sessionId: string; teamId: string; projectId: string; hostId: string };
   sessionId?: string;
   connectionId?: string;
   generation?: number;

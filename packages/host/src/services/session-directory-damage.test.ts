@@ -261,6 +261,18 @@ const damages: Record<
     damage: (f) => truncateSync(f.ledger, statSync(f.ledger).size / 2),
     keeps: { host: true, title: true },
   },
+  "a schema page cut off after its header": {
+    damage: (f) => {
+      // Preserve the first leaves and the first byte of the last leaf.
+      // An incomplete leaf must not prevent reading the earlier tables.
+      const root = readFileSync(f.ledger);
+      expect(root[100]).toBe(5);
+      const rightmost = root.readUInt32BE(108);
+      expect(root[(rightmost - 1) * 4096]).toBe(13);
+      truncateSync(f.ledger, (rightmost - 1) * 4096 + 1);
+    },
+    keeps: { host: true, title: true },
+  },
   "no bytes at all": {
     damage: (f) => truncateSync(f.ledger, 0),
     keeps: { host: false, title: false },
@@ -904,4 +916,55 @@ test("an unreadable settings row cannot widen a Session while its neighbours sti
   const reopened = f.host();
   await reopened.service.reconcile();
   expect(await choices(reopened)).toEqual(expected);
+});
+
+test("recovery can restore a group but cannot reissue a deleted Bot address", async () => {
+  const f = fixture();
+  const before = f.host();
+  f.create(before, "lead", { proven: false, registered: false });
+  const lead = f.manager.readSessionState("lead")!;
+  const teamId = "team.example";
+  f.manager.saveStateOrUpdateFields(lead, {
+    workspaceProfile: "manager",
+    sessionMessagePlan: {
+      teamId,
+      members: ["writer"],
+      group: {
+        name: "编辑部",
+        roster: [
+          { profileName: "manager", label: "编辑" },
+          { profileName: "writer", label: "作者" },
+        ],
+      },
+    },
+  });
+  expect(
+    before.directory.register({
+      sessionId: "lead",
+      projectId,
+      createdAt: lead.startedAt,
+      source: { origin: "desktop", runtime: "native" },
+    }),
+  ).toBe(true);
+  await before.service.reconcile();
+  const issued = (host: typeof before) =>
+    host.directory.directory.issuedBotMember(projectId, rootId, "writer");
+  expect(issued(before)).toMatchObject({ profile: "writer" });
+  f.create(before, "writer");
+  await before.directory.deleteSession("writer", async () => {
+    rmSync(join(f.sessions, "writer"), { recursive: true, force: true });
+  });
+  expect(issued(before)).toBeUndefined();
+  before.close();
+
+  // The lead still has its original plan but the registration record is gone.
+  rmSync(f.ledger);
+  const after = f.host();
+  await after.service.reconcile();
+  expect(await after.ids()).toEqual(["lead"]);
+  expect(issued(after)).toBeUndefined();
+  after.close();
+  const later = f.host();
+  await later.service.reconcile();
+  expect(issued(later)).toBeUndefined();
 });

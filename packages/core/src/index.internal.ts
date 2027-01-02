@@ -52,6 +52,7 @@ export {
 } from "./session/output-coverage-state.js";
 
 export {
+  nativeProfileModel,
   unavailableDirectoryModels,
   configuredTextModelSnapshot,
   readConfiguredTextModelSource,

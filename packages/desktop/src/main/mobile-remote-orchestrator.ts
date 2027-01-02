@@ -137,6 +137,7 @@ export interface MobileRemoteOrchestratorDeps {
   admitRun?: import("./run-admission-client.js").AdmitRun;
   uploads: MobileUploadService;
   pendingApprovals: MobileApprovalAccess;
+  verifyRelay?: OrchestratorCtx["verifyRelay"];
   /** Desktop's local log of the decisions people make on a phone. */
   approvalLog: OrchestratorCtx["approvalLog"];
   roomManager?: RoomManager;
@@ -690,6 +691,7 @@ export class MobileRemoteOrchestrator {
       roomManager: this.deps.roomManager,
       approvalBridge: this.deps.approvalBridge,
       pendingApprovals: this.deps.pendingApprovals,
+      verifyRelay: this.deps.verifyRelay,
       approvalLog: this.deps.approvalLog,
       getBridge: () => this.deps.getBridge(),
       mobileSessionCwds: this.mobileSessionCwds,

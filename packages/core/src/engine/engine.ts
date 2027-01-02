@@ -43,7 +43,7 @@ import { createRunBatchAuthority } from "../operations/run-batch-authority.js";
 import { createSessionOperationController } from "../operations/controller.js";
 import { CapabilityResolver } from "../operations/resolver.js";
 import { buildWrappedOnStream, createRunOutputJournalPolicy } from "./run-stream.js";
-import { createTurnOutcomeTracker, parkWakeOnRunningWork } from "./turn-outcome.js";
+import { createTurnOutcomeTracker, parkWakeOnRunningWork, withRunTrigger } from "./turn-outcome.js";
 import { createRunTiming } from "../session/stream-timing.js";
 import { ToolRegistry } from "../tool-system/registry.js";
 import { readLastTodoSnapshot } from "../tool-system/builtin/task.js";
@@ -63,7 +63,7 @@ import { asyncAgentRegistry, type LiveChildState } from "../tool-system/builtin/
 import { skillToolDef } from "../tool-system/builtin/skill.js";
 import { hasWakeBearingWork } from "../tool-system/builtin/background-work.js";
 import { backgroundShellManager } from "../runtime/background-shell.js";
-import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
+import { notificationQueue, type NotificationEnvelope } from "../tool-system/builtin/agent-notifications.js";
 import { HookRegistry } from "../hooks/registry.js";
 import type { HookEventName, HookResult } from "../hooks/events.js";
 import type { HookHandler } from "../hooks/registry.js";
@@ -105,8 +105,8 @@ import {
   type GoalTerminalSaveOutcome,
 } from "../session/session-manager.js";
 import type { SessionMessageRouter } from "../session/session-message.js";
+import { RunSessionMessages } from "./run-session-messages.js";
 import {
-  createAuthorizedSessionMessageService,
   migrateOwnedSessionMainRoot,
   releaseOwnedSessionWorkspace,
   resolveSyntheticRunWorkspace,
@@ -330,6 +330,7 @@ export class Engine {
   private sessionManager: SessionManager;
   private requestSigner?: ModelRequestSigner;
   private sessionMessageRouter: SessionMessageRouter | undefined;
+  private readonly runMessages = new RunSessionMessages();
   private mcpManager: MCPManager | undefined;
   private modelPool: ModelPool;
   /**
@@ -1136,7 +1137,7 @@ export class Engine {
    * external triggers) can call it. A run accepts messages from the moment it
    * owns its Session, before its tools are connected. If none is active for this
    * session, reject without queueing so the host can downgrade to a normal run
-   * immediately. No-op on blank text.
+   * immediately. Team runs accept only an answer bound to this run.
    *
    * A run that ends without reading a message publishes `steer_undelivered`
    * and never carries it into the next one.
@@ -1152,8 +1153,9 @@ export class Engine {
     id = "",
     clientMessageId?: string,
     attachments?: InputAttachmentMeta[],
+    source?: "input" | "answer",
   ): EnqueueSteerResult {
-    return this.steering.enqueue(sessionId, text, id, clientMessageId, attachments);
+    return this.steering.enqueue(sessionId, text, id, clientMessageId, attachments, source);
   }
 
   /**
@@ -1583,6 +1585,7 @@ export class Engine {
         event = runTiming.prepareEvent(display(event));
         event = this.goalControl.meter?.decorate(event) ?? event;
         event = turnOutcome?.prepareEvent(event, modelStop) ?? event;
+        event = withRunTrigger(event, options.trigger);
         if (event.type === "session_started") startAnnounced = true;
         return event.type === "session_started"
           ? { ...event, runId, previousRunId, clientMessageId }
@@ -1717,9 +1720,12 @@ export class Engine {
       committedAnchor: structuredClone(session.state.contextUsageAnchor),
       finalized: false,
     };
-    // Connecting tools can take a while; what the user adds meanwhile is this run's.
     if (this.config.isSubAgent !== true)
-      this.steering.open(session.state.sessionId, (id) => session.transcript.hasClientMessageId(id));
+      this.steering.open(
+        session.state.sessionId,
+        (id) => session.transcript.hasClientMessageId(id),
+        !!(session.state.sessionMessagePlan || options?.sessionMessagePlan || options?.teamAssignment),
+      );
     const failClaimedRun = createRunFailureHandler({
       session,
       options,
@@ -2398,22 +2404,11 @@ export class Engine {
       session.state.kind === "work" &&
       !isEphemeralSessionState(session.state)
     ) {
-      this.attachSessionMessageService(toolCtx, session, options);
+      toolCtx.sessionMessages = this.runMessages.forTurn(
+        this.sessionManager, this.sessionMessageRouter, session.state, options,
+        () => toolCtx.runYield?.request("background_notification"),
+      );
     }
-  }
-
-  /** Attach a closed-set, host-routed Session message sender to this run. */
-  private attachSessionMessageService(
-    toolCtx: ToolContext,
-    session: SessionBundle,
-    options: EngineRunOptions | undefined,
-  ): void {
-    toolCtx.sessionMessages = createAuthorizedSessionMessageService({
-      sessionManager: this.sessionManager,
-      router: this.sessionMessageRouter,
-      sourceSessionId: session.state.sessionId,
-      rawTargets: options?.sessionMessageTargets,
-    });
   }
 
   /**
@@ -3096,7 +3091,7 @@ export class Engine {
     // only — sub-agents don't carry user-clearable persistent goals.
     if (this.config.isSubAgent !== true) {
       this.activeRunSession = session;
-      if (!options?.signal?.aborted) options?.onSteerReady?.();
+      if (this.steering.acceptsFollowUps && !options?.signal?.aborted) options?.onSteerReady?.();
     }
 
     const applyGoalTermination = createGoalTerminationApplier({
@@ -3321,9 +3316,7 @@ export class Engine {
         workspaceProfile: runWorkspaceProfile,
         sourceSettingsScope: toolCtx.settingsScope,
         isSourceProfileCurrent: toolCtx.isSourceProfileCurrent,
-        // Read from the Session's own persisted state, so every turn — not just
-        // the first — carries the standing brief.
-        sessionBrief: session.state.sessionBrief,
+        sessionBrief: this.runMessages.briefForTurn(session.state, options, !!toolCtx.sessionMessages),
         sessionStartedAt: session.state.startedAt,
         profileMemoryDir,
         instructionCompatFileNames: compatFileNamesFrom(this.config.instructions),
@@ -3933,6 +3926,10 @@ export class Engine {
 
   getHookRegistry(): HookRegistry {
     return this.hooks;
+  }
+
+  waitingForTeamReports(state: SessionState, items: readonly NotificationEnvelope[]) {
+    return this.runMessages.waitingForReports(state, items);
   }
 
   getSessionManager(): SessionManager {

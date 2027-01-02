@@ -1,4 +1,8 @@
+import { botDirectoryMethod } from "../session/bot-conversation.js";
+export * from "../session/bot-conversation.js";
+export { validSessionMessagePlan } from "../session/validate-message-plan.js";
 import { z } from "zod";
+import { sessionIdSchema } from "../session/session-id-schema.js";
 import { sessionItemLimits } from "../session/item-fold/limits.js";
 import { utf8Length } from "../session/item-fold/utf8.js";
 import { createResponse, ErrorCodes, type RpcRequest } from "./types.js";
@@ -119,6 +123,7 @@ export type MobileHostReadMethod =
   | "initialize"
   | "session-v2/projects/list"
   | SessionInputMethod
+  | "session-v2/sessions/bots"
   | "session-v2/sessions/resolveWriter"
   | "session-v2/sessions/queue"
   | "session-v2/sessions/inputCapabilities"
@@ -167,7 +172,7 @@ export type MobileSessionReadReply =
   | { error: { code: number; message: string; data?: unknown } };
 
 const id = z.string().min(1).max(256);
-const sessionId = z.string().regex(/^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/);
+const sessionId = sessionIdSchema();
 const revision = z.number().int().nonnegative();
 const scope = { hostId: id, projectId: id, sessionId };
 export const mobileWorkspaceFile = z.strictObject({
@@ -334,6 +339,7 @@ export function encodeSessionInputIntent({
 // Additional commands are probed after initialize. Older v3 peers strictly
 // validate both halves of the handshake, including the read method enum.
 const inputExtensions = [
+  "session-v2/sessions/bots",
   "session-v2/sessions/resolveWriter",
   "session-v2/sessions/queue",
   "session-v2/sessions/runtimeCapabilities",
@@ -404,6 +410,9 @@ const runtimeCapabilities = z.strictObject({
   effort: z.boolean(),
   compact: z.boolean(),
   handoff: z.boolean(),
+  // Opt in because existing clients validate the exact shape of this reply.
+  // Describes the runtime tool, never permission to contact a specific Session.
+  sessionMessages: z.boolean().optional(),
 });
 // Queue commands share directory authority but do not expand the old hello enum.
 const queueItem = {
@@ -550,6 +559,7 @@ export const sessionV3 = {
       }),
     }),
   },
+  "session-v2/sessions/bots": botDirectoryMethod(id, sessionId),
   "session-v2/sessions/inputCapabilities": {
     params: z.strictObject({ hostId: id }),
     result: z.strictObject({
@@ -648,6 +658,7 @@ export const sessionV3 = {
     params: z.strictObject({
       hostId: id,
       model: z.string().min(1).max(512).nullable(),
+      includeSessionMessages: z.literal(true).optional(),
       target: z.union([
         z.strictObject({ sessionId: id }),
         z.strictObject({ projectId: id }),
@@ -812,6 +823,7 @@ export class SessionNegotiation {
 
   methodAvailable(method: string): method is SessionHostMethod {
     if (!this.selected) return false;
+    if (method === "session-v2/sessions/bots") return !!this.readGrant(method);
     if (method === "session-v2/sessions/queue" || method === "session-v2/sessions/resolveWriter")
       return !!this.readGrant(method);
     return this.reads.has(method) || inputCommands.some((name) => name === method);
@@ -819,6 +831,7 @@ export class SessionNegotiation {
 
   /** Continuous reads keep their grants. Each new hello retires session watches. */
   readGrant(method: string) {
+    if (method === "session-v2/sessions/bots") return this.reads.get("session-v2/sessions/list");
     return this.reads.get(
       method === "session-v2/sessions/queue" || method === "session-v2/sessions/resolveWriter"
         ? "session-v2/sessions/updateSettings"
@@ -894,3 +907,7 @@ export function sessionV3JsonSchema() {
     { reused: "ref" },
   );
 }
+export * from "../session/digital-human-team.js";
+export * from "../session/digital-human-team-briefing.js";
+export * from "../session/team-mentions.js";
+export * from "../session/team-receipts.js";

@@ -1,4 +1,6 @@
 import React from "react";
+import { BotBubble } from "./BotWorkspace.js";
+import type { BotTranscript } from "../src/lib/botChats.js";
 import { HubItemView, type HubItemContext } from "./HubItemView.js";
 import { stepsLine, turnLine } from "../src/session/client.js";
 import type { HubSessionRow } from "./hub-session/rows.js";
@@ -138,12 +140,14 @@ function Changes({
 /** Renders the controlled v3 feed as given; it keeps no history of its own. */
 export function HubSessionTranscript({
   feed,
+  bot,
   rows,
   scope,
   web,
   onOpenFile,
 }: {
   feed: HubSessionFeed;
+  bot?: BotTranscript;
   /** The windowed rows of `hubSessionRows(feed)`. */
   rows: readonly HubSessionRow[];
   /** Workspace and conversation; any change remounts every row and drops late replies. */
@@ -192,9 +196,23 @@ export function HubSessionTranscript({
         const key = `${generation}:${row.id}`;
         switch (row.kind) {
           case "item":
+            if (row.incoming)
+              return (
+                <React.Fragment key={key}>
+                  <small className="incoming-task">{t("incomingTask")}</small>
+                  <HubItemView item={row.item} context={context} />
+                </React.Fragment>
+              );
+            if (bot)
+              return (
+                <BotBubble key={key} item={row.item} chat={bot}>
+                  <HubItemView item={row.item} context={context} />
+                </BotBubble>
+              );
             return <HubItemView key={key} item={row.item} context={context} />;
           case "steps":
           case "changes": {
+            if (bot?.activityHidden) return null;
             const View = row.kind === "steps" ? Steps : Changes;
             return (
               <View
@@ -225,6 +243,12 @@ export function HubSessionTranscript({
               </div>
             );
           case "status":
+            if (bot)
+              return row.state === "interrupted" ? (
+                <div key={key} className="msg info">
+                  {t("interrupted")}
+                </div>
+              ) : null;
             return (
               <div key={key} className="msg info turn-line" data-turn-model={row.turn.model?.id}>
                 {turnLine(row.turn, row.state, t)}

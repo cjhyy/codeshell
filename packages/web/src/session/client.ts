@@ -22,6 +22,7 @@ export {
   type ClientOptions,
   type SessionState,
   missingReplies,
+  teamMessagePreview,
   turnLine,
   turnState,
   type TurnState,

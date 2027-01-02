@@ -43,6 +43,7 @@ import { BranchPicker } from "./chat/BranchPicker";
 import { useComposerCaretRestore } from "./chat/useComposerCaretRestore";
 import { AskUserMessageView } from "./messages/AskUserMessageView";
 import { ApprovalCard } from "./approvals/ApprovalCard";
+import type { QuestionDrafts } from "./app/useQuestionDrafts";
 import { BrowserTakeoverCard } from "./tool-cards/BrowserTakeoverCard";
 import type { PendingBrowserTakeover } from "../shared/pending-notices";
 import type { ApproveChoice, ApprovePathScope } from "./approvals/approvalDecision";
@@ -68,7 +69,6 @@ import {
   encodeAttachmentsForWire,
   inlineImagePreview,
   filesFromClipboard,
-  CODESHELL_PATH_DND_MIME,
   sha256FromDataUrl,
   type ImageAttachment,
 } from "./chat/attachments";
@@ -103,6 +103,14 @@ import { useToast } from "./ui/ToastProvider";
 import { encodeAnchorsForWire, type Anchor } from "./chat/anchors";
 import { pageAttribution } from "./browser/markerEcho";
 import { useT } from "./i18n/I18nProvider";
+import { useComposerHeight, useComposerLayout } from "./chat/useComposerLayout";
+import { useChatDrop } from "./chat/useChatDrop";
+import { BotChatContext } from "./digital-humans/botChatContext";
+import { useTeamChat } from "./digital-humans/teamChat";
+import { insertTeamText } from "./digital-humans/teamPresentation";
+import { TeamRecipients } from "./digital-humans/TeamRecipients";
+import { completeTeamMember, previewTeamRecipients } from "./digital-humans/teamMentions";
+import { TeamMentionPicker } from "./digital-humans/TeamMentionPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -246,6 +254,8 @@ interface Props {
   onBeginAttachmentSelection?: () => AttachmentSelection | null;
   /** Provider-agnostic image clarity; drives renderer-side downscale before send. */
   imageDetail?: ImageDetail;
+  leadRequests?: React.ReactNode;
+  questionDrafts?: QuestionDrafts;
   pendingApproval?: ApprovalRequestEnvelope | null;
   browserTakeovers?: readonly PendingBrowserTakeover[];
   approvalEpoch?: number;
@@ -272,6 +282,8 @@ interface Props {
   onDeleteGoal?: () => void;
   modelOptions: ModelOption[];
   onModelPickerOpenChange?: (open: boolean) => void;
+  /** Recover a blocked chat in the existing Session controls without changing its settings. */
+  onShowSessionMode?: () => void;
   sessionModelError?: string;
   selectedExternalModel?: ModelOption;
   runtimeCapabilities?: SessionRuntimeCapabilities | null;
@@ -332,12 +344,6 @@ interface Props {
   onClearAnchors?: () => void;
 }
 
-const MAX_TEXTAREA_PX = 200;
-// One-line floor for the auto-size. A mid-layout measurement (dock reflow on
-// session switch) can report scrollHeight ~0; flooring here stops the box from
-// collapsing to a sliver. Matches the textarea's CSS min-h backstop.
-const MIN_TEXTAREA_PX = 36;
-
 const EMPTY_PLUGIN_COMMANDS: PluginCommandDescriptor[] = [];
 
 export function ChatView({
@@ -387,6 +393,8 @@ export function ChatView({
   onPrepareAttachmentSession,
   onBeginAttachmentSelection,
   imageDetail,
+  leadRequests,
+  questionDrafts,
   pendingApproval,
   browserTakeovers,
   approvalEpoch = 0,
@@ -403,8 +411,9 @@ export function ChatView({
   onDeleteGoal,
   modelOptions,
   onModelPickerOpenChange,
+  onShowSessionMode,
   activeModelKey,
-  sessionModelError,
+  sessionModelError: modelError,
   selectedExternalModel,
   runtimeCapabilities,
   onModelChange,
@@ -495,7 +504,6 @@ export function ChatView({
   > = (next) => updateMetadataField("mentionReferences", next);
   const setLocalFilePaths: React.Dispatch<React.SetStateAction<string[]>> = (next) =>
     updateMetadataField("localFilePaths", next);
-  const [dragOver, setDragOver] = useState(false);
   const [contextSelectionOpen, setContextSelectionOpen] = useState(false);
   // Lightbox for staged attachment thumbnails.
   const previews = useMemo(
@@ -612,23 +620,6 @@ export function ChatView({
     );
     return { clientMessageId, bucket: targetBucket };
   };
-
-  // A native file drag can leave the BrowserWindow and finish in another app.
-  // Electron does not guarantee that the original element receives a drop or
-  // dragend in that case, so never let the full-screen drop affordance survive
-  // a window blur. dragend/drop cover drags that originate or finish here.
-  useEffect(() => {
-    if (!dragOver) return;
-    const clearDragOver = (): void => setDragOver(false);
-    window.addEventListener("blur", clearDragOver);
-    window.addEventListener("dragend", clearDragOver);
-    window.addEventListener("drop", clearDragOver);
-    return () => {
-      window.removeEventListener("blur", clearDragOver);
-      window.removeEventListener("dragend", clearDragOver);
-      window.removeEventListener("drop", clearDragOver);
-    };
-  }, [dragOver]);
 
   // ─── Voice input (听写) ───────────────────────────────────────────────
   // Record the mic → transcribe via core (window.codeshell.transcribeAudio) →
@@ -824,10 +815,10 @@ export function ChatView({
   // @-mention state. `mention` is non-null while the caret sits inside
   // an @-token (no whitespace between the `@` and caret); `start` marks
   // the position of the `@` itself, `query` is everything typed after it.
-  // `selected` is the index into the popover's flat item list and is
-  // clamped by `mentionItems` (the popover bubbles its list back up).
-  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
-  const [mentionItems, setMentionItems] = useState<MentionItem[]>([]);
+  // The popover publishes the visible choices and clamps the keyboard
+  // selection in the same commit, including when an async search returns.
+  const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
+  const mentionChoices = useRef<MentionItem[]>([]);
   const [mentionSelected, setMentionSelected] = useState(0);
   const [slash, setSlash] = useState<{ query: string } | null>(null);
   const [slashSelected, setSlashSelected] = useState(0);
@@ -968,45 +959,7 @@ export function ChatView({
     liveDraftStash.current = "";
   }, [activeProjectId, variant, localRuntime]);
 
-  // Auto-size the composer to its content by measuring scrollHeight. The catch:
-  // scrollHeight is only right once the textarea is actually laid out at its
-  // final width. When the right dock opens/closes or the user switches sessions,
-  // the width reflows — and a measurement taken mid-reflow reads ~0 and collapses
-  // the box. Earlier attempts (re-running on `draft` / `engineSessionId`) failed
-  // because they re-measured at a moment the layout was STILL unstable.
-  //
-  // The fix is to re-measure when the layout actually settles, not when we guess
-  // it might have. A ResizeObserver on the textarea fires whenever its box size
-  // changes — dock toggle, session-switch reflow, window resize — so the height
-  // is recomputed against the real, settled width every time. The clamp keeps it
-  // between one line and the max; the CSS `min-h-*` is a static backstop for the
-  // instant before the observer's first callback.
-  // Auto-size the composer to its content. The earlier "collapse" wasn't here —
-  // the textarea always measured fine (36px); the composer BLOCK was being
-  // flex-shrunk by the message stream (see the `shrink-0` on its wrapper). This
-  // just grows the textarea with content, capped at MAX.
-  const measureComposer = useCallback(() => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    ta.style.height = "auto";
-    ta.style.height = Math.min(Math.max(ta.scrollHeight, MIN_TEXTAREA_PX), MAX_TEXTAREA_PX) + "px";
-  }, []);
-
-  // Re-measure on content change (typing/clearing doesn't always change the
-  // box's outer size, so the observer alone wouldn't catch it).
-  useLayoutEffect(() => {
-    measureComposer();
-  }, [draft, measureComposer]);
-
-  // Re-measure on any layout change to the textarea's own box (dock open/close,
-  // session-switch reflow, window resize). Mounts once; observes the element.
-  useLayoutEffect(() => {
-    const ta = textareaRef.current;
-    if (!ta || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => measureComposer());
-    ro.observe(ta);
-    return () => ro.disconnect();
-  }, [measureComposer]);
+  useComposerHeight(textareaRef, draft);
 
   // Compaction holds delivery for this conversation while its composer stays editable.
   // A damaged history fences delivery while preserving the editable draft.
@@ -1030,6 +983,37 @@ export function ChatView({
   const [failedGoalReply, setFailedGoalReply] = useState<string | null>(null);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
+  const teamContext = useTeamChat();
+  const teamChat = variant === "main" ? teamContext : null;
+  const recipients = previewTeamRecipients(teamChat, draft);
+  const botContext = React.useContext(BotChatContext);
+  const bot = variant === "main" ? botContext : null;
+  const inBotMode = !!bot;
+  React.useLayoutEffect(() => {
+    // A mode change keeps the field mounted. Never carry an open file
+    // search or its keyboard selection over into the group picker.
+    setMention(null);
+    mentionChoices.current = [];
+    setMentionSelected(0);
+  }, [inBotMode]);
+  const sessionModelError = modelError ?? (teamChat?.dispatchUnavailable && teamChat.team.steps
+    ? t("digitalHumans.chat.workflowModel")
+    : undefined);
+  const botPlaceholder = bot && t(
+    teamChat?.active.lead
+      ? teamChat.team.leadOnly
+        ? "digitalHumans.bot.leadHint"
+        : teamChat.canMention && teamChat.recipients.length
+          ? "digitalHumans.bot.mentionHint"
+          : "digitalHumans.bot.groupHint"
+      : "digitalHumans.bot.messageHint",
+  );
+  const teamPlaceholder = teamChat && t(
+    !teamChat.active.lead ? "digitalHumans.chat.privateInput"
+      : teamChat.canMention && teamChat.recipients.length ? "digitalHumans.chat.groupInput"
+        : "digitalHumans.chat.leadInput",
+    { name: teamChat.active.label },
+  );
   const placeholder = expandingPluginCommand
     ? t("chat.composer.placeholderExpandingCommand")
     : compacting
@@ -1037,14 +1021,17 @@ export function ChatView({
       : goalQuestionOpen && (!busy || !goalQuestion?.parked)
         ? t("chat.goal.replyPlaceholder")
         : busy
-          ? t("chat.composer.placeholderBusy")
-          : t(
+          ? t(bot ? "digitalHumans.bot.followUpHint" : "chat.composer.placeholderBusy")
+          : botPlaceholder ??
+            teamPlaceholder ??
+            t(
               variant === "quickChat"
                 ? "panels.quickChat.placeholder"
                 : "chat.composer.placeholderIdle",
             );
 
   const closeMention = (): void => {
+    mentionChoices.current = [];
     setMention(null);
     setMentionSelected(0);
   };
@@ -1054,11 +1041,41 @@ export function ChatView({
     setSlashSelected(0);
   };
 
+  const editRecipients = (next: string) => {
+    if (isComposing || inputDisabled || textareaRef.current?.value !== draft) return;
+    if (onBeginAttachmentSelection && !onBeginAttachmentSelection()?.isCurrent()) return;
+    setDraft(next);
+    closeMention();
+    closeSlash();
+    restoreCaret(next.length, next);
+  };
+
+  // The actual composer owns its caret, draft and metadata. A participant
+  // action cannot target a hidden composer or create/send a second input.
+  useLayoutEffect(() => {
+    if (!teamChat?.active.lead || contextSelectionOpen || locked || expandingPluginCommand) return;
+    const { composer } = teamChat;
+    composer.current = (insert) => {
+      const field = textareaRef.current;
+      if (!field || field.disabled || field.value !== draft || isComposing) return;
+      if (onBeginAttachmentSelection && !onBeginAttachmentSelection()?.isCurrent()) return;
+      const position = "prompt" in insert ? draft.length : field.selectionEnd;
+      const next = insertTeamText(draft, position, position, insert);
+      setDraft(next.text);
+      closeMention();
+      closeSlash();
+      restoreCaret(next.caret, next.text);
+    };
+    return () => { composer.current = null; };
+  });
+
   const updateInlinePickers = (value: string, caret: number): void => {
-    const nextMention = localRuntime ? detectMention(value, caret) : null;
+    const nextMention = !localRuntime ? null : bot
+      ? completeTeamMember(teamChat, value, caret)
+      : detectMention(value, caret);
     if (nextMention) {
       if (!mention || mention.query !== nextMention.query) setMentionSelected(0);
-      setMention(nextMention);
+      setMention({ start: nextMention.start, end: caret, query: nextMention.query });
       if (slash) closeSlash();
       return;
     }
@@ -1127,6 +1144,35 @@ export function ChatView({
     if (onBeginAttachmentSelection && !selection?.isCurrent()) return;
     const ta = textareaRef.current;
     const caret = ta?.selectionStart ?? draft.length;
+    if (item.kind === "member") {
+      const actor = teamChat?.canMention &&
+        teamChat.recipients.find((m) => m.sessionId === item.member.sessionId);
+      if (!actor || !ta || ta.value !== draft) return closeMention();
+      // The picker owns the query range. Restoring textarea focus can move
+      // the native caret (even to 0) between displaying and accepting a row.
+      const { end } = mention;
+      if (bot) {
+        const current = completeTeamMember(teamChat, draft, end);
+        const edit = current?.start === mention.start && current.query === mention.query
+          ? current.pick(actor.profileName)
+          : undefined;
+        closeMention();
+        if (edit) {
+          setDraft(edit.text);
+          restoreCaret(edit.at, edit.text);
+        }
+        return;
+      }
+      if (draft.slice(mention.start, end) !== "@" + mention.query) return closeMention();
+      const next = insertTeamText(draft, mention.start, end, {
+        mention: actor.label,
+      });
+      setDraft(next.text);
+      closeMention();
+      restoreCaret(next.caret, next.text);
+      return;
+    }
+    if (bot) return closeMention();
     const before = draft.slice(0, mention.start);
     const after = draft.slice(caret);
     const insertion =
@@ -1244,7 +1290,7 @@ export function ChatView({
   };
 
   const submit = (): void => {
-    if (inputDisabled) return;
+    if (inputDisabled || recipients?.blocked) return;
     if (sessionModelError || externalPolicyError) return;
     if (commandRequest && commandResult?.request !== commandRequest) {
       pendingSlashSubmit.current = { owner: draftOwner, draft };
@@ -1650,6 +1696,7 @@ export function ChatView({
         closeMention();
         return;
       }
+      const mentionItems = mentionChoices.current;
       if (mentionItems.length > 0) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -1734,9 +1781,6 @@ export function ChatView({
     if (response?.error) throw new Error(response.error.message ?? "keep waiting failed");
   }, []);
   const previousQuestion = useRef<string | null>(null);
-  const stickyQuestionRef = useRef<HTMLDivElement>(null);
-  const questionDockRef = useRef<HTMLDivElement>(null);
-  const questionComposerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const hadQuestion = previousQuestion.current !== null;
@@ -1883,134 +1927,62 @@ export function ChatView({
   const hasQuestions = !!openAsk || openAsyncAsks.length > 0 || !!handoffs?.length;
   const hasPendingApproval = !!pendingApproval && !!onApprovalDecide;
   const hasPendingInteraction = hasQuestions || hasPendingApproval;
-  useLayoutEffect(() => {
-    if (!hasQuestions || contextSelectionOpen) return;
-    const pane = questionComposerRef.current?.closest<HTMLElement>("[data-chat-variant]");
-    if (!pane) return;
-    // Bound the question body by its actual pane, including short side docks.
-    // This changes a CSS limit only; it never resizes or focuses the textarea.
-    const measure = () => pane.style.setProperty("--cs-chat-pane-height", `${pane.clientHeight}px`);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(pane);
-    return () => observer.disconnect();
-  }, [hasQuestions, contextSelectionOpen, variant, isNewChat]);
-  useEffect(() => {
-    if (
-      (!hasPendingInteraction && variant !== "main") ||
-      contextSelectionOpen ||
-      typeof ResizeObserver === "undefined"
-    )
-      return;
-    const newChatScroller =
-      questionComposerRef.current?.closest<HTMLDivElement>(".cs-new-chat") ?? null;
-    const scrollers = [
-      stickyQuestionRef.current,
-      questionDockRef.current,
-      questionComposerRef.current?.querySelector<HTMLDivElement>(".cs-chat-composer"),
-      questionComposerRef.current,
-      newChatScroller,
-    ].filter((element): element is HTMLDivElement => element !== null);
-    const ensureFocusedVisible = (): void => {
-      const focused = document.activeElement;
-      if (!(focused instanceof HTMLElement)) return;
-      // New chats nest the composer inside the welcome scroller. Align the
-      // focused control from the inner scroller out so neither clips it.
-      for (const scroller of scrollers) {
-        if (!scroller.contains(focused)) continue;
-        const bounds = scroller.getBoundingClientRect();
-        const target = focused.getBoundingClientRect();
-        if (bounds.height <= 0) continue;
-        // A long textarea may fill the entire visible slice. Keep that slice;
-        // smaller controls need to remain fully visible after a dock resize.
-        if (
-          target.height > bounds.height &&
-          target.top < bounds.bottom &&
-          target.bottom > bounds.top
-        )
-          continue;
-        if (target.top < bounds.top) scroller.scrollTop += target.top - bounds.top;
-        else if (target.bottom > bounds.bottom) scroller.scrollTop += target.bottom - bounds.bottom;
-      }
-    };
-    const observer = new ResizeObserver(ensureFocusedVisible);
-    scrollers.forEach((element) => {
-      observer.observe(element);
-      // Portaled menus may restore focus after the resize observer has run.
-      element.addEventListener("focusin", ensureFocusedVisible);
-    });
-    // Queue or draft growth can move a focused action without changing the
-    // already bounded scroller's size. Observe its content as well.
-    const composer = questionComposerRef.current?.querySelector(".cs-chat-composer");
-    if (composer) observer.observe(composer);
-    ensureFocusedVisible();
-    return () => {
-      observer.disconnect();
-      scrollers.forEach((element) => element.removeEventListener("focusin", ensureFocusedVisible));
-    };
-  }, [
-    hasPendingInteraction,
-    openAsk?.requestId,
+  const { stickyQuestionRef, questionDockRef, questionComposerRef } = useComposerLayout({
+    hasQuestions, contextSelectionOpen, variant, isNewChat, hasPendingInteraction,
+    questionId: openAsk?.requestId,
     showStickyApproval,
-    pendingApproval?.requestId,
-    contextSelectionOpen,
-    variant,
-    isNewChat,
-    queuedInputItems.length,
-  ]);
+    approvalId: pendingApproval?.requestId,
+    queuedCount: queuedInputItems.length,
+  });
+  const { dragOver, onChatDragEnter, onChatDragOver, onChatDragLeave, onChatDrop } = useChatDrop({
+    composerDisabled, localRuntime, attachDroppedImagePath, addLocalFilePaths, acceptComposerFiles,
+  });
 
-  // Drop handlers live on the whole chat surface, not just the composer.
-  // Users drag a screenshot into the window expecting it to "land" — having
-  // to aim at a 50px-tall composer is annoying. The composer still gets a
-  // visual highlight via the same `dragOver` state, but the actual catcher
-  // is the chat root. We DON'T pull this up to App because then Sidebar
-  // drops (e.g. dragging a project folder onto the sidebar) would silently
-  // become image attachments.
-  // A drag is acceptable if it's an OS file drop OR an internal file-panel
-  // image drag (carries our custom path MIME — TODO 2.1).
-  const dragHasAcceptable = (dt: DataTransfer | null): boolean => {
-    if (composerDisabled) return false;
-    if (!dt) return false;
-    if (Array.from(dt.items ?? []).some((it) => it.kind === "file")) return true;
-    return localRuntime && Array.from(dt.types ?? []).includes(CODESHELL_PATH_DND_MIME);
-  };
-  const onChatDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
-    if (dragHasAcceptable(e.dataTransfer)) {
-      e.preventDefault();
-      setDragOver(true);
-    }
-  };
-  const onChatDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (dragHasAcceptable(e.dataTransfer)) {
-      e.preventDefault();
-    }
-  };
-  const onChatDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-    // Only kill the highlight when the cursor exits the chat surface
-    // entirely — sub-element transitions fire dragleave/dragenter pairs
-    // that we don't want to interpret as "left, then re-entered".
-    const next = e.relatedTarget as Node | null;
-    if (!next || !e.currentTarget.contains(next)) setDragOver(false);
-  };
-  const onChatDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setDragOver(false);
-    // Internal file-panel drag. Image → native image attachment; everything
-    // else → a literal local-path reference, matching desktop/CLI semantics.
-    const draggedPath = e.dataTransfer?.getData(CODESHELL_PATH_DND_MIME);
-    if (draggedPath && localRuntime) {
-      if (classifyPath(draggedPath) === "image") {
-        void attachDroppedImagePath(draggedPath);
-      } else {
-        addLocalFilePaths([draggedPath], "file-panel");
-      }
-      return;
-    }
-    const files = Array.from(e.dataTransfer?.files ?? []);
-    if (files.length === 0) return;
-    void acceptComposerFiles(files, "os-drop");
-  };
+  // Keep the textarea at a stable position across navigation modes. Only
+  // move the attachment and mention buttons ahead of it in the Bot tab order.
+  const attachmentTools = (
+    <>
+      {variant !== "pet" && (localRuntime || onSelectRemoteFiles) && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-8 shrink-0 text-muted-foreground"
+          aria-label={t("chat.composer.addFile")}
+          title={
+            activeSupportsVision
+              ? t("chat.composer.addFileTitle")
+              : t("chat.composer.addFileNoVisionTitle")
+          }
+          onClick={() => fileInputRef.current?.click()}
+          disabled={composerDisabled || busy || expandingPluginCommand}
+        >
+          <Paperclip size={14} />
+        </Button>
+      )}
+      {teamChat?.canMention && teamChat.recipients.length > 0 && !inputDisabled && (
+        <TeamMentionPicker
+          key={JSON.stringify([teamChat.lead.sessionId, ...teamChat.recipients.map((m) => m.sessionId)])}
+          chat={teamChat}
+          selection={recipients}
+          draft={draft}
+          onChange={editRecipients}
+        />
+      )}
+    </>
+  );
+  const hasContent =
+    !!draft.trim() ||
+    attachments.length > 0 ||
+    localFilePaths.length > 0 ||
+    anchors.length > 0 ||
+    remoteFiles.length > 0;
+  const queueFollowUp = !!bot && busy && !!onQueueInput && hasContent;
+  const sendLabel = t(
+    compacting || (queueFollowUp && (!goalQuestionOpen || goalQuestion?.parked))
+      ? "chat.composer.queueAfterCompact"
+      : "chat.composer.send",
+  );
 
   return (
     <div
@@ -2018,6 +1990,7 @@ export function ChatView({
         "relative flex h-full min-w-0 max-w-full flex-col overflow-hidden" +
         (dragOver ? " ring-2 ring-inset ring-primary/40" : "")
       }
+      data-bot-chat={bot ? (teamChat?.active.lead ? "group" : "direct") : undefined}
       data-mode={isNewChat ? "new" : "active"}
       data-chat-variant={variant}
       data-queued-input={queuedInputItems.length > 0 ? "true" : undefined}
@@ -2139,6 +2112,7 @@ export function ChatView({
             smaller on every re-layout (session switch with the dock open),
             collapsing the input row by row. Pinning shrink to 0 keeps it at its
             content height regardless of how tall the stream gets. */}
+        {leadRequests}
         <div
           ref={questionComposerRef}
           className={cn(
@@ -2167,12 +2141,13 @@ export function ChatView({
               {[...(openAsk ? [openAsk] : []), ...openAsyncAsks].map((question) => (
                 <div
                   className="contents"
-                  key={question.requestId}
+                  key={JSON.stringify([sendBucket, question.engineSessionId, question.requestId])}
                   data-question-request={question.requestId}
                 >
                   <AskUserMessageView
                     embedded
                     message={question}
+                    {...questionDrafts?.(sendBucket, question)}
                     onAnswer={answerQuestion}
                     onKeepWaiting={
                       question.engineSessionId && question.source !== "external-runtime"
@@ -2205,6 +2180,16 @@ export function ChatView({
             onResend={onResendQueuedInput}
             onZoom={(items, index) => setZoomed({ items, index })}
           />
+          {bot && goalEnabled && !activeGoal && (
+            <div role="status" className="cs-bot-notice">
+              {t("digitalHumans.bot.nextGoal")}
+              {onShowSessionMode && (
+                <button type="button" onClick={onShowSessionMode}>
+                  {t("digitalHumans.bot.reviewSession")}
+                </button>
+              )}
+            </div>
+          )}
           {variant === "main" && activeGoal && (
             <GoalBar
               key={sendBucket ?? engineSessionId}
@@ -2269,6 +2254,7 @@ export function ChatView({
               (dragOver ? " ring-2 ring-primary/40" : "")
             }
             data-theme-surface={variant === "main" ? "composer" : undefined}
+            data-bot-composer={bot ? (teamChat?.active.lead ? "group" : "direct") : undefined}
           >
             {anchors.length > 0 && (
               <div className="mb-2 flex flex-wrap gap-1.5">
@@ -2326,7 +2312,7 @@ export function ChatView({
                       <span className="truncate text-xs font-medium text-foreground">
                         {localFileBasename(path)}
                       </span>
-                      <span className="truncate text-[10px] text-muted-foreground">{path}</span>
+                      {!bot && <span className="truncate text-[10px] text-muted-foreground">{path}</span>}
                     </div>
                     <Button
                       type="button"
@@ -2424,6 +2410,16 @@ export function ChatView({
             {(sessionModelError || externalPolicyError) && (
               <p role="status" className="mb-2 text-xs text-status-warn">
                 {sessionModelError ?? externalPolicyError}
+                {bot && onShowSessionMode && (
+                  <button className="ml-2 font-medium text-primary" type="button" onClick={onShowSessionMode}>
+                    {t("digitalHumans.bot.reviewSession")}
+                  </button>
+                )}
+              </p>
+            )}
+            {teamChat?.dispatchUnavailable && !sessionModelError && !externalPolicyError && (
+              <p role="status" className="mb-2 text-xs text-status-warn">
+                {t("digitalHumans.chat.delegationModel")}
               </p>
             )}
             {attachmentError && (
@@ -2468,12 +2464,23 @@ export function ChatView({
               </div>
             )}
 
-            <div className="relative">
+            {teamChat?.canMention && !composerDisabled && (
+              <TeamRecipients
+                chat={teamChat}
+                selection={recipients}
+                draft={draft}
+                busy={busy || compacting}
+                onChange={editRecipients}
+              />
+            )}
+            {bot && <div className="cs-bot-tools">{attachmentTools}</div>}
+            <div className={bot ? "relative cs-bot-field" : "relative"}>
               {mention && (
                 <MentionPopover
+                  members={teamChat?.canMention ? teamChat.recipients : undefined}
                   listboxId={suggestionListboxId}
                   anchorRef={textareaRef}
-                  cwd={configurationAvailable ? conversationRoot : null}
+                  cwd={!bot && configurationAvailable ? conversationRoot : null}
                   rootId={configurationAvailable ? conversationRootId : null}
                   configurationTarget={pluginCommandTarget}
                   projectId={activeProjectId}
@@ -2482,7 +2489,7 @@ export function ChatView({
                   selected={mentionSelected}
                   onPick={applyMentionPick}
                   onItemsChange={(items) => {
-                    setMentionItems(items);
+                    mentionChoices.current = items;
                     // Clamp selection if the list shrank under us.
                     setMentionSelected((s) =>
                       items.length === 0 ? 0 : Math.min(s, items.length - 1),
@@ -2616,7 +2623,7 @@ export function ChatView({
                 rows={1}
                 className={cn(
                   "max-h-[200px] w-full resize-none rounded-none border-0 bg-transparent px-2 py-1.5 text-sm leading-relaxed shadow-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-60",
-                  isNewChat && variant === "main"
+                  !bot && isNewChat && variant === "main"
                     ? "min-h-[72px]"
                     : variant === "quickChat"
                       ? "min-h-[60px]"
@@ -2661,63 +2668,53 @@ export function ChatView({
               }}
             />
 
-            <div className="@container/composer-controls mt-1 min-h-8 w-full min-w-0">
+            <div
+              className={
+                bot ? "cs-bot-actions" : "@container/composer-controls mt-1 min-h-8 w-full min-w-0"
+              }
+            >
               <div
                 className={cn(
                   "flex min-w-0 items-center justify-between gap-2",
                   variant === "quickChat" && "flex-wrap",
                 )}
               >
-                <div className="flex min-w-0 items-center gap-1.5">
-                  {variant !== "pet" && (localRuntime || onSelectRemoteFiles) && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 shrink-0 text-muted-foreground"
-                      aria-label={t("chat.composer.addFile")}
-                      title={
-                        activeSupportsVision
-                          ? t("chat.composer.addFileTitle")
-                          : t("chat.composer.addFileNoVisionTitle")
-                      }
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={composerDisabled || busy || expandingPluginCommand}
-                    >
-                      <Paperclip size={14} />
-                    </Button>
-                  )}
-                  {localRuntime && variant === "main" && (
-                    <PermissionPill
-                      value={permissionMode}
-                      availableModes={scoped ? modelPolicy.permissionModes : undefined}
-                      onChange={onPermissionChange}
-                      disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
-                    />
-                  )}
-                  {localRuntime && variant === "main" && (!scoped || runtimeCapabilities === undefined || modelPolicy.supportsGoal) && (
-                    <GoalToggle
-                      enabled={goalEnabled}
-                      onToggle={onGoalToggle}
-                      disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
-                    />
-                  )}
-                  {localRuntime && variant === "main" && engineSessionId && (
-                    <RunPermissionProfileButton
-                      key={engineSessionId}
-                      sessionId={engineSessionId}
-                      busy={busy}
-                    />
-                  )}
-                </div>
+                {!bot && (
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {attachmentTools}
+                    {localRuntime && variant === "main" && (
+                      <PermissionPill
+                        value={permissionMode}
+                        availableModes={scoped ? modelPolicy.permissionModes : undefined}
+                        onChange={onPermissionChange}
+                        disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
+                      />
+                    )}
+                    {localRuntime && variant === "main" && (!scoped || runtimeCapabilities === undefined || modelPolicy.supportsGoal) && (
+                      <GoalToggle
+                        enabled={goalEnabled}
+                        onToggle={onGoalToggle}
+                        disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
+                      />
+                    )}
+                    {localRuntime && variant === "main" && engineSessionId && (
+                      <RunPermissionProfileButton
+                        key={engineSessionId}
+                        sessionId={engineSessionId}
+                        busy={busy}
+                      />
+                    )}
+                  </div>
+                )}
 
                 <div
                   className={cn(
                     "flex min-w-0 items-center justify-end gap-1.5",
                     variant === "quickChat" && "ml-auto",
+                    bot && "cs-bot-buttons",
                   )}
                 >
-                  {variant === "main" && contextTokens !== undefined && (
+                  {!bot && variant === "main" && contextTokens !== undefined && (
                     <div data-composer-control="context-usage">
                       <ContextRing
                         used={contextTokens}
@@ -2732,7 +2729,7 @@ export function ChatView({
                       />
                     </div>
                   )}
-                  {variant !== "quickChat" && (
+                  {!bot && variant !== "quickChat" && (
                     <ModelPill
                       activeKey={activeModelKey}
                       activeLabel={
@@ -2805,7 +2802,8 @@ export function ChatView({
                       )}
                     </Button>
                   )}
-                  {busy &&
+                  {!bot &&
+                    busy &&
                     !goalQuestionOpen &&
                     (draft.trim() ||
                       localFilePaths.length > 0 ||
@@ -2880,31 +2878,28 @@ export function ChatView({
                       <Square size={14} fill="currentColor" />
                     </Button>
                   )}
-                  {!busy && (
+                  {(!busy || queueFollowUp) && (
                     <Button
                       type="button"
                       variant="ghost"
-                      size="icon"
-                      className="size-8 shrink-0 rounded-xl border border-primary/30 bg-primary text-primary-foreground transition-colors duration-150 hover:border-primary hover:bg-primary/90 hover:text-primary-foreground active:scale-95 disabled:scale-100 disabled:border-border disabled:bg-muted disabled:text-muted-foreground/50"
+                      size={bot ? "sm" : "icon"}
+                      className={
+                        bot
+                          ? "cs-bot-send"
+                          : "size-8 shrink-0 rounded-xl border border-primary/30 bg-primary text-primary-foreground transition-colors duration-150 hover:border-primary hover:bg-primary/90 hover:text-primary-foreground active:scale-95 disabled:scale-100 disabled:border-border disabled:bg-muted disabled:text-muted-foreground/50"
+                      }
                       onClick={submit}
                       disabled={
-                        (!draft.trim() &&
-                          attachments.length === 0 &&
-                          localFilePaths.length === 0 &&
-                          anchors.length === 0 &&
-                          remoteFiles.length === 0) ||
-                        composerDisabled ||
+                        !hasContent ||
+                        recipients?.blocked ||
+                        (bot ? inputDisabled || isComposing : composerDisabled) ||
                         Boolean(sessionModelError || externalPolicyError) ||
                         (attachments.length > 0 && !activeSupportsVision)
                       }
-                      aria-label={t(
-                        compacting ? "chat.composer.queueAfterCompact" : "chat.composer.send",
-                      )}
-                      title={t(
-                        compacting ? "chat.composer.queueAfterCompact" : "chat.composer.sendTitle",
-                      )}
+                      aria-label={sendLabel}
+                      title={compacting || queueFollowUp ? sendLabel : t("chat.composer.sendTitle")}
                     >
-                      <ArrowUp size={16} />
+                      {bot ? t("chat.composer.send") : <ArrowUp size={16} />}
                     </Button>
                   )}
                 </div>
@@ -2917,12 +2912,13 @@ export function ChatView({
             )}
           </div>
 
-          {/* Project picker only appears for fresh conversations — once
+          {/* Bot already scopes chats in the project selector above its contacts.
+            Project picker only appears for fresh conversations — once
             the session has any messages, switching project mid-chat
             would be confusing (cwd / context / engine sessionId are
             already tied to the existing project). Use the sidebar to
             jump projects after a session has started. */}
-          {variant === "main" && localRuntime && isNewChat && !engineSessionId && (
+          {!bot && variant === "main" && localRuntime && isNewChat && !engineSessionId && (
             <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
               <ProjectPicker
                 projects={projects}
@@ -2940,7 +2936,7 @@ export function ChatView({
               />
             </div>
           )}
-          {isNewChat && variant === "main" && !engineSessionId && (
+          {isNewChat && variant === "main" && !engineSessionId && !bot && (
             <WelcomeSuggestions
               hasProject={activeProjectId !== null}
               disabled={inputDisabled}

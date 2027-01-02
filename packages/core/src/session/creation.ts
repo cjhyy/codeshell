@@ -16,7 +16,7 @@ import { outputCoverageIncarnation } from "./output-coverage-state.js";
 
 export type SessionCreationProof = {
   id: string;
-  origin: "desktop" | "automation" | "cli-room";
+  origin: "desktop" | "automation" | "cli-room" | "hub";
   runtime: "native" | "codex" | "claude-code" | "acp";
   occurrence?: string;
   ready?: true;

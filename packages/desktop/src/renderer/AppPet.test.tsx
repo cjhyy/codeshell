@@ -53,9 +53,17 @@ describe("App Pet lifecycle boundaries", () => {
   });
 
   test("starts profile-bound project Sessions directly from the Digital Human Center", () => {
-    expect(appSource).toContain("createSession(activeProjectId, title");
-    expect(appSource).toContain("workspaceProfile: profileName");
+    const launchSource = readFileSync(
+      join(rendererRoot, "digital-humans", "useDigitalHumanLaunch.ts"),
+      "utf8",
+    );
+    expect(appSource).toContain("const startDigitalHuman = useDigitalHumanLaunch(");
+    expect(appSource).toContain("onUse={startDigitalHuman}");
+    expect(launchSource).toContain("createSession(activeProjectId, title");
+    expect(launchSource).toContain("workspaceProfile: profileName");
+    expect(launchSource).toContain('profileChoice: { kind: "profile", name: profileName }');
     expect(appSource).not.toContain("petDigitalHumanSelection");
+    expect(launchSource).not.toContain("petDigitalHumanSelection");
   });
 
   test("keeps Pet independent from digital-human identity and team routing", () => {

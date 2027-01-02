@@ -1,3 +1,4 @@
+import type { BotInput } from "@cjhyy/code-shell-core/session-v2";
 import { useEffect, useRef } from "react";
 import { useSessionQueue } from "../../src/hooks/useSessionQueue.js";
 import type { WorkbenchTurnQueue } from "../workbench-types.js";
@@ -19,9 +20,9 @@ interface Options {
   error(message: string, id: string): void;
 }
 
-export function hubInput(task: string, files: readonly { id: string }[], modelTraceSource?: string) {
+export function hubInput(task: string, files: readonly { id: string }[], modelTraceSource?: string, bot?: BotInput) {
   return {
-    task, displayText: task,
+    task, displayText: task, ...(bot && { bot }),
     ...(modelTraceSource && { modelTraceSource }),
     ...(files.length && { uploadIds: files.map(f => f.id) }),
   };
@@ -84,7 +85,7 @@ export function useHubQueue({ link, sessionId, online, busy, active, mounted, dr
     checking,
     hasUnconfirmed: checks.size > 0,
     retryId: (draft: ComposerDraft) => retries.get(draft),
-    enqueue(newKey: string, text: string, modelTraceSource?: string, guideRunId?: string) {
+    enqueue(newKey: string, text: string, modelTraceSource?: string, bot?: BotInput, guideRunId?: string) {
       const hostId = link?.hostId,
         projectId = link?.projectOf(sessionId);
       if (!link || !hostId || !projectId || !active() || queue.state?.sessionId !== sessionId)
@@ -146,7 +147,7 @@ export function useHubQueue({ link, sessionId, online, busy, active, mounted, dr
           sessionId,
           key,
           text,
-          hubInput(text, saved.draft.files, modelTraceSource),
+          hubInput(text, saved.draft.files, modelTraceSource, bot),
           key !== newKey,
           guideRunId,
         )

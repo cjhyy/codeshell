@@ -12,6 +12,7 @@ import { useToast } from "../ui/ToastProvider";
 
 interface Props {
   message: AssistantMessage;
+  author?: React.ReactNode;
   /** Session workspace dir — lets Markdown resolve relative image paths. */
   cwd?: string | null;
   sessionId?: string | null;
@@ -32,6 +33,7 @@ interface Props {
  */
 function AssistantMessageViewImpl({
   message,
+  author,
   cwd,
   sessionId,
   sessionMainRootId,
@@ -54,6 +56,45 @@ function AssistantMessageViewImpl({
     if (!(await copy(plain))) toast({ message: t("msg.copyFailed"), variant: "error" });
   };
 
+  const when = message.done && formatMessageTime(message.doneAt);
+  const actions = message.done && (
+    <div
+      className={
+        author
+          ? "ml-auto flex shrink-0 items-center gap-1 font-normal"
+          : "cs-message-actions mt-1 flex min-h-7 items-center gap-2"
+      }
+    >
+      {when && <span className="text-[11px] tabular-nums text-muted-foreground">{when}</span>}
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className={
+          author
+            ? "size-6 p-0 text-muted-foreground hover:text-foreground"
+            : "inline-flex h-7 items-center gap-1.5 rounded-md px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+        }
+        onClick={onCopy}
+        aria-label={t("msg.assistant.copyAria")}
+        title={author ? t(copied ? "msg.assistant.copied" : "msg.assistant.copy") : undefined}
+      >
+        {copied ? <Check size={author ? 14 : 11} /> : <Copy size={author ? 14 : 11} />}
+        {!author && <span>{copied ? t("msg.assistant.copied") : t("msg.assistant.copy")}</span>}
+      </Button>
+    </div>
+  );
+
+  const response = (
+    <StreamingMarkdown
+      text={message.text}
+      done={message.done}
+      cwd={cwd}
+      sessionId={sessionId}
+      sessionMainRootId={sessionMainRootId}
+      rootStatus={rootStatus}
+    />
+  );
   return (
     <div
       className="group min-w-0 max-w-full px-4 py-2 text-sm"
@@ -62,36 +103,21 @@ function AssistantMessageViewImpl({
       data-message-kind="assistant"
       data-message-state={message.done ? "done" : "streaming"}
     >
-      <StreamingMarkdown
-        text={message.text}
-        done={message.done}
-        cwd={cwd}
-        sessionId={sessionId}
-        sessionMainRootId={sessionMainRootId}
-        rootStatus={rootStatus}
-      />
-      {message.done && (
-        <div className="cs-message-actions mt-1 flex min-h-7 items-center gap-2">
-          {(() => {
-            // Footer shows the absolute answer time (today→time, 昨天,
-            // weekday this week, else full date) — not the process/elapsed
-            // duration, which lives on the turn-process card instead.
-            const when = formatMessageTime(message.doneAt);
-            if (!when) return null;
-            return <span className="text-[11px] tabular-nums text-muted-foreground">{when}</span>;
-          })()}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-            onClick={onCopy}
-            aria-label={t("msg.assistant.copyAria")}
-          >
-            {copied ? <Check size={11} /> : <Copy size={11} />}
-            <span>{copied ? t("msg.assistant.copied") : t("msg.assistant.copy")}</span>
-          </Button>
-        </div>
+      {author ? (
+        <>
+          <div className="mb-1 flex items-center gap-2 text-xs font-semibold">
+            {author}
+            {actions}
+          </div>
+          <div data-actor-response="" className="pl-9">
+            {response}
+          </div>
+        </>
+      ) : (
+        <>
+          {response}
+          {actions}
+        </>
       )}
     </div>
   );

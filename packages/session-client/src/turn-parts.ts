@@ -93,7 +93,8 @@ export function turnParts(
     members = [];
     indexed = undefined;
   };
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
     while (queue[0] && order(queue[0], item) <= 0) {
       close();
       indexed = queue.shift();
@@ -107,12 +108,45 @@ export function turnParts(
       members.push(item);
       continue;
     }
+    if (indexed && index && item.ordinal <= index.through && stepRole(row(item)) === "step")
+      indexed = beforeCard(indexed, items, i, queue[0], index.through);
     close();
     parts.push({ kind: "item", id: item.itemId, item });
   }
   close();
   for (const group of queue) parts.push(stepsPart(undefined, group, [], index!.through));
   return withTodo(parts, todo, todoAt);
+}
+
+// A client can display an operation (e.g. a group dispatch) as a card.
+// The card closes the fold. Remove it and the held steps that will follow
+// in their own fold from the original index, leaving unread work reachable.
+function beforeCard(
+  group: SessionStepGroup,
+  items: readonly SessionItem[],
+  start: number,
+  next: SessionStepGroup | undefined,
+  through: number,
+): SessionStepGroup | undefined {
+  const left = { ...group, byType: { ...group.byType } };
+  for (let i = start; i < items.length; i++) {
+    const item = items[i]!;
+    if (item.ordinal > through || (next && order(next, item) <= 0)) break;
+    const kind = stepRole(row(item));
+    if (kind === "entry") break;
+    if (kind !== "step") continue;
+    if (--left.count <= 0) return;
+    if (item.status === "declined") {
+      if (left.declined) left.declined--;
+    } else {
+      const n = left.byType[item.type] ?? 0;
+      if (n > 1) left.byType[item.type] = n - 1;
+      else delete left.byType[item.type];
+      if (left.failed && item.status === "failed" && stepFact(item) !== "cancelled") left.failed--;
+    }
+    left.open = left.open?.filter((id) => id !== item.itemId);
+  }
+  return left;
 }
 
 function stepsPart(
@@ -185,7 +219,13 @@ function withTodo(parts: TurnPart[], todo: SessionItem | undefined, at: number):
 /** Whether steps of this turn exist that neither its items nor its index place. */
 export function unplacedSteps(turn: SessionTurn, parts: readonly TurnPart[]): boolean {
   if (turn.itemsView === "full" || turn.steps) return false;
-  const held = parts.reduce((sum, part) => sum + (part.kind === "steps" ? part.count : 0), 0);
+  // An operation with its own card (for example a group dispatch) is
+  // already placed, even though it is outside the folded step groups.
+  const held = parts.reduce(
+    (sum, part) =>
+      sum + (part.kind === "steps" ? part.count : Number(stepRole(row(part.item)) === "step")),
+    0,
+  );
   return turn.stats.operations > held;
 }
 

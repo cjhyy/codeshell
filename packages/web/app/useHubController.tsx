@@ -1,6 +1,5 @@
 import {
   hubSummary,
-  optimisticInput,
   type InputSubmission,
   currentInputScope,
   persistedUserInput,
@@ -26,7 +25,6 @@ import {
   isNewStreamEvent,
   isIdentitylessLiveFragment,
   sessionIdFromSearch,
-  sessionTitle,
 } from "./chat.js";
 import { compareOutputCursors } from "../src/lib/outputJournalRecovery.js";
 import {
@@ -45,10 +43,15 @@ import { SessionDrafts } from "./drafts.js";
 import { HubApprovalCard } from "./HubApprovalCard.js";
 import { captureApiScope, type ApiScope } from "./api-context.js";
 import { HubQuickChat } from "./HubQuickChat.js";
+import { useBotChats } from "../src/hooks/useBotChats.js";
+import { useBotDraftList } from "../src/hooks/useBotDraftList.js";
+import { RelayHeader } from "./BotWorkspace.js";
+import { relayMember } from "../src/lib/botChats.js";
+import type { BotDraft } from "../src/lib/botChats.js";
 import { hubInput, useHubQueue } from "./hub-session/queue.js";
 import { HubSessionLink } from "./hub-session/link.js";
 import { hubAccessRefused, hubNotSent } from "./hub-session/transport.js";
-import type { HubOptimisticInput } from "./hub-session/types.js";
+import { hubSessionHeader, localInputs, unpublishedDrafts } from "./hub-session/presentation.js";
 import type { WorkbenchController } from "./workbench-types.js";
 import { HubRunAuthority } from "./hub-run-authority.js";
 function newSessionId(): string {
@@ -100,6 +103,7 @@ export function useHubController({
     return { id: linked ?? newSessionId(), local: !linked };
   });
   const [activeId, setActiveId] = React.useState<string>(initial.id);
+  const botDrafts = React.useRef(new Map<string, BotDraft & { epoch: symbol }>());
   /** Whether a Session's Host context is on screen before it takes new input. */
   const [context] = React.useState(
     () => new HubSessionContext(initial.local ? initial.id : undefined),
@@ -110,6 +114,7 @@ export function useHubController({
   const confirmSession = React.useCallback(
     (id: string) => {
       context.confirm(id);
+      botDrafts.current.delete(id);
       setConfirmedSessionIds((current) => (current.has(id) ? current : new Set([...current, id])));
     },
     [context],
@@ -968,26 +973,6 @@ export function useHubController({
     displayOutput,
   ]);
 
-  /** Inputs of this page not yet shown as Hub items, newest state each. */
-  const localInputs = (sessionId: string): HubOptimisticInput[] => {
-    const rows = new Map<string, HubOptimisticInput>();
-    for (const submission of verifiedInputs.current.get(sessionId)?.values() ?? [])
-      rows.set(submission.clientMessageId, optimisticInput(submission, "accepted"));
-    const uncertain = uncertainSubmissions.current.get(sessionId);
-    if (uncertain) rows.set(uncertain.clientMessageId, optimisticInput(uncertain, "unknown"));
-    const sending = submissions.current.get(sessionId);
-    if (sending && !rows.has(sending.clientMessageId))
-      rows.set(sending.clientMessageId, optimisticInput(sending, "sending"));
-    return [...rows.values()].filter((row) => {
-      const submission = [
-        sending,
-        uncertain,
-        ...(verifiedInputs.current.get(sessionId)?.values() ?? []),
-      ].find((item) => item?.clientMessageId === row.clientMessageId);
-      return !!submission && currentInputScope(submission.scope);
-    });
-  };
-
   React.useEffect(() => {
     if (!link) return;
     // The directory and the shown Session change as the Host pushes them.
@@ -1056,8 +1041,28 @@ export function useHubController({
     return read;
   };
 
-  const createNewSession = (): void => {
+  const activeDraft = botDrafts.current.get(activeId);
+  const directoryBots = useBotChats({
+    client: link?.client, online: link?.phase === "ready" && connection === "open",
+    activeId, activeProject: link?.projectOf(activeId),
+    projects: link?.projects.map(projectId => ({projectId, name:configuration?.workspace.path.split(/[\\/]/).filter(Boolean).pop() ?? projectId})) ?? [],
+    rows: link?.rows() ?? [],
+    draft: activeDraft?.epoch === link?.client.authorityEpoch ? activeDraft : undefined,
+  });
+  const bots = useBotDraftList(directoryBots, activeId, id => {
+    const local = botDrafts.current.get(id);
+    const {text, files} = draftStore.current.get(id);
+    return !!local && !!link && local.epoch === link.client.authorityEpoch &&
+      !submissions.current.has(id) && !uncertainSubmissions.current.has(id) &&
+      context.isPureDraft(id, knownToHost(id)) && !!(text.trim() || files.length) && { text };
+  }, ({ sessionId }) => {
+    const { text, files } = draftStore.current.get(sessionId);
+    return !submissions.current.has(sessionId) && !uncertainSubmissions.current.has(sessionId) &&
+      !!(text.trim() || files.length) && { text };
+  });
+  const createNewSession = (bot?: Pick<BotDraft,"projectId"|"start"|"title">): void => {
     const id = newSessionId();
+    if (bot && link) botDrafts.current.set(id, {...bot, sessionId:id, epoch:link.client.authorityEpoch});
     context.start(id);
     activeIdRef.current = id;
     activeStreamCursor.current = null;
@@ -1110,8 +1115,14 @@ export function useHubController({
       if (loadingTarget?.sessionId !== sessionId) void loadTranscript(sessionId);
       return false;
     }
+    if (link && (bots.blocked || sessionId !== activeId || (activeDraft &&
+      (!bots.input || activeDraft.epoch !== link.client.authorityEpoch ||
+       activeDraft.projectId !== link.projectOf(sessionId))))) {
+      setError("请确认当前群聊和项目后重试。", sessionId);
+      return false;
+    }
     if (options?.queue) return !uncertainSubmissions.current.has(sessionId) &&
-      workQueue.enqueue(browserId(), text, options.modelTraceSource, options.guideRunId);
+      workQueue.enqueue(browserId(), text, options.modelTraceSource, bots.input, options.guideRunId);
     if (workQueue.pending || blocked(sessionId)) return false;
     // Input sent from this selection is on screen: the next turn continues it.
     context.show(sessionId);
@@ -1131,7 +1142,7 @@ export function useHubController({
     syncDraft(sessionId);
     setError("");
     setChat((prev) => ({ ...showSubmission(prev, submission), run: "running" }));
-    const intent = hubInput(text, attachments, options?.modelTraceSource);
+    const intent = hubInput(text, attachments, options?.modelTraceSource, bots.input);
     const isCurrent = () =>
       mounted.current && clientRef.current === client && currentInputScope(submission.scope);
     const sendInput = async () => {
@@ -1297,44 +1308,18 @@ export function useHubController({
     chat.run === "running" ||
     chat.run === "waiting" ||
     approvals.some((a) => !isDeferredQuestion(a.payload));
-  const localDrafts = React.useMemo(() => {
-    const local = new Map(
-      draftStore.current.unsent().map(({ sessionId, draft }) => [sessionId, draft]),
-    );
-    for (const [id, submission] of uncertainSubmissions.current)
-      if (!local.has(id)) local.set(id, submission.draft.draft);
-    return [...local].flatMap(([sessionId, draft]) =>
-      sessions.some((session) => session.sessionId === sessionId) ? [] : [{ sessionId, draft }],
-    );
-  }, [draftsRevision, sessions]);
-  const workspaceCwd =
-    configuration?.workspace.path ??
-    sessions.find((item) => item.sessionId === activeId)?.cwd ??
-    sessions[0]?.cwd ??
-    null;
-  const workspaceName = workspaceCwd?.split(/[\\/]/).filter(Boolean).pop() ?? "服务端工作区";
-  const sessionFeed = link?.feed(activeId, localInputs(activeId));
-  const empty =
-    (sessionFeed
-      ? sessionFeed.phase === "empty" &&
-        !sessionFeed.items.length &&
-        !sessionFeed.optimistic?.length
-      : chat.items.length === 0) && approvals.length === 0;
+  const localDrafts = React.useMemo(
+    () => unpublishedDrafts(draftStore.current, uncertainSubmissions.current, sessions),
+    [draftsRevision, sessions],
+  );
+  const sessionFeed = link?.feed(activeId, localInputs(
+    verifiedInputs.current.get(activeId), uncertainSubmissions.current.get(activeId), submissions.current.get(activeId),
+  ));
   const loading = loadingSession === activeId;
-  const activeSession = sessions.find((item) => item.sessionId === activeId);
-  // An existing conversation whose history is not read is not a new one.
-  const unread = needsHistory(activeId);
-  const title =
-    empty && !loading && !unread
-      ? "新对话"
-      : activeSession?.customTitle ||
-        chat.title ||
-        activeSession?.title ||
-        activeSession?.preview?.trim() ||
-        sessionTitle(
-          chat,
-          loading ? "正在加载会话…" : unread ? "记录未读取的会话" : (activeId ?? "新对话"),
-        );
+  const { title, workspaceCwd, workspaceName, activeSession } = hubSessionHeader(
+    chat, activeId, sessions, configuration?.workspace.path, sessionFeed,
+    approvals.length > 0, loading, needsHistory(activeId),
+  );
   const established = confirmedSessionIds.has(activeId) || !!activeSession;
   // Commands follow the selected Session's ownership as read on this connection.
   const ownership = (id: string) => {
@@ -1433,10 +1418,11 @@ export function useHubController({
     // Keep unanswered form state for each request while other sessions are open.
     // A resolution removes its card; changing the selected session only hides it.
     approvalContent: Object.values(approvalState).map((a) => (
+      <React.Fragment key={JSON.stringify([a.payload.sessionId,a.payload.requestId])}>
+      <RelayHeader chat={bots.current} sessionId={a.payload.sessionId} />
       <HubApprovalCard
-        key={a.payload.requestId}
         payload={a.payload}
-        hidden={!!a.payload.sessionId && a.payload.sessionId !== activeId}
+        hidden={!!a.payload.sessionId && a.payload.sessionId !== activeId && !relayMember(bots.current,a.payload.sessionId)}
         onDecide={decide}
         onKeepWaiting={keepWaiting}
         busy={
@@ -1445,6 +1431,7 @@ export function useHubController({
         }
         connected={connection === "open"}
       />
+      </React.Fragment>
     )),
     workerNote,
     replayNote,
@@ -1482,7 +1469,15 @@ export function useHubController({
         throw new Error("对话未能就绪，请重试关联。");
       return id;
     },
-    newSession: createNewSession,
+    bots: link ? bots : undefined,
+    startBot: link ? (projectId, start, title, resumeKey) => {
+      if (!resumeKey) return createNewSession({ projectId, start, title });
+      const saved = botDrafts.current.get(resumeKey);
+      if (saved && saved.projectId === projectId && saved.epoch === link.client.authorityEpoch &&
+          saved.start === start && context.isPureDraft(resumeKey, knownToHost(resumeKey)))
+        void loadSelectedSession(resumeKey);
+    } : undefined,
+    newSession: () => createNewSession(),
     send,
     stop,
     addFiles,

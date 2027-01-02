@@ -1,3 +1,4 @@
+import { WriterActions } from "./WriterActions.js";
 import { EnvironmentMenu } from "./EnvironmentMenu.js";
 import React from "react";
 import {
@@ -6,6 +7,8 @@ import {
   type MobileSessionCreateTarget,
 } from "../src/hooks/useRemoteApp.js";
 import { hostOwnedComposerIntents } from "../src/hooks/turnQueueState.js";
+import { RelayHeader } from "./BotWorkspace.js";
+import { useBotDraftList } from "../src/hooks/useBotDraftList.js";
 import { sessionModelRow, sessionRowModel } from "../src/hooks/sessionModel.js";
 import { remoteDeviceCredential } from "../src/lib/accountRelaySession.js";
 import { projectForCwd, sameProjectPath } from "../src/lib/format.js";
@@ -412,6 +415,7 @@ export function useDesktopController(
     draftId: string;
     navigationRevision: number;
     previousSessionId?: string;
+    resumeKey?: string;
     failureCount: number;
   } | null>(null);
   const [creationNeedsRetry, setCreationNeedsRetry] = React.useState(false);
@@ -455,6 +459,12 @@ export function useDesktopController(
       : undefined;
   const [error, setError] = React.useState("");
   const draft = drafts.current.get(activeId);
+  const canResumeBot = (id: string) => {
+    const entry = drafts.current.get(id);
+    return sendingRef.current !== id && !uncertainIntents.current.has(id) &&
+      !!(entry.text.trim() || entry.files.length) && entry;
+  };
+  const botList = useBotDraftList(app.bots, activeId, canResumeBot);
   const activeMetadata = app.sessions.find((item) => item.id === activeId);
   if (activeMetadata) {
     const external = desktopRuntimeModel(activeMetadata);
@@ -594,6 +604,11 @@ export function useDesktopController(
       return;
     pendingCreate.current = null;
     if (pending.navigationRevision !== navigationRevision.current || app.activeRoom) return;
+    if (pending.resumeKey && app.bots?.draft?.sessionId === app.activeSessionId &&
+        canResumeBot(pending.resumeKey)) {
+      drafts.current.restore({...drafts.current.take(pending.resumeKey), sessionId: app.activeSessionId});
+      changed();
+    }
     if (modelChoices.current.has(pending.draftId)) {
       modelChoices.current.set(app.activeSessionId, modelChoices.current.get(pending.draftId)!);
       modelChoices.current.delete(pending.draftId);
@@ -670,7 +685,7 @@ export function useDesktopController(
       setError("");
       return app.selectSession(id);
     },
-    newSession: (target, name) => {
+    newSession: (target, name, mode, bot) => {
       if (app.status !== "online") {
         setError("连接已断开，重新连接后才能新建任务。");
         return false;
@@ -690,7 +705,7 @@ export function useDesktopController(
       setCreationNeedsRetry(false);
       setNewDraftId(draftId);
       setError("");
-      return app.newSession(selected, name);
+      return app.newSession(selected, name, mode, bot);
     },
     openCcSession: (id, cwd, mode) => {
       if (app.status !== "online") {
@@ -878,7 +893,7 @@ export function useDesktopController(
     pendingNewSend.current = pending;
     const retryId =
       retry?.separate || retry?.revision === current.revision ? retry.clientMessageId : undefined;
-    const connectionId = nativeConnectionId(selectedModel);
+    const connectionId = app.bots?.input || app.bots?.current ? undefined : nativeConnectionId(selectedModel);
     if ((retryId ? retry?.nativeConnectionId : connectionId) && !app.nativeModelSelection) {
       setError("当前桌面连接不支持这项原生模型选择。草稿和原发送意图已保留，请重新连接后再试。");
       return false;
@@ -946,7 +961,7 @@ export function useDesktopController(
         text: submitted.draft.text,
         ...(options?.guideRunId && { guideRunId: options.guideRunId }),
         attachments,
-        ...(!app.activeRoomId ? selection : {}),
+        ...(!app.activeRoomId && !app.bots?.input && !app.bots?.current ? selection : {}),
         ...(retryId ? { clientMessageId: retryId } : {}),
         onUncertain: (clientMessageId, forgetInput) => {
           uncertainId = clientMessageId;
@@ -1237,7 +1252,10 @@ export function useDesktopController(
     ],
     approvalCount: (id) => app.approvals.filter((approval) => approval.sessionId === id).length,
     approvalContent: app.approvals.map((approval) => (
-      <DesktopApproval key={approval.requestId} approval={approval} app={app} />
+      <React.Fragment key={JSON.stringify([approval.sessionId, approval.requestId, approval.generation])}>
+        {approval.relayedBy && <RelayHeader chat={botList?.current} sessionId={approval.sessionId} />}
+        <DesktopApproval approval={approval} app={app} />
+      </React.Fragment>
     )),
     error: error || app.notice || "",
     clearError: () => setError(""),
@@ -1253,6 +1271,12 @@ export function useDesktopController(
       changed();
     },
     selectSession,
+    bots: botList,
+    startBot: (projectId, start, title, resumeKey) => {
+      if (resumeKey && !canResumeBot(resumeKey)) return;
+      const opened = actions.newSession({projectId}, title, "desktop", start);
+      if (opened && resumeKey && pendingCreate.current) pendingCreate.current.resumeKey = resumeKey;
+    },
     newSession: () => actions.newSession(),
     send,
     stop: app.stopRun,
@@ -1466,33 +1490,4 @@ export function useDesktopController(
       if (method === "serve/configurationChanged") void refreshConfiguration();
     },
   };
-}
-
-function WriterActions({ writer, onFork, disabled }: {
-  writer: NonNullable<RemoteApp["workSessionRead"]["writer"]>;
-  onFork: (id: string) => void;
-  disabled: boolean;
-}) {
-  const [pending, setPending] = React.useState(false);
-  const [notice, setNotice] = React.useState("");
-  async function resolve(action: "retry" | "fork") {
-    if (pending || disabled) return;
-    setPending(true);
-    setNotice("");
-    try {
-      const result = await writer.resolve(action);
-      if (result.kind === "forked") onFork(result.sessionId);
-      if (result.kind === "occupied") setNotice("会话仍被占用");
-      if (result.kind === "failed") setNotice("操作失败，请检查会话列表后重试");
-    } catch {
-      setNotice("操作失败，请检查连接后重试");
-    } finally {
-      setPending(false);
-    }
-  }
-  return <>
-    <span role="status">{notice || "会话已在另一个应用中打开"}</span>
-    <button className="library-button" disabled={pending || disabled} onClick={() => void resolve("retry")}>重试</button>
-    <button className="library-button" disabled={pending || disabled} onClick={() => void resolve("fork")}>创建聊天分支</button>
-  </>;
 }

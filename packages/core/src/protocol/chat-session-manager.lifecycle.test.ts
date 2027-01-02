@@ -544,6 +544,43 @@ describe("a Session whose plugins changed", () => {
     },
   );
 
+  it("releases the lead after all member turns settle, including rejected or cancelled turns", async () => {
+    const { manager } = harness();
+    const lead = await manager.getOrCreate("team-lead", {});
+    const first = Promise.withResolvers<EngineResult>();
+    const last = Promise.withResolvers<EngineResult>();
+    lead.trackMemberTurn(first.promise);
+    lead.trackMemberTurn(last.promise);
+    expect(lead.isBusy()).toBe(false);
+    first.resolve(result("first"));
+    await first.promise;
+    manager.sweepIdle(0);
+    expect(manager.get(lead.id)).toBe(lead);
+    await expect(manager.unloadIdleSession(lead.id)).rejects.toThrow("not idle");
+    last.reject(new Error("cancelled"));
+    await expect(last.promise).rejects.toThrow("cancelled");
+    await manager.unloadIdleSession(lead.id);
+    expect(manager.get(lead.id)).toBeUndefined();
+  });
+
+  it("closing a lead never transfers an old member's hold to a reopened Session", async () => {
+    const { manager } = harness();
+    const original = await manager.getOrCreate("team-lead", {});
+    const old = Promise.withResolvers<EngineResult>();
+    original.trackMemberTurn(old.promise);
+    await manager.close(original.id);
+    const current = await manager.getOrCreate(original.id, {});
+    expect(current.retainsEngine).toBe(false);
+    const fresh = Promise.withResolvers<EngineResult>();
+    current.trackMemberTurn(fresh.promise);
+    old.resolve(result("old"));
+    await old.promise;
+    expect(current.retainsEngine).toBe(true);
+    fresh.resolve(result("fresh"));
+    await fresh.promise;
+    await manager.unloadIdleSession(current.id);
+  });
+
   it("keeps the Engine its sub-agent was started from until that one has ended", async () => {
     const h = harness();
     const session = await h.manager.getOrCreate("plugins", {});

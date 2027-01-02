@@ -14,6 +14,9 @@ const NATIVE_FIELDS: readonly string[] = [
   // Three-state Session digital-human choice; the Engine validates its shape.
   "profileChoice",
   "sessionBrief",
+  "sessionMessagePlan",
+  "botDraft",
+  "botReply",
   "sessionMessageTargets",
   "attachments",
   "model",

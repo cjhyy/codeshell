@@ -147,6 +147,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       <ToastHistoryContext.Provider value={historyValue}>
         {children}
         <div
+          data-toast-viewport=""
           className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2"
           aria-live="polite"
           role="status"

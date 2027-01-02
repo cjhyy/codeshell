@@ -43,6 +43,11 @@ export class BackgroundResultDelivery {
   readonly ids: string[];
   readonly origin?: string;
 
+  /** Match replies by their original envelope, never by parsing model-visible text. */
+  get results(): NotificationResultClaim["results"] {
+    return "results" in this.claim ? this.claim.results : [];
+  }
+
   get withdrawn() {
     return "withdrawn" in this.claim && this.claim.withdrawn?.() === true;
   }

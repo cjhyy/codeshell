@@ -1,3 +1,4 @@
+import { validSessionMessagePlan } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionState } from "@cjhyy/code-shell-core";
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import {
@@ -49,7 +50,9 @@ function stateRow(row: Registration, state: SessionState): StateRow {
       ? { kind: "profile" as const, name: state.workspaceProfile }
       : undefined);
   const facts: DirectoryFacts = {
-    ...(state.title !== undefined && { title: state.title }),
+    ...((state.sessionMessagePlan?.group?.name ?? state.title) !== undefined && {
+      title: state.sessionMessagePlan?.group?.name ?? state.title,
+    }),
     provider: state.provider,
     status: state.status,
     running: state.status === "active" && !!state.runId,
@@ -76,6 +79,29 @@ const same = (left: StateRow | undefined, right: StateRow | undefined) =>
 
 export function readDirectoryState(db: StorageDatabase, sessionId: string) {
   return db.get<StateRow>("SELECT * FROM directory_state WHERE sessionId=?", [sessionId]);
+}
+
+/**
+ * Only first registration can issue addresses. Rebuilding a directory from a
+ * lead's old files cannot prove which members were already run and deleted.
+ * A later refresh may restore titles and team membership, never this grant.
+ */
+export function registerBotPeers(db: StorageDatabase, row: Registration, state: SessionState) {
+  const { sessionId, incarnation } = row;
+  const plan = state.sessionMessagePlan;
+  if (!state.ephemeral && plan?.group && validSessionMessagePlan(plan, sessionId)) {
+    for (const id of plan.members) {
+      db.run(
+        `INSERT OR IGNORE INTO session_bot_peers VALUES (?,?,?,
+         (SELECT incarnation FROM registered_sessions WHERE sessionId=?))`,
+        [sessionId, incarnation, id, id],
+      );
+    }
+  }
+  db.run(
+    "UPDATE session_bot_peers SET firstIncarnation=? WHERE firstIncarnation IS NULL AND peerId=?",
+    [incarnation, sessionId],
+  );
 }
 
 /**
@@ -116,7 +142,25 @@ export function recordDirectoryState(
       : row && state
         ? stateRow(row, state)
         : undefined;
-  if (same(prior, next)) return;
+  // A worker can start from a host message, without a desktop ever submitting
+  // a first turn. Seed the ordinary metadata once, using only a verified
+  // registration. A later explicit removal (including a null team) wins.
+  const lead = state && state !== "unverified" ? state.sessionMessagePlan?.teamId : undefined;
+  const teamId =
+    state && state !== "unverified" && !state.ephemeral
+      ? (lead ?? state.sessionMessageTeamId)
+      : undefined;
+  const seedTeam =
+    next &&
+    typeof teamId === "string" &&
+    /^[a-zA-Z0-9_.-]{1,128}$/.test(teamId) &&
+    !db.get("SELECT 1 FROM session_meta_context WHERE sessionId=?", [sessionId]);
+  if (seedTeam)
+    db.run(
+      "INSERT INTO session_meta_context(sessionId,teamId,teamRole,modelSource) VALUES (?,?,?,NULL)",
+      [sessionId, teamId, lead ? "lead" : "member"],
+    );
+  if (same(prior, next) && !seedTeam) return;
   db.run("DELETE FROM directory_state WHERE sessionId=?", [sessionId]);
   if (next) db.run("INSERT INTO directory_state VALUES(?,?,?,?,?,?,?,?)", Object.values(next));
   const projects = new Set([prior?.projectId, row?.projectId].filter((id) => id !== undefined));

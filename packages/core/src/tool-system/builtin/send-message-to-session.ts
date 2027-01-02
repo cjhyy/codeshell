@@ -19,12 +19,18 @@ export const sendMessageToSessionToolDef: ToolDefinition = {
         type: "string",
         description: "One target Session id from the host-authorized closed list.",
       },
+      handoff: {
+        type: "string",
+        maxLength: 8000,
+        description:
+          "Use this separate field when handing work to the next teammate. Include the source, relevant findings, deliverable references and open questions. Other Sessions cannot see your history. Do not forward secrets or raw transcripts.",
+      },
       message: {
         type: "string",
         minLength: 1,
         maxLength: 48_000,
         description:
-          "The complete message to send as the target Session's user turn: task, relevant context, constraints, and artifact paths.",
+          "The task, constraints and expected deliverable. Put prior findings and context from other teammates in the separate handoff field.",
       },
     },
     required: ["target_session_id", "message"],
@@ -63,9 +69,17 @@ export async function sendMessageToSessionTool(
   if (!service) return "Error: cross-Session messaging is not available in this run.";
   const targetSessionId =
     typeof args.target_session_id === "string" ? args.target_session_id.trim() : "";
-  const message = typeof args.message === "string" ? args.message : "";
+  const task = typeof args.message === "string" ? args.message : "";
   if (!targetSessionId) return "Error: target_session_id is required.";
-  if (!message.trim()) return "Error: message is required.";
+  if (!task.trim()) return "Error: message is required.";
+  if (
+    args.handoff !== undefined &&
+    (typeof args.handoff !== "string" || args.handoff.length > 8000)
+  )
+    return "Error: handoff must be a string of at most 8000 characters.";
+  const handoff = typeof args.handoff === "string" && args.handoff.trim();
+  // Same authorization, cancellation and receipt as the task. No extra turn or history read.
+  const message = handoff ? task + "\n\n【交接背景】\n" + handoff : task;
   if (message.length > 48_000) return "Error: message exceeds 48000 characters.";
   try {
     const target = await service.send({

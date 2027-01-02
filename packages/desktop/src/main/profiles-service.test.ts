@@ -1022,6 +1022,7 @@ describe("desktop profiles service", () => {
       members: ["seedance", "developer", "reviewer"],
       mode: "divide",
       lead: "seedance",
+      workflow: [{ members: ["developer", "reviewer"], task: "Analyze" }],
     });
 
     const result = await forceDeleteProfile("seedance", { cwd });
@@ -1042,6 +1043,7 @@ describe("desktop profiles service", () => {
     const team = teamService.readDigitalHumanTeam("trio");
     expect(team?.members).toEqual(["developer", "reviewer"]);
     expect(team?.lead).toBeUndefined();
+    expect(team?.workflow).toBeUndefined();
   });
 
   test("force delete unbinds over 100 Sessions including archived history", async () => {

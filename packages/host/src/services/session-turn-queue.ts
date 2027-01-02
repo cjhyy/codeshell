@@ -39,7 +39,7 @@ function mergedGuide(group: Entry[]): Entry | undefined {
   for (const e of group.slice(1)) {
     const other = e.payload;
     if (e.principal.startsWith("mobile:") && Array.isArray(other?.attachments) && other.attachments.length) return;
-    for (const key of ["modelKey", "nativeConnectionId", "turnModel", "permissionMode"])
+    for (const key of ["modelKey", "nativeConnectionId", "turnModel", "permissionMode", "bot"])
       if (JSON.stringify(other?.[key]) !== JSON.stringify(payload[key])) return;
   }
   if ("text" in payload) payload.text = text;

@@ -1050,6 +1050,45 @@ test("已发布的增量记录损坏不重复补投，修复后从原断点恢�
   expect(f.state.repairs).toBe(1);
 });
 
+test("目录遇到并发替换只重新核验一次，不复用旧的会话身份", () => {
+  const f = fixture();
+  f.register("s");
+  f.start("s", "fixture");
+  const state = join(f.sessions, "s", "state.json");
+  const original = readFileSync(state);
+  const probe = () => activity.publishedHead(f.sessions, "s");
+  const before = probe();
+  expect(before).toHaveProperty("coverage");
+  const read = fs.readSync;
+  let saves = 0;
+  let remaining = 1;
+  let inode = fs.statSync(state).ino;
+  let bytes = original;
+  const spy = spyOn(fs, "readSync").mockImplementation(((...args: any[]) => {
+    const n = (read as any)(...args);
+    if (remaining > 0 && fs.fstatSync(args[0]).ino === inode) {
+      writeFileSync(state + ".next", bytes);
+      renameSync(state + ".next", state);
+      inode = fs.statSync(state).ino;
+      remaining--;
+      saves++;
+    }
+    return n;
+  }) as typeof fs.readSync);
+  try {
+    expect(probe()).toEqual(before);
+    expect(saves).toBe(1);
+    remaining = 3;
+    expect(probe()).toEqual({ status: "changed" });
+    expect(saves).toBe(3);
+    bytes = Buffer.from(JSON.stringify({ ...JSON.parse(original.toString()), sessionId: "foreign" }));
+    expect(probe()).toEqual({ status: "damaged" });
+    expect(saves).toBe(4);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 for (const status of ["changed", "unavailable"] as const)
   test("从未发布可读，暂态探测失败保留已交付行 " + status, async () => {
     const f = fixture();
@@ -1067,6 +1106,15 @@ for (const status of ["changed", "unavailable"] as const)
       // Lists never probe; an open waits for the journal instead.
       expect(await f.list()).toEqual(page);
       await expect(f.open("s")).rejects.toMatchObject({ code: -32012 });
+      // A queue refresh can overlap the worker's state save. Treat a moving
+      // head as busy here as well; refusal would revoke the selected chat.
+      await expect(
+        f.service.read(
+          methods.queue,
+          { hostId: f.hostId, sessionId: "s", action: { kind: "read" } },
+          f.auth,
+        ),
+      ).rejects.toMatchObject({ code: -32012 });
       await w.sub.flush(true);
       expect(w.notices).toEqual([]);
       expect(f.state.repairs).toBe(0);
@@ -1161,6 +1209,30 @@ test("刷新过程中再提交会继续刷新，多个信号合并为一次，�
     { n: 1, session: { title: "first" } },
     { n: 2, session: { title: "last" } },
   ]);
+});
+
+test("首次自动派单可以恢复团队归属，目录不泄漏成员名册，清除后不会自动重绑", async () => {
+  const f = fixture();
+  const lead = f.register("lead");
+  const peer = f.register("worker");
+  const teamId = "team.first-launch";
+  expect(f.manager.saveStateOrUpdateFields(lead, {
+    sessionMessagePlan: { teamId, members: ["worker", "undisclosed"] },
+  })).toBe(true);
+  expect(f.manager.saveStateOrUpdateFields(peer, { sessionMessageTeamId: teamId })).toBe(true);
+  await f.refresh("lead");
+  await f.refresh("worker");
+  f.reopen();
+  const directory = (await f.list()).sessions;
+  expect(directory.find((s) => s.sessionId === "lead")?.team).toEqual({ id: teamId, role: "lead" });
+  expect(directory.find((s) => s.sessionId === "worker")?.team).toEqual({ id: teamId, role: "member" });
+  expect(JSON.stringify(directory)).not.toContain("undisclosed");
+  await f.meta("worker", { team: null });
+  await f.refresh("worker");
+  f.hidden.add("lead");
+  const visible = (await f.list()).sessions;
+  expect(visible.map((s) => s.sessionId)).toEqual(["worker"]);
+  expect(visible[0]!.team).toBeUndefined();
 });
 
 test("目录只发布核实后的身份和团队信息，不公开简报，换模型清除原模型来源", async () => {
@@ -2209,6 +2281,92 @@ test("retains staged attachments once their message has entered the durable queu
   expect(retained).toEqual([{ cwd: join(f.path, ".."), session: sessionId, attachments }]);
 });
 
+test.each([true, false])("group projection is scoped to the lead and never revives a removed member as a draft (lead only %s)", async (leadOnly) => {
+  const f = fixture();
+  const lead = f.register("owner", "a", false);
+  const teamId = "team.example";
+  const roster = [
+    { profileName: "manager", label: "经理" },
+    { profileName: "writer", label: "作者" },
+    { profileName: "qa", label: "审阅者" },
+  ];
+  const group = { name: "发布", roster, ...(leadOnly && { leadOnly: true as const }) };
+  const plan = { teamId, members: ["member-one", "member-two"], group };
+  f.manager.saveStateOrUpdateFields(lead, {
+    sessionBrief: "secret-guide", workspaceProfile: "manager", sessionMessagePlan: plan,
+  });
+  expect(f.store.register({
+    sessionId: "owner", projectId: "a", createdAt: lead.startedAt,
+    source: { origin: "desktop", runtime: "native" },
+  })).toBe(true);
+  await f.refresh("owner");
+  const read = async (projectId = "a") => sessionV3[methods.bots].result.parse(
+    await f.service.read(methods.bots, { kind: "group", hostId: f.hostId, projectId, sessionId: "owner" }, f.auth),
+  );
+  const relay = (sessionId = "member-one", binding = teamId) =>
+    f.service.read(methods.bots, {kind:"group", hostId:f.hostId, projectId:"a", sessionId:"owner",
+      relayFor:{sessionId, teamId:binding}}, f.auth);
+  await expect(relay()).rejects.toThrow();
+  const visible = await read();
+  expect(visible).toEqual({ hostId: f.hostId, projectId: "a", kind: "group", sessionId: "owner", teamId, group, unavailable: [] });
+  expect(JSON.stringify(visible)).not.toMatch(/secret-guide|member-one|member-two/);
+  expect(JSON.stringify(await f.list())).not.toMatch(/secret-guide|member-one|member-two/);
+  expect(f.store.directory.issuedBotMember("a", "r", "member-one")).toMatchObject({ profile: "writer", teamId });
+  expect(f.store.directory.issuedBotMember("b", "r", "member-one")).toBeUndefined();
+  await expect(read("b")).rejects.toThrow();
+  const peer = f.register("member-one");
+  f.manager.saveStateOrUpdateFields(peer, { workspaceProfile: "writer", sessionMessageTeamId: teamId });
+  await f.refresh("member-one");
+  f.reopen();
+  expect((await read())).toMatchObject({ unavailable: [] });
+  if (leadOnly) expect(await relay()).toEqual(visible);
+  else await expect(relay()).rejects.toThrow();
+  await expect(relay("member-one","another")).rejects.toThrow();
+  await expect(relay("owner")).rejects.toThrow();
+  await expect(relay("member-two")).rejects.toThrow();
+  f.hidden.add("member-one");
+  await expect(relay()).rejects.toThrow();
+  expect(await read()).toMatchObject({ unavailable: ["writer"] });
+  f.hidden.clear();
+  await f.meta("member-one", { archived: true });
+  await expect(relay()).rejects.toThrow();
+  expect(await read()).toMatchObject({ unavailable: ["writer"] });
+  await f.meta("member-one", { archived: false });
+  await f.store.deleteSession("member-one", async () => {
+    rmSync(join(f.sessions, "member-one"), { recursive: true, force: true });
+  });
+  f.reopen();
+  expect(await read()).toMatchObject({ unavailable: ["writer"] });
+  expect(f.store.directory.issuedBotMember("a", "r", "member-one")).toBeUndefined();
+  f.hidden.add("owner");
+  await expect(read()).rejects.toThrow();
+  f.hidden.clear();
+  await f.meta("owner", { team: null });
+  await expect(read()).rejects.toThrow();
+});
+
+test("a refresh alone cannot issue new Bot addresses from a file", async () => {
+  const f = fixture();
+  const lead = f.register("previously-ordinary");
+  f.manager.saveStateOrUpdateFields(lead, {
+    workspaceProfile: "manager",
+    sessionMessagePlan: {
+      teamId: "team.late",
+      members: ["not-issued"],
+      group: {
+        name: "Late",
+        roster: [
+          { profileName: "manager", label: "Manager" },
+          { profileName: "writer", label: "Writer" },
+        ],
+      },
+    },
+  });
+  await f.refresh("previously-ordinary");
+  f.reopen();
+  expect(f.store.directory.issuedBotMember("a", "r", "not-issued")).toBeUndefined();
+});
+
 test.each(["mobile:phone", "mobile:web", "desktop", "hub:browser"])(
   "%s can guide a running desktop Session without stopping its successor",
   async (principal) => {
@@ -2325,6 +2483,34 @@ test("a guide never reassigns a phone upload or changes a queued permission", as
   await expect(f.edit(guide, device)).rejects.toMatchObject({ code: -32602 });
   expect(await f.read(device)).toEqual(before);
   expect(interrupts).toBe(0);
+});
+
+test("guide keeps the same Bot team on every input or leaves the queue untouched", async () => {
+  const f = queuedSession("bot-guide");
+  f.start(f.address.sessionId, "desktop");
+  let interrupts = 0;
+  const sender = { ...f.auth, principal: "mobile:web",
+    interrupt: async () => { interrupts++; return true; } };
+  const add = (id: string, teamId?: string) => f.edit({
+    kind: "enqueue", item: {
+      id, inputId: id, text: id, payload: { text: id, ...(teamId && { bot: { kind: "reply", teamId } }) },
+    },
+  }, sender);
+  const guide = { kind: "guide", expectedRunId: "run" };
+  await add("a", "team.one");
+  for (const [id, team] of [["b", "team.two"], ["c", undefined]] as const) {
+    const before = await add(id, team);
+    await expect(f.edit(guide, sender)).rejects.toMatchObject({ code: -32602 });
+    expect(await f.read(sender)).toEqual(before);
+    await f.edit({ kind: "cancel", id }, sender);
+  }
+  expect(interrupts).toBe(0);
+  await add("d", "team.one");
+  const { items } = await f.edit(guide, sender);
+  expect(items).toMatchObject([{
+    inputId: "a", text: "a\n\nd", payload: { text: "a\n\nd", bot: { kind: "reply", teamId: "team.one" } },
+  }]);
+  expect(interrupts).toBe(1);
 });
 
 test("Hub combines task, displayed text and upload order while keeping the original receipt key", async () => {

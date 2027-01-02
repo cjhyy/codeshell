@@ -13,6 +13,14 @@ export interface SessionMessageOutcome {
   error?: string;
 }
 
+/** Assignment-local observations. No action, command, answer or reusable grant. */
+export interface TeamDecisions {
+  answered: number;
+  unanswered: number;
+  approved: number;
+  denied: number;
+}
+
 export function sessionMessageFailure(error: unknown): SessionMessageOutcome {
   return {
     status: error instanceof Error && error.name === "AbortError" ? "cancelled" : "failed",
@@ -50,7 +58,16 @@ export function sessionMessageResultNotification(
   input: RouteSessionMessageInput,
   messageId: string,
   outcome: SessionMessageOutcome,
+  decisions?: TeamDecisions,
 ): ResultEnvelopeDraft {
+  let note = "";
+  if (input.teamId && decisions) {
+    const { answered, unanswered, approved, denied } = decisions;
+    if (answered || unanswered)
+      note += `[Host: User questions answered: ${answered}, unanswered: ${unanswered}. Answers go directly to the member.] `;
+    if (approved || denied)
+      note += `[Host: User tool approvals: ${approved}, denials: ${denied}. These apply only to the original requests. Verify execution separately.] `;
+  }
   return {
     kind: "result",
     from: { sessionId: input.target.sessionId, authority: "agent" },
@@ -60,7 +77,7 @@ export function sessionMessageResultNotification(
     payload: {
       workId: messageId,
       name: input.target.title,
-      description: `Reply to message ${messageId} from Session ${input.target.sessionId}: ${input.message.slice(0, 240)}`,
+      description: `Reply to message ${messageId} from Session ${input.target.sessionId}: ${note}${input.message.slice(0, 240)}`,
       workKind: "agent",
       status: outcome.status,
       finalText: outcome.text,
@@ -84,6 +101,10 @@ export function trackSessionMessage(
 ) {
   let started = false;
   let acknowledged = false;
+  const decisions =
+    input.teamId && !input.nativePlugin
+      ? { answered: 0, unanswered: 0, approved: 0, denied: 0 }
+      : undefined;
   let shownError: string | undefined;
   let outcome: SessionMessageOutcome | undefined;
   let reason: EngineResult["reason"] | undefined;
@@ -109,17 +130,29 @@ export function trackSessionMessage(
       }
     }
     if (acknowledged && !input.nativePlugin) {
-      observer.enqueueResult(sessionMessageResultNotification(input, messageId, value));
+      observer.enqueueResult(sessionMessageResultNotification(input, messageId, value, decisions));
     }
     if (result && result.turnCount > 0) observer.wake();
   };
   return {
+    decisions,
     observe(event: StreamEvent) {
       if (event.type === "session_started" && !started) {
         started = true;
         observer.start();
       }
       if (event.type === "error" && event.agentId === undefined) shownError = event.error;
+      if (
+        decisions &&
+        event.type === "tool_result" &&
+        event.agentId === undefined &&
+        event.result.toolName === "AskUserQuestion"
+      ) {
+        const status = event.result.question?.status;
+        if (status === "answered") decisions.answered++;
+        else if (status === "skipped" || status === "timed_out" || status === "cancelled")
+          decisions.unanswered++;
+      }
     },
     async acknowledge(run: Promise<EngineResult>): Promise<SessionMessageReceipt> {
       const tracked = run.then(

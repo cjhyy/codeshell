@@ -19,6 +19,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
 type ApprovalCardProps = {
   approval: PendingApproval;
+  relayDrafts?: RemoteApp["relayDrafts"];
   respond: RemoteApp["respondApproval"];
   respondQuestions?: (answers: Record<string, string>) => void;
   keepWaiting?: RemoteApp["keepWaitingApproval"];
@@ -42,6 +43,7 @@ function reviewText(text: string) {
 
 function RequestCard({
   approval,
+  relayDrafts,
   respond,
   respondQuestions,
   keepWaiting,
@@ -49,7 +51,12 @@ function RequestCard({
   online = true,
 }: ApprovalCardProps) {
   const { t, language } = usePhoneLanguage();
-  const [answer, setAnswer] = useState("");
+  // The first keystroke can pause a deadline and re-render this request.
+  // Leave the native field in charge of edits while that reply is in flight.
+  const saved = relayDrafts?.forQuestion(approval);
+  const [initial] = useState(() => saved?.read() ?? "");
+  const answer = useRef(initial.trim());
+  const [canAnswer, setCanAnswer] = useState(!!answer.current);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [scope, setScope] = useState<ApprovalScope>("once");
   const [pathScope, setPathScope] = useState<ApprovalPathScope>("file");
@@ -73,11 +80,12 @@ function RequestCard({
       ),
     [approval.description, approval.parameters, t],
   );
-  const canRemember = !approval.tooLong && rememberScope && !approval.roomId && !oneTimeOnly;
+  const canRemember =
+    !approval.tooLong && rememberScope && !approval.relayedBy && !approval.roomId && !oneTimeOnly;
 
   const allowLabel = oneTimeOnly
     ? t("approveFullAccess")
-    : canRemember && scope === "once"
+    : (canRemember || approval.relayedBy) && scope === "once"
       ? t("homeOnce")
       : t("allow");
   const hold = () => {
@@ -227,21 +235,29 @@ function RequestCard({
         <View style={[ui.row, { marginTop: 10, gap: 8 }]}>
           <TextInput
             style={[ui.input, { flex: 1 }]}
-            value={answer}
             editable={editable}
+            defaultValue={initial}
             onChangeText={(value) => {
-              setAnswer(value);
-              if (value.trim() && waitState === "idle") hold();
+              saved?.edit(value);
+              answer.current = value.trim();
+              setCanAnswer(!!answer.current);
+              if (answer.current && waitState === "idle") hold();
             }}
             placeholder={t("enterAnswer")}
             placeholderTextColor={colors.muted}
           />
           <Pressable
             style={ui.button}
-            disabled={!editable || !answer.trim()}
-            onPress={() => respond(approval.requestId, "approve", { answer: answer.trim() })}
+            accessibilityRole="button"
+            accessibilityLabel={t("questionAnswer")}
+            accessibilityState={{ disabled: !editable || !canAnswer }}
+            disabled={!editable || !canAnswer}
+            onPress={() => {
+              if (editable && answer.current)
+                respond(approval.requestId, "approve", { answer: answer.current });
+            }}
           >
-            <Text style={ui.buttonText}>{t("send")}</Text>
+            <Text style={ui.buttonText}>{t("questionAnswer")}</Text>
           </Pressable>
         </View>
       ) : null}

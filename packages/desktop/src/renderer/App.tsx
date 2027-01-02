@@ -9,6 +9,14 @@ import React, {
 } from "react";
 import { NativeOutputHistoryRecoveryController } from "./app/NativeOutputHistoryRecovery";
 import { ChatView, type AttachmentSelection } from "./ChatView";
+import { LeadRequests } from "./digital-humans/LeadRequests";
+import { useQuestionDrafts } from "./app/useQuestionDrafts";
+import { TeamConversation } from "./digital-humans/TeamConversation";
+import { BotSidebar } from "./digital-humans/BotSidebar";
+import { BotDirectBar, BotDialogs, BotWelcome } from "./digital-humans/BotChat";
+import { useBotWorkspace } from "./digital-humans/useBotWorkspace";
+import { useDigitalHumanLaunch } from "./digital-humans/useDigitalHumanLaunch";
+import { TeamWelcome } from "./digital-humans/TeamWelcome";
 import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMetadata";
 import { useProjectRuntimeSelection } from "./projects/useProjectRuntimeSelection";
 import { useCloudProjectRuntime } from "./runtime/useCloudProjectRuntime";
@@ -151,6 +159,7 @@ import {
 import { useBucketOverrides } from "./app/useBucketOverrides";
 import { readSummary } from "./app/workbenchInput";
 import { toCorePermissionMode } from "./chat/PermissionPill";
+import { useActiveTeam, useBotIdentity } from "./digital-humans/useActiveTeam";
 import { captureWorkbenchPort, workbenchClient } from "./session-connection";
 import { useWorkbenchRecovery } from "./app/useWorkbenchRecovery";
 import { useCloudMatchCount } from "./runtime/useCloudMatchCount";
@@ -197,6 +206,7 @@ import { switchActiveModel } from "./app/switchActiveModel";
 import { useWorkbenchModelSelection } from "./app/useWorkbenchModelSelection";
 import { useActiveSessionUiAuthority } from "./sessionUiAuthority";
 import { readReviewAvailability, useReviewAvailability } from "./panels/useReviewAvailability";
+import { useWorkbenchShortcuts } from "./app/useWorkbenchShortcuts";
 import { useTrackedProjects } from "./app/useTrackedProjects";
 import { useProjectRegistrySync } from "./app/useProjectRegistrySync";
 import {
@@ -286,6 +296,7 @@ function App() {
   const [approval, setApproval] = useState<ApprovalState>(null);
   const [approvalQueue, setApprovalQueue] = useState<ApprovalRequestEnvelope[]>([]);
   const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>([]);
+  const questionDrafts = useQuestionDrafts(pendingQuestions);
   const waitingNow = useNowAtDeadlines(approvalQueue, pendingQuestions);
   const pendingNotices = usePendingNotices();
   const waitingForYou = waitingForYouCount(
@@ -546,6 +557,10 @@ function App() {
     ]),
     refreshKey: view.viewMode,
   });
+  const activeProjectSessions = sessionIndices[activeProjectBucketSegment]?.sessions;
+  const { activeTeam, activeTeamLabels, teamShortcutOrder } = useActiveTeam(
+    cloudSelected, activeSessionSummary, activeProjectSessions, sessionWorkspaceProfiles,
+  );
   // Opening the model picker is the recovery point after a failed list read
   // (once per opening, so a persistent failure cannot loop).
   const sessionProfilesFailedRef = useRef(false);
@@ -618,6 +633,7 @@ function App() {
   const runtimeCapabilities = useSessionCapabilities(
     sessionUiAuthority.configurationTarget, activeModelKey,
     sessionUiAuthority.configurationAvailable && !cloudSelected, settingsRevision,
+    activeTeam?.leadSessionId === activeSessionId && !activeTeam?.restored,
   );
   const selectedExternalModel = useSelectedExternalRuntimeModel(
     activeModelKey,
@@ -1642,67 +1658,17 @@ function App() {
     openTrace(activeEngineSessionId ?? undefined);
   }, [activeEngineSessionId, openTrace]);
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent): void => {
-      if (view.viewMode === "settings_page" || view.viewMode === "project_config") return;
-
-      const mod = e.metaKey || e.ctrlKey;
-      // Is the user typing into an editable field? Panel-switch hotkeys
-      // (esp. ⌃` and ⌘⇧E, which produce/consume printable chars) must not
-      // fire while typing, or they'd swallow keystrokes. The app-global
-      // ⌘K/⌘P/⌘F palette/search keys deliberately still work from inputs.
-      const t = e.target as HTMLElement | null;
-      const _typing =
-        !!t &&
-        (t.tagName === "INPUT" ||
-          t.tagName === "TEXTAREA" ||
-          t.isContentEditable ||
-          // xterm's helper textarea / the terminal viewport
-          !!t.closest(".xterm"));
-      if (mod && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        navigateFromSidebar(() => setPaletteOpen((o) => !o));
-      } else if (mod && e.key.toLowerCase() === "p") {
-        e.preventDefault();
-        navigateFromSidebar(() => setSessionSearchOpen(true));
-      } else if (mod && e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        navigateFromSidebar(() => setSearchOpen(true));
-      } else if (mod && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        toggleSidebar();
-      } else if (mod && e.key >= "1" && e.key <= "9") {
-        // Cmd+N — jump to Nth session under active repo.
-        const n = parseInt(e.key, 10) - 1;
-        const idx = visibleSessionIndices[projectBucketSegmentFor(activeProjectId)];
-        const target = idx?.sessions[n];
-        if (target) {
-          e.preventDefault();
-          navigateFromSidebar(() => {
-            if (cloudSelected) cloudRuntime?.selectSession(target.id);
-            else handleSelectSession(activeProjectId, target.id);
-          });
-        }
-      } else if (e.key === "Escape") {
-        if (paletteOpen) setPaletteOpen(false);
-        if (searchOpen) setSearchOpen(false);
-        if (sessionSearchOpen) setSessionSearchOpen(false);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [
-    paletteOpen,
-    searchOpen,
-    sessionSearchOpen,
-    visibleSessionIndices,
-    cloudSelected,
-    cloudRuntime,
-    activeProjectId,
-    view.viewMode,
-    toggleSidebar,
-    navigateFromSidebar,
-  ]);
+  useWorkbenchShortcuts({
+    page: view.viewMode,
+    sessions: visibleSessionIndices[projectBucketSegmentFor(activeProjectId)]?.sessions,
+    projectId: activeProjectId,
+    order: cloudSelected ? undefined : teamShortcutOrder,
+    select: (id) => {
+      if (cloudSelected) cloudRuntime?.selectSession(id);
+      else handleSelectSession(activeProjectId, id);
+    },
+    setPaletteOpen, setSearchOpen, setSessionSearchOpen, toggleSidebar, navigateFromSidebar,
+  });
 
   useEffect(() => {
     const off = window.codeshell.onMenuEvent((evt, payload) => {
@@ -2550,6 +2516,30 @@ function App() {
     else handleNewConversationForProject(pendingNewProject);
   }, [pendingNewProject, activeProjectId, projectRuntime.ready, cloudSelected, cloudRuntime]);
 
+  const startDigitalHuman = useDigitalHumanLaunch({
+    activeProjectId: activeProject ? activeProjectId : null,
+    sessionWorkspaceProfiles, locallyCreatedSessionIdsRef, activeBucketRef, setComposerDrafts,
+    setViewMode,
+  });
+  const localBotProject = !cloudSelected && projectRuntime.ready ? activeProject : null;
+  const bot = useBotWorkspace({
+    projectId: localBotProject?.id ?? null,
+    primaryRootId: localBotProject?.primaryRootId,
+    activeId: activeSessionId,
+    sessions: activeProjectSessions,
+    page: view.viewMode,
+    select: (id) => navigateFromSidebar(() => selectVisibleSession(activeProjectId, id)),
+    start: (selection, prompt, profiles) => {
+      closeSidebarDrawer();
+      startDigitalHuman(selection, prompt, profiles);
+    },
+  });
+  const botIdentity = useBotIdentity(bot, activeTeam, activeSessionId, cloudSelected);
+  // The contact or group bar already identifies the conversation. Keep
+  // workspace authority and actions in the window bar in either mode.
+  const botHeader = !!botIdentity && !!localBotProject && !!(activeTeam || bot.directory.active);
+  const showSessionBinding = sessionChromeVisible && !cloudSelected && !botHeader;
+
   const openCompanionPanel = (panelId: string, projectPath: string): boolean => {
     if (cloudSelected || !projectRuntime.ready || activeProject?.path !== projectPath) return false;
     if (!openPanel(panelId)) return false;
@@ -2566,6 +2556,7 @@ function App() {
       sidebarIsDialog={isNarrowWindow}
     >
       <div
+        data-workbench-mode={bot.enabled ? "bot" : "session"}
         className={isSettingsPage ? "hidden" : "flex min-h-0 flex-1 flex-col"}
         aria-hidden={isSettingsPage}
       >
@@ -2589,14 +2580,16 @@ function App() {
                   ? (cloudRuntime?.sessions.find(
                       (session) => session.id === cloudRuntime.activeSessionId,
                     )?.title ?? null)
-                  : sessionTitleForTop
+                  : botHeader
+                    ? null
+                    : sessionTitleForTop
                 : null
             }
             workspaceProfile={
-              sessionChromeVisible && !cloudSelected ? activeSessionSummary?.workspaceProfile : null
+              showSessionBinding ? activeSessionSummary?.workspaceProfile : null
             }
             workspaceProfiles={
-              sessionChromeVisible && !cloudSelected ? sessionWorkspaceProfiles : []
+              showSessionBinding ? sessionWorkspaceProfiles : []
             }
             workspaceActiveProfileLabel={
               "sessionId" in sessionUiAuthority.configurationTarget
@@ -2610,9 +2603,7 @@ function App() {
                 : undefined
             }
             workspaceProfileChoice={
-              sessionChromeVisible && !cloudSelected
-                ? sessionProfileChoice(activeSessionSummary)
-                : undefined
+              showSessionBinding ? sessionProfileChoice(activeSessionSummary) : undefined
             }
             onWorkspaceProfileChoiceChange={
               activeProjectId && sessionUiAuthority.configurationAvailable
@@ -2657,8 +2648,37 @@ function App() {
             toggleRef={sidebarToggleRef}
           >
             <Sidebar
+              onModeChange={(next) => {
+                bot.change(next);
+                if (next && !isChatView) setViewMode("chat");
+              }}
+              botContent={bot.enabled ? (
+                <BotSidebar
+                  key={activeProjectId ?? ""}
+                  bot={bot}
+                  projects={projects}
+                  projectId={activeProjectId}
+                  activeId={isChatView ? activeSessionId : null}
+                  local={!!localBotProject}
+                  selectProject={(id) => {
+                    setActiveProjectId(id);
+                    setViewMode("chat");
+                  }}
+                  addProject={() => navigateFromSidebar(handleAddProject)}
+                  onGroup={() => navigateFromSidebar(() => bot.show({ kind: "group" }))}
+                  onHistory={(id) =>
+                    navigateFromSidebar(() => bot.show({ kind: "history", id }))
+                  }
+                  onLibrary={() => navigateFromSidebar(() => navigateTo("digital_humans"))}
+                  order={teamShortcutOrder}
+                  draftFor={(id) => composerDrafts[bucketKey(activeProjectId, id)]?.text}
+                  statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
+                />
+              ) : undefined}
               projects={projects}
               sessions={visibleSessionIndices}
+              activeTeamLabels={activeTeamLabels}
+              teamShortcutOrder={teamShortcutOrder}
               activeProjectId={activeProjectId}
               cloudProjectId={cloudSelected ? activeProjectId : null}
               activeSessionId={
@@ -2717,6 +2737,14 @@ function App() {
               optimizationLabEnabled={optimizationLabEnabled}
             />
           </ResponsiveSidebar>
+          {bot.enabled && localBotProject && (
+            <BotDialogs
+              bot={bot}
+              activeId={activeSessionId}
+              statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
+              draftFor={(id) => composerDrafts[bucketKey(activeProjectId, id)]?.text}
+            />
+          )}
 
           {/* Chat column + dock share a relative container so a maximized panel can
           overlay the chat/composer (TODO 2.4) without covering the sidebar. */}
@@ -2880,71 +2908,7 @@ function App() {
                         choice,
                       );
                     }}
-                    onUse={(selection, starterPrompt) => {
-                      if (!activeProjectId || !activeProject) {
-                        toast({ message: t("digitalHumans.pickProject"), variant: "error" });
-                        return;
-                      }
-                      const members =
-                        selection.kind === "single" ? [selection.id] : selection.members;
-                      if (members.length === 0) return;
-                      const team = selection.kind === "team" ? selection.team : undefined;
-                      // The lead is activated (and gets the composer draft) rather
-                      // than whoever happens to be first — that is the Session the
-                      // user actually talks to.
-                      const leadIndex = team?.lead ? Math.max(0, members.indexOf(team.lead)) : 0;
-                      let activeCreatedId: string | null = null;
-                      const roster: TeamMemberSlot[] = [];
-                      members.forEach((profileName, index) => {
-                        const label =
-                          sessionWorkspaceProfiles.find((p) => p.name === profileName)?.label ??
-                          profileName;
-                        const title =
-                          selection.kind === "single"
-                            ? selection.label
-                            : `${team?.name ?? selection.label} · ${label}`;
-                        const created = createSession(activeProjectId, title, {
-                          activate: index === leadIndex,
-                          workspaceProfile: profileName,
-                          profileChoice: { kind: "profile", name: profileName },
-                          ...(team
-                            ? {
-                                teamId: team.id,
-                                teamRole: profileName === team.lead ? "lead" : "member",
-                              }
-                            : {}),
-                        });
-                        locallyCreatedSessionIdsRef.current.add(created.sessionId);
-                        if (index === leadIndex) activeCreatedId = created.sessionId;
-                        roster.push({ profileName, sessionId: created.sessionId, label });
-                      });
-                      if (!activeCreatedId) return;
-                      const bucket = bucketKey(activeProjectId, activeCreatedId);
-                      activeBucketRef.current = bucket;
-                      if (team) {
-                        // The brief is configuration for the agent, so it goes to
-                        // the prompt (SessionState.sessionBrief → a system section),
-                        // not the composer. Pre-filling the input box read as if the
-                        // user had typed a specification, and one stray edit or Enter
-                        // destroyed it. Nothing auto-sends either way: summoning a
-                        // team must not fire N runs behind the user's back.
-                        const briefings = buildTeamBriefings(team, roster, starterPrompt);
-                        if (briefings.length > 0) {
-                          for (const { sessionId, text: brief } of briefings) {
-                            workbenchDirectory.edit(activeProjectId, sessionId, (row) => ({
-                              ...row,
-                              sessionBrief: brief,
-                            }));
-                          }
-                        }
-                      } else if (starterPrompt) {
-                        setComposerDrafts((previous) => ({
-                          ...previous,
-                          [bucket]: { text: starterPrompt, attachments: EMPTY_ATTACHMENTS },
-                        }));
-                      }
-                      setViewMode("chat");
-                    }}
+                    onUse={startDigitalHuman}
                   />
                 </React.Suspense>
               ) : view.viewMode === "credentials" ? (
@@ -2996,12 +2960,28 @@ function App() {
                   onAddProject={() => void handleAddProject()}
                 />
               ) : (
-                <>
+                <TeamConversation
+                  botIdentity={botIdentity}
+                  team={activeTeam}
+                  sessionMessages={runtimeCapabilities?.sessionMessages}
+                  ordinal={activeSessionId ? activeTeamLabels?.get(activeSessionId)?.ordinal : undefined}
+                  models={composerModelOptions}
+                  activeId={activeSessionId}
+                  sessions={activeProjectSessions ?? []}
+                  statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
+                  onSelect={(id) => selectVisibleSession(activeProjectId, id)}
+                >
+                  {botIdentity && localBotProject && !activeTeam && <BotDirectBar bot={bot} />}
                   <ChatView
                     linkEvidence={feed.overview?.linkEvidence}
                     sessionFeed={feed.render?.(
                       busy || feed.occupied ? undefined : runController.retryInput,
                       openSubagent,
+                      activeTeam,
+                    )}
+                    questionDrafts={questionDrafts}
+                    leadRequests={botIdentity && activeTeam?.leadOnly && !feed.offline && !feed.occupied && (
+                      <LeadRequests drafts={questionDrafts} questions={pendingQuestions} holders={questionHolders} approvalForBucket={approvalForBucket} onDecide={decideEnvelope} onAnswer={handleAskUserAnswer} />
                     )}
                     messages={feed.questions(mainLocal.messages)}
                     composerDisabled={feed.offline || externalHandoffPending || !!feed.occupied}
@@ -3212,6 +3192,7 @@ function App() {
                     onDeleteGoal={handleDeleteGoal}
                     modelOptions={composerModelOptions}
                     onModelPickerOpenChange={setModelPickerOpen}
+                    onShowSessionMode={() => bot.change(false)}
                     activeModelKey={activeModelKey}
                     sessionModelError={sessionModelError}
                     selectedExternalModel={selectedExternalModel}
@@ -3247,12 +3228,14 @@ function App() {
                       draftGitStatus?.projectId === activeProjectId ? draftGitStatus : null
                     }
                     welcomeNode={
-                      showWelcome ? (
+                      showWelcome && activeTeam ? <TeamWelcome /> : showWelcome && botIdentity && localBotProject ? (
+                        <BotWelcome bot={bot} onLibrary={() => navigateTo("digital_humans")} />
+                      ) : showWelcome ? (
                         <WorkspaceWelcome projectName={activeProject?.name} pet={dogIcon} />
                       ) : null
                     }
                   />
-                </>
+                </TeamConversation>
               )}
             </AppMainView>
 
@@ -3497,4 +3480,3 @@ function App() {
 
 export { App };
 export default App;
-import { buildTeamBriefings, type TeamMemberSlot } from "../shared/digital-human-team-briefing";

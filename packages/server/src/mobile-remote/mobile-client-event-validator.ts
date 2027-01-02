@@ -28,6 +28,15 @@ const MAX_TERMINAL_DIMENSION = 1000;
 const MAX_UNANSWERED_INPUTS = 128;
 const inputKey = sessionV3["session-v2/sessions/getInputReceipt"].params;
 
+function validRelay(event: JsonRecord): boolean {
+  const relay = event.relay;
+  return relay === undefined || (isRecord(relay) && Object.keys(relay).length === 4 &&
+    boundedString(event.sessionId, MAX_ID_LENGTH) && event.sessionId !== relay.sessionId &&
+    boundedString(relay.sessionId, MAX_ID_LENGTH) && boundedString(relay.teamId, MAX_ID_LENGTH) &&
+    boundedString(relay.projectId, MAX_ID_LENGTH) && boundedString(relay.hostId, MAX_ID_LENGTH) &&
+    (event.scope === undefined || event.scope === "once") && event.pathScope === undefined);
+}
+
 /** Runtime validation at the WebSocket boundary; TypeScript types do not validate JSON. */
 export function parseMobileClientEvent(value: unknown): MobileClientEvent | undefined {
   if (!isRecord(value) || typeof value.type !== "string") return undefined;
@@ -183,6 +192,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       break;
     case "approval.respond":
       valid =
+        validRelay(event) &&
         boundedString(event.approvalId, MAX_ID_LENGTH) &&
         (event.decision === "approve" || event.decision === "reject") &&
         optionalBoundedString(event.sessionId, MAX_ID_LENGTH) &&
@@ -196,6 +206,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       break;
     case "approval.keepWaiting":
       valid =
+        validRelay(event) &&
         boundedString(event.approvalId, MAX_ID_LENGTH) &&
         optionalBoundedString(event.sessionId, MAX_ID_LENGTH) &&
         optionalBoundedString(event.connectionId, MAX_ID_LENGTH) &&

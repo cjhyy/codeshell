@@ -3,6 +3,27 @@ import { SessionSettingsQueue } from "./app/sessionSettingsQueue";
 import { WorkbenchDirectory } from "./workbenchDirectory";
 import { directoryRow } from "./test-utils/directory.fixture";
 
+test("a team launch follows its exact draft ids without carrying draft authority into the directory", () => {
+  const view = new WorkbenchDirectory();
+  const teamView = { name: "Team", leadSessionId: "lead", roster: [
+    { profileName: "lead", label: "Lead", sessionId: "lead" },
+    { profileName: "worker", label: "Worker", sessionId: "worker" },
+  ] };
+  for (const id of ["lead", "worker"]) {
+    view.addDraft("p", { id, teamView, title: "Team", createdAt: 1, updatedAt: 1,
+      sessionBrief: "private", sessionMessagePlan: { members: ["worker"] }, pendingFirstRun: true }, false);
+  }
+  view.publish([directoryRow("lead"), directoryRow("worker"), directoryRow("other")]);
+  const [lead, worker, other] = view.project("p").sessions;
+  expect(lead.teamView).toBe(teamView);
+  expect(worker.teamView).toBe(teamView);
+  expect(other.teamView).toBeUndefined();
+  expect(lead.sessionMessagePlan).toBeUndefined();
+  expect(worker.sessionBrief).toBeUndefined();
+  view.publish([{ ...directoryRow("lead"), projectId: "another" }]);
+  expect(view.project("another").sessions[0].teamView).toBeUndefined();
+});
+
 test("每个窗口只持久化自己的选中 ID，启动核实后恢复，其他窗口改名不跳转，远端删除清空", () => {
   const saved = new Map<string, string>();
   const open = (key: string) =>
@@ -35,6 +56,32 @@ test("每个窗口只持久化自己的选中 ID，启动核实后恢复，其�
   next.publish(renamed.slice(1));
   expect(next.project("p").activeSessionId).toBeNull();
   expect([...saved]).toEqual([["b", "s2"]]);
+});
+test("刷新期间旧窗口收到撤销立即隐藏群聊，由新目录核实选中项", () => {
+  let saved: string | null = "lead";
+  const open = () => new WorkbenchDirectory({
+    read: () => saved,
+    write: (id) => { saved = id; },
+  });
+  const rows = [directoryRow("lead"), directoryRow("worker")];
+  const view = open();
+  view.publish(rows);
+  expect(view.project("p").activeSessionId).toBe("lead");
+  view.beginNavigation();
+  view.publish(rows.slice(1), undefined, undefined, (id) => id === "lead");
+  expect(view.project("p").activeSessionId).toBeNull();
+  expect(view.project("p").sessions.map((s) => s.id)).toEqual(["worker"]);
+  expect(saved).toBe("lead");
+  const next = open();
+  expect(next.project("p").activeSessionId).toBeNull();
+  next.publish(rows);
+  expect(next.project("p").activeSessionId).toBe("lead");
+  // A cancelled navigation reuses the document with a new port.
+  view.rebind();
+  view.publish(rows);
+  expect(view.project("p").activeSessionId).toBe("lead");
+  view.publish(rows.slice(1));
+  expect(saved).toBeNull();
 });
 test.each([null, "archived", "missing"])("启动时 %s 进入草稿，不选第一条", (id) => {
   const view = new WorkbenchDirectory({ read: () => id, write: () => {} });

@@ -772,6 +772,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
       /** Standing brief injected as system context (see SessionState.sessionBrief). */
       sessionBrief?: string;
+      sessionMessagePlan?: import("@cjhyy/code-shell-core").SessionState["sessionMessagePlan"];
       sessionMessageTargets?: Array<{
         sessionId: string;
         title: string;

@@ -25,14 +25,21 @@ import { Arguments, Field } from "./Fields";
 import { UserAttachmentView } from "./UserAttachment";
 import { ToolCard, SubAgent } from "./Tools";
 import { Disclosure, ItemPages, itemKey, useScope } from "./scope";
+import { BotChatContext } from "../../digital-humans/botChatContext";
+import { TeamAvatar } from "../../digital-humans/TeamAvatar";
+import { TeamActor } from "./TeamExchange";
 
 type Question = SessionItemOf<"question">;
 type User = SessionItemOf<"userMessage">;
 export type Children = ReadonlyMap<string, SessionItem[]>;
 
 function Bubble({ children, label }: { children: React.ReactNode; label?: string }) {
+  const { t } = useT();
   return (
-    <div className="flex min-w-0 flex-col items-end px-4 py-1.5">
+    <div
+      data-chat-input-bubble={t("digitalHumans.bot.me")}
+      className="flex min-w-0 flex-col items-end px-4 py-1.5"
+    >
       {label && <span className="mb-1 px-1 text-xs text-muted-foreground">{label}</span>}
       <div className="min-w-0 max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-br-md border border-primary/5 bg-primary/[0.07] px-4 py-2.5 text-sm [overflow-wrap:anywhere]">
         {children}
@@ -200,7 +207,7 @@ function Decision({ item }: { item: Question | SessionItemOf<"approval"> }) {
       <header className="flex flex-wrap items-center gap-2 font-medium">
         <Icon size={16} />
         {t(approval ? "sessionItems.approval" : "sessionItems.question")}
-        {approval && item.toolName}
+        {approval && item.toolName && <span>{item.toolName}</span>}
         {approval && item.risk && <span className="text-xs">{t(`sessionItems.${item.risk}`)}</span>}
         <span className="ml-auto text-xs text-muted-foreground">
           {decision
@@ -437,6 +444,7 @@ function Goal({ item }: { item: GoalItem }) {
 // that hot path, including when another row in this turn is streaming.
 const Prose = React.memo(function Prose({
   kind,
+  actor,
   id,
   sessionId,
   text,
@@ -444,12 +452,14 @@ const Prose = React.memo(function Prose({
   doneAt,
 }: {
   kind: "agentMessage" | "reasoning" | "narration";
+  actor?: import("../../../shared/digital-human-team-briefing").TeamMemberSlot;
   id: string;
   sessionId: string;
   text: string;
   done: boolean;
   doneAt?: number;
 }) {
+  const bot = React.useContext(BotChatContext);
   return kind === "reasoning" ? (
     <ThinkingMessageView message={{ kind: "thinking", id, text, done }} />
   ) : kind === "narration" ? (
@@ -462,6 +472,22 @@ const Prose = React.memo(function Prose({
     </div>
   ) : (
     <AssistantMessageView
+      author={
+        actor ? (
+          <TeamActor actor={actor} />
+        ) : bot && bot.sessionId === sessionId ? (
+          <>
+            <TeamAvatar
+              tone={bot.tone}
+              {...bot.portrait}
+              id={bot.id}
+              label={bot.label}
+              className="size-7 rounded-[9px] text-[11px] shadow-none"
+            />
+            <strong className="min-w-0 truncate text-[13px] font-medium">{bot.label}</strong>
+          </>
+        ) : undefined
+      }
       sessionId={sessionId}
       message={{ kind: "assistant", id, text, done, doneAt }}
     />
@@ -490,7 +516,7 @@ type RowProps = {
 };
 function Body({ item, childRows, nested, live }: RowProps) {
   const { t } = useT(),
-    { identity } = useScope();
+    { identity, actions } = useScope();
   const id = itemKey(item),
     done = item.status !== "inProgress";
   switch (item.type) {
@@ -502,6 +528,7 @@ function Body({ item, childRows, nested, live }: RowProps) {
         <Field item={item} field="text" value={item.text}>
           {(text) => (
             <Prose
+              actor={actions.team?.roster.find((member) => member.sessionId === identity.sessionId)}
               kind={nested && item.type === "agentMessage" ? "narration" : item.type}
               id={id}
               sessionId={identity.sessionId}

@@ -644,3 +644,27 @@ test("queued phone attachments survive Host restarts only for the original input
     await h.close();
   }
 });
+
+test("a paired bot input passes only the Host binding to the selected writer and keeps one receipt",async()=>{
+  const input={text:"检查一下",bot:{kind:"direct",profile:"qa"}};
+  const h=fixture(undefined,{...intent,input});
+  const reserve=h.deps.reserve;
+  const dispatch=h.deps.dispatch;
+  const binding={workspaceProfile:"qa",profileChoice:{kind:"profile" as const,name:"qa"}};
+  h.deps.reserve=async(...args)=>({...await reserve(...args),bot:binding});
+  h.deps.dispatch=async(command,token,authority)=>{
+    const {bot,...original}=authority;
+    expect(bot).toEqual(binding);
+    return dispatch(command,token,original);
+  };
+  expect(await h.submit()).toEqual({result:{receipt:h.accepted}});
+  expect(await h.submit()).toEqual({result:{receipt:h.accepted}});
+  expect(h.calls.filter(c=>c==="dispatch")).toHaveLength(1);
+  for(const injection of [
+    {sessionBrief:"bad"},{sessionMessageTargets:[]},{workspaceProfile:"other"},
+    {modelKey:"codex/other"},{nativeConnectionId:"other"},{modelTraceSource:"other"},
+    {bot:{...input.bot,sessionId:"hidden"}},{bot:{kind:"reply",teamId:"bad"}},
+  ]){
+    expect(await h.submit({...intent,input:{...input,...injection}})).toMatchObject({error:{code:-32602}});
+  }
+});

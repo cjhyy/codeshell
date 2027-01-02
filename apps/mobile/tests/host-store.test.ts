@@ -47,3 +47,15 @@ test("sign-out fences old input writers and preserves LAN and other device recor
   ).rejects.toThrow("account_ended");
   expect([...records.keys()]).toEqual(others);
 });
+
+test("navigation modes are restored within the paired computer's storage namespace", () => {
+  const origin = "https://one.example";
+  const mode = "codeshell.navigation.bots.host-1";
+  expect(
+    hostStoredKeys(origin, [
+      hostStorageKey(origin, mode),
+      hostStorageKey("https://two.example", mode),
+      hostStorageKey(origin, "codeshell.navigation.other"),
+    ]),
+  ).toEqual([mode]);
+});

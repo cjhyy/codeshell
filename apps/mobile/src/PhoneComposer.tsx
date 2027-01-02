@@ -29,6 +29,10 @@ export function PhoneComposer({
   placeholder,
   bottomInset,
   controls,
+  members,
+  compact,
+  inputWarning,
+  waitingForRecipient,
   commands,
   target,
 }: {
@@ -49,6 +53,10 @@ export function PhoneComposer({
   placeholder: string;
   bottomInset: number;
   controls?: React.ReactNode;
+  members?: import("@codeshell/web/lib/botChats").BotMentionChoice;
+  compact?: boolean;
+  inputWarning?: string;
+  waitingForRecipient?: boolean;
   commands?: CommandCatalog;
   target?: ComposerTarget;
 }) {
@@ -101,7 +109,7 @@ export function PhoneComposer({
       placeholder={
         intent && intent.action !== "continue"
           ? t("goalPrompt")
-          : canStop
+          : canStop && !compact
             ? t("followUp")
             : placeholder
       }
@@ -110,6 +118,8 @@ export function PhoneComposer({
         onChange();
       }}
       controls={controls}
+      members={!locked && !draft.sending && !draft.deliveryUncertain ? members : undefined}
+      compact={compact}
       bottomInset={bottomInset}
       actions={attachments ? actions : undefined}
       actionsDisabled={disabled}
@@ -118,8 +128,10 @@ export function PhoneComposer({
       checking={draft.deliveryUncertain}
       sending={draft.sending}
       sendDisabled={
+        !!waitingForRecipient ||
         !online ||
         !editable ||
+        (!!inputWarning && !draft.deliveryUncertain) ||
         draft.empty ||
         draft.sending ||
         draft.lostFiles > 0 ||
@@ -131,6 +143,14 @@ export function PhoneComposer({
       onSend={!canStop || !draft.empty ? onSend : undefined}
       onStop={canStop ? onStop : undefined}
     >
+      {!!inputWarning && !draft.deliveryUncertain && (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[ui.muted, styles.state, { color: colors.warn }]}
+        >
+          {inputWarning}
+        </Text>
+      )}
       <UnsentMessages draft={draft} onChange={onChange} />
       <LostFiles draft={draft} onChange={onChange} />
       {(!online || draft.storageStatus === "failed") && editable && !locked && !!draft.text && (

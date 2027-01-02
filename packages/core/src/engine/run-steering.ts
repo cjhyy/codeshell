@@ -24,6 +24,7 @@ const RETURNED_LIMIT = 256;
 export class RunSteering {
   private run?: {
     sessionId: string;
+    answersOnly: boolean;
     /** Whether the conversation already contains this message. */
     hasClientMessageId(clientMessageId: string): boolean;
     items: SteerItem[];
@@ -31,8 +32,16 @@ export class RunSteering {
   /** Session of each message handed back, by entry id. */
   private readonly returned = new Map<string, string>();
 
-  open(sessionId: string, hasClientMessageId: (clientMessageId: string) => boolean): void {
-    this.run = { sessionId, hasClientMessageId, items: [] };
+  open(
+    sessionId: string,
+    hasClientMessageId: (clientMessageId: string) => boolean,
+    answersOnly = false,
+  ): void {
+    this.run = { sessionId, hasClientMessageId, answersOnly, items: [] };
+  }
+
+  get acceptsFollowUps(): boolean {
+    return this.run?.answersOnly === false;
   }
 
   enqueue(
@@ -41,6 +50,7 @@ export class RunSteering {
     id: string,
     clientMessageId?: string,
     attachments?: InputAttachmentMeta[],
+    source: "input" | "answer" = "input",
   ): EnqueueSteerResult {
     const run = this.running(sessionId);
     const entryId = id || `steer-${run?.items.length ?? 0}`;
@@ -63,6 +73,10 @@ export class RunSteering {
       logger.info("steer.enqueue.duplicate_ignored", { sessionId, id: entryId, clientMessageId });
       return { accepted: true, id: entryId };
     }
+    // A new task needs new recipients. It must not inherit the lead's current
+    // selection or become part of an assignee's automatic report. Only the
+    // matching question's own continuation may join this run.
+    if (run.answersOnly && source !== "answer") return { accepted: false, id: entryId };
     const next = enqueueSteerItem(run.items, entryId, text, clientMessageId, attachments);
     if (next === run.items) return { accepted: false, id: entryId }; // blank text dropped
     run.items = next;

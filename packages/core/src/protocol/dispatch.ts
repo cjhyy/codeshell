@@ -1,6 +1,7 @@
 /** Protocol request routing and domain-neutral ingress validation. */
 import { isConfiguredTextModelIntent } from "../engine/configured-text-model.js";
 import { parseProfileChoice } from "../session/profile-choice.js";
+import { validSessionMessagePlan } from "../session/validate-message-plan.js";
 import { isPermissionMode } from "../permission-mode.js";
 import type { ExtensionQueryHandler } from "../tool-system/capability-module.js";
 import type { Transport } from "./transport.js";
@@ -92,6 +93,9 @@ async function dispatchExtensionRequest(
 }
 
 export function runInputError(params: RunParams): string | null {
+  if (params.sessionMessagePlan !== undefined &&
+      !validSessionMessagePlan(params.sessionMessagePlan, params.sessionId))
+    return "invalid Session message plan";
   if (params.profileChoice !== undefined) {
     try {
       parseProfileChoice(params.profileChoice);

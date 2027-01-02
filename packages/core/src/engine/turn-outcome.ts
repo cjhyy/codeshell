@@ -82,6 +82,19 @@ export function createTurnOutcomeTracker(isBookkeepingTool: (toolName: string) =
   };
 }
 
+/** Stamp before journaling as well as on protocol-only streams. A replay
+ * must preserve the same origin as the live event, including for a queued
+ * turn executing in the same Session as a direct user request. */
+export function withRunTrigger(
+  event: StreamEvent,
+  trigger: SessionRunTrigger | undefined,
+): StreamEvent {
+  if (trigger === undefined) return event;
+  if (event.type === "session_started")
+    return isChildEvent(event) || event.trigger === trigger ? event : { ...event, trigger };
+  return withOutcomeTrigger(event, trigger);
+}
+
 /**
  * Stamp why the run started on its `turn_complete.outcome`. A background wake
  * exists to act on finished work, so it counts as work even without a tool.

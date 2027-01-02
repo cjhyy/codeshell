@@ -3,6 +3,7 @@ import { interpolate, type WebTranslateParams } from "../../src/i18n/translate.j
 import { useWebsiteLanguage } from "../website-language.js";
 
 const messages = {
+  incomingTask: ["转入的任务", "Incoming task"],
   quickChat: ["快聊", "Quick chat"],
   quickPrivacy: [
     "快聊会读取主会话已完成的内容，使用相同的模型和权限。问答会临时保存，能访问主会话的其他设备也可以打开。最后一个视图关闭后会清除快聊。",

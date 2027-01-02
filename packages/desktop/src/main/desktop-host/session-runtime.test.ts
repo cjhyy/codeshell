@@ -113,16 +113,24 @@ test("capabilities use the selected descriptor even with no discovered models", 
     view: () => undefined,
   });
   const ctx = { assertCurrent() {} } as HostRequestContext;
-  const read = async (model: string) => sessionV3[capabilities].result.parse(
-    await runtime.method(capabilities)!.run(ctx, { hostId: "host", target: { sessionId: "s" }, model }),
+  const read = async (model: string | null, includeSessionMessages?: true) => sessionV3[capabilities].result.parse(
+    await runtime.method(capabilities)!.run(ctx, {
+      hostId: "host", target: { sessionId: "s" }, model, ...(includeSessionMessages && { includeSessionMessages }),
+    }),
   ).capabilities;
   expect(await read("native")).toMatchObject({ append: true, goal: true, quickChat: true });
+  expect(await read("native")).not.toHaveProperty("sessionMessages");
+  expect(await read(null, true)).toEqual({ ...nativeSessionCapabilities(), sessionMessages: true });
+  expect((await read("native", true))?.sessionMessages).toBe(true);
   for (const id of ["codex", "claude-code"]) {
     const caps = await read(id + "/model");
+    expect(caps).not.toHaveProperty("sessionMessages");
+    expect(await read(id + "/model", true)).toEqual({ ...caps, sessionMessages: false });
     expect(caps).toMatchObject({ append: false, answerRunningGoal: id === "codex", goal: true, quickChat: false });
     expect(caps?.permissionModes).toContain("acceptEdits");
   }
   expect(await read("external-runtime/invalid/")).toBeNull();
+  expect(await read("external-runtime/invalid/", true)).toBeNull();
 });
 
 test("permissions and Goal are checked again at dispatch, even after a successful preview", async () => {

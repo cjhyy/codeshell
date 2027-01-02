@@ -79,6 +79,26 @@ afterEach(() => {
 });
 
 describe("digital-human team service", () => {
+  test("persists workflow steps and rejects invalid edits without overwriting the team", () => {
+    const team = saveDigitalHumanTeam({
+      id: "workflow", name: "Workflow", mode: "auto",
+      members: ["researcher", "developer"], lead: "researcher",
+      workflow: [{ members: ["developer"], task: "  Deliver  " }],
+    });
+    expect(readDigitalHumanTeam(team.id)?.workflow).toEqual([{ members: ["developer"], task: "Deliver" }]);
+    for (const members of [[], ["researcher"], ["unknown"], ["developer", "developer"]]) {
+      expect(() => saveDigitalHumanTeam({ ...team, workflow: [{ members, task: "Check" }] })).toThrow();
+    }
+    for (const task of [" ", "x".repeat(481)]) {
+      expect(() => saveDigitalHumanTeam({ ...team, workflow: [{ members: ["developer"], task }] })).toThrow();
+    }
+    expect(() => saveDigitalHumanTeam({ ...team, lead: undefined })).toThrow();
+    expect(() => saveDigitalHumanTeam({ ...team, workflow: Array(13).fill(team.workflow![0]) })).toThrow();
+    expect(readDigitalHumanTeam(team.id)).toEqual(team);
+    saveDigitalHumanTeam({ ...team, workflow: undefined }, undefined, team);
+    expect(() => saveDigitalHumanTeam(team, undefined, team)).toThrow(/changed/);
+  });
+
   test("revoked edits and deletes preserve the last published team", () => {
     const team = saveDigitalHumanTeam({
       id: "pair",

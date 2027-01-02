@@ -35,6 +35,7 @@ export class WorkbenchDirectory {
   private indices: Index = {};
   private listeners = new Set<() => void>();
   private restore = true;
+  private leaving = false;
   private saved: string | null = null;
   private previous: SessionDirectoryEntry[] = [];
   private scope = "";
@@ -102,10 +103,17 @@ export class WorkbenchDirectory {
   /** Invalidate pending reads and force a fresh project reconciliation
    * even if both ports report zero registered sessions. */
   rebind() {
+    // Main can offer a replacement port to the same document after a
+    // cancelled navigation. Check the saved id against its fresh listing.
+    if (this.leaving) this.restore = true;
+    this.leaving = false;
     this.attach(this.reader?.read);
     this.scope = "";
     this.publishedOn = undefined;
   }
+  beginNavigation = () => {
+    this.leaving = true;
+  };
   disconnect() {
     this.rebind();
     this.previous = [];
@@ -149,9 +157,11 @@ export class WorkbenchDirectory {
     }
     const group = (key: string) =>
       next[key] ?? (next[key] = { sessions: [], activeSessionId: null });
-    const automation = new Map(
-      Object.values(this.indices).flatMap((i) =>
-        i.sessions.filter((r) => r.cronJobId).map((r) => [r.id, r] as const),
+    // Carry only window-local presentation across draft admission. A Host
+    // message may register a member before the user ever opens its Session.
+    const local = new Map(
+      Object.entries(this.indices).flatMap(([key, i]) =>
+        i.sessions.filter((r) => r.cronJobId || r.teamView).map((r) => [r.id, { key, row: r }] as const),
       ),
     );
     for (const row of rows) {
@@ -164,9 +174,17 @@ export class WorkbenchDirectory {
       const key = keyFor(row.projectId);
       this.drafts.delete(row.sessionId);
       const view = summary(row);
-      if (view.source === "automation") {
-        const old = automation.get(row.sessionId);
-        if (old?.cronJobId) view.cronJobId = old.cronJobId;
+      const prior = local.get(row.sessionId);
+      if (prior?.key === key) {
+        if (view.source === "automation" && prior.row.cronJobId) view.cronJobId = prior.row.cronJobId;
+        // Registration and the first metadata write can arrive separately.
+        // After confirmation, a removed/changed team invalidates the snapshot.
+        const team = prior.row.teamView;
+        if (team && (
+          (!prior.row.directory?.team && !row.team) ||
+          (row.team && row.team.id === team.launchId &&
+            row.team.role === (row.sessionId === team.leadSessionId ? "lead" : "member"))
+        )) view.teamView = team;
       }
       if (this.pendingArchive.has(row.sessionId)) view.archived = true;
       group(key).sessions.push(view);
@@ -187,7 +205,10 @@ export class WorkbenchDirectory {
       }
     }
     this.restore = false;
-    if (this.saved && !found) this.remember(null);
+    // Main revokes the departing document before pagehide. A pending watch
+    // may then drop a row. Clear it from this view immediately, but let the
+    // next authorized directory decide whether the saved id is still valid.
+    if (this.saved && !found && !this.leaving) this.remember(null);
     this.emit(next);
   }
   select(project: string | null, id: string | null) {

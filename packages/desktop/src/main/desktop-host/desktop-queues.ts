@@ -56,13 +56,21 @@ export function desktopQueues(deps: {
     authority: { ...authority, key: "im-bound", principal: "im-bound", visible: () => true },
   });
   const local = { ...authority, hostClaim: true as const };
-  async function projectTargets(projectId: string, sessionId: string) {
+  async function queuedContext(projectId: string, sessionId: string) {
     const project = (await local.projects(projectId)).find((p) => p.id === projectId);
     const root = project?.roots.find((r) => r.primary) ?? project?.roots[0];
     if (!root) throw Error("Session project unavailable");
     const snapshot = await sessions.directorySnapshot(local, projectId);
-    const targets = snapshot.sessions
-      .filter((row) => row.projectId === projectId && !row.archivedAt && !row.parentSessionId)
+    const rows = snapshot.sessions.filter(
+      (row) => row.projectId === projectId && !row.archivedAt && !row.parentSessionId,
+    );
+    const sender = rows.find((row) => row.sessionId === sessionId);
+    if (!sender) throw Error("Session unavailable");
+    // Team peers can still be unmaterialized. Resolve the original roster
+    // and @mentions after reservation, exactly as for a foreground reply.
+    if (sender.team?.role === "lead" && sender.team.id.startsWith("team."))
+      return { botReply: sender.team.id };
+    const targets = rows
       .sort(
         (a, b) =>
           Number(b.pinnedAt !== undefined) - Number(a.pinnedAt !== undefined) ||
@@ -75,9 +83,7 @@ export function desktopQueues(deps: {
         workspaceRoot: root.path,
         ...(row.profileChoice?.kind === "profile" && { workspaceProfile: row.profileChoice.name }),
       }));
-    if (!targets.some((target) => target.sessionId === sessionId))
-      throw Error("Session unavailable");
-    return targets;
+    return { sessionMessageTargets: targets };
   }
   const dispatcher = new SessionQueueDispatcher({
     heads: async () =>
@@ -113,9 +119,9 @@ export function desktopQueues(deps: {
           const initialContext = external
             ? buildItemHandoff(await sessions.queuedHistory(local, hostId, sessionId), inputId)
             : undefined;
-          const targets =
+          const context =
             projectId !== unassignedSessionProject
-              ? await projectTargets(projectId, sessionId)
+              ? await queuedContext(projectId, sessionId)
               : undefined;
           await settings.assertCurrent();
           const { receipt } = await sessions.submitQueuedDesktop(
@@ -123,7 +129,7 @@ export function desktopQueues(deps: {
             {
               task: text,
               ...(initialContext && { initialContext }),
-              ...(targets && { sessionMessageTargets: targets }),
+              ...context,
               displayText: typeof payload?.displayText === "string" ? payload.displayText : text,
               ...(Array.isArray(payload?.attachments) && { attachments: payload.attachments }),
               ...(payload?.suppressGoal === true && { disableGoal: true }),

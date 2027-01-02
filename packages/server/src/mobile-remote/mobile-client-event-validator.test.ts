@@ -603,6 +603,19 @@ test("queue controls name one exact conversation and carry no caller authority",
     expect(parseMobileClientEvent({ type: "queue.sync", target })).toBeUndefined();
 });
 
+test("a relay must name both Sessions and never grants remembered scope", () => {
+  const relay = { hostId:"h", projectId:"p", sessionId:"lead", teamId:"team.a" };
+  const route = { relay, sessionId:"member", approvalId:"id" };
+  const approve = { ...route, type:"approval.respond", decision:"approve", scope:"once" };
+  const keep = { ...route, type:"approval.keepWaiting" };
+  expect(parseMobileClientEvent(approve)).toEqual(approve);
+  expect(parseMobileClientEvent(keep)).toEqual(keep);
+  for (const event of [approve,keep])
+    for (const change of [{scope:"project"}, {pathScope:"dir"}, {sessionId:"lead"},
+      {sessionId:undefined}, {relay:null}, {relay:{...relay,teamId:""}}, {relay:{...relay,extra:1}}])
+      expect(parseMobileClientEvent({...event,...change})).toBeUndefined();
+});
+
 describe("parseMobileClientEvent keep waiting", () => {
   test("keep-waiting requests carry only a question route", () => {
     const event = {

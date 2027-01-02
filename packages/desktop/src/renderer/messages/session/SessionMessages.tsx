@@ -17,6 +17,9 @@ import { useContextSelection } from "./ContextSelection";
 import { BackgroundTasks } from "./BackgroundTasks";
 import { Turn } from "./Turn";
 import { Optimistic } from "./Item";
+import { TeamProgressSource } from "./TeamProgressSource";
+import { teamEntries } from "./teamReceipts";
+import { useTeamChat } from "../../digital-humans/teamChat";
 
 export type { SessionMessageActions, TurnSelection, ToolPresentationRequest } from "./scope";
 
@@ -130,6 +133,18 @@ export function SessionMessages({
       {t("sessionItems.offline")}
     </div>
   );
+  // A live secondary watch must continue to prove the requested address.
+  // The main selection and its local inputs never stand in for that peer.
+  if (target && inspection && state?.session && (
+    state.session.sessionId !== target.sessionId ||
+    state.session.projectId !== target.projectId ||
+    state.session.hostId !== hello?.hostId ||
+    state.session.kind !== "work" ||
+    state.session.parentSessionId ||
+    state.session.source.origin === "cli-room"
+  )) return hello
+    ? <div role="alert" className={fill + " " + noticeClass}>{t("sessionItems.failed")}</div>
+    : offline;
   if (target && !inspection) {
     const same =
       state?.session?.sessionId === target.sessionId &&
@@ -249,6 +264,7 @@ export function SessionMessages({
     : current(client, view);
   const active = () => !store.retired && bound() && store.get().generation === generation;
   const key = JSON.stringify([hostId, projectId, sessionId, state.incarnation, serial, generation]);
+  const group = !inspection && actions.team?.leadSessionId === sessionId ? actions.team : undefined;
   return (
     <SessionScope.Provider
       key={key}
@@ -259,9 +275,11 @@ export function SessionMessages({
         active,
         status: state.status,
         replies,
+        teamEntries: group && teamEntries(state.visibleItems, group),
         browserReady: !!hello && phase === "ready" && !state.syncing,
       }}
     >
+      {group && <TeamProgressSource state={state} online={!!hello} team={group} />}
       <Feed
         state={state}
         sendEpoch={sendEpoch}
@@ -305,7 +323,7 @@ function Feed({
   children: React.ReactNode;
   sendEpoch?: number;
 }) {
-  const { view, active } = useScope(),
+  const { view, active, teamEntries: entries } = useScope(),
     { t } = useT();
   const { read, phase } = useRead();
   const [direction, setDirection] = useState<"older" | "newer">();
@@ -324,6 +342,29 @@ function Feed({
     historyStartKey: state.turns[0]?.turnId,
     onReadEarlier: () => move("older"),
   });
+  const team = useTeamChat();
+  const hidden = team?.active.lead && entries ? team.activityHidden : undefined;
+  const previous = useRef(hidden);
+  const returnToEnd = useRef(false);
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = hidden;
+    if (before === hidden) return;
+    const feed = ref.current;
+    if (before === false && hidden && returnToEnd.current) scrollToBottom();
+    returnToEnd.current = false;
+    if (!feed || !before || hidden !== false || !isFollowing()) return;
+    // The last report can be an entire screen above a long lead reply.
+    const records = feed.querySelectorAll<HTMLElement>("[data-team-exchange]");
+    const row = records[records.length - 1];
+    if (!row) return;
+    const offset = row.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+    if (offset < 0 || offset > feed.clientHeight - 64) {
+      feed.scrollTop += offset - 12;
+      holdHistoryAnchor(row);
+      returnToEnd.current = true;
+    }
+  }, [hidden, ref, scrollToBottom, isFollowing, holdHistoryAnchor]);
   function move(dir: "older" | "newer") {
     if (
       !ref.current ||

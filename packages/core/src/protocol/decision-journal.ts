@@ -120,18 +120,20 @@ export class DecisionJournal {
   }
 
   /** Any end of a recorded request. A second end, or an unrecorded one, writes nothing. */
-  resolved(requestId: string, decision: unknown): void {
+  resolved(requestId: string, decision: unknown) {
     const request = this.open.get(requestId);
     if (!request) return;
     this.open.delete(requestId);
     const surface = this.surfaces.get(requestId) ?? "other";
     this.surfaces.delete(requestId);
-    this.write(request.sessionId, {
+    const outcome = settled(decision, surface);
+    const written = this.write(request.sessionId, {
       type: "approval_resolved",
       requestId,
-      ...settled(decision, surface),
+      ...outcome,
       ...(request.runId ? { runId: request.runId } : {}),
     });
+    if (written && outcome.decidedBy.kind === "user") return outcome.decision;
   }
 
   /** A question that waits across turns ended without an answer. */

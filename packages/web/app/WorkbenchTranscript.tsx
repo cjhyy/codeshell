@@ -69,7 +69,7 @@ export function WorkbenchTranscript({
           failed={controller.loadingFailed}
         />
       ) : null}
-      {controller.subagentEntry}
+      {!controller.bots?.transcript?.activityHidden && controller.subagentEntry}
       {chat.goal ? (
         <div className="banner goal">
           <span>{chat.goal}</span>
@@ -103,6 +103,7 @@ export function WorkbenchTranscript({
       ) : null}
       {feed && (
         <HubSessionTranscript
+          bot={controller.bots?.transcript}
           feed={feed}
           rows={transcript.items as HubSessionRow[]}
           scope={`${controller.workspaceKey}:${activeId}`}

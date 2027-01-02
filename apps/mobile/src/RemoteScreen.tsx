@@ -1,3 +1,17 @@
+import {
+  BotList,
+  BotContext,
+  BotInfo,
+  BotTaskBar,
+  BotRelayHeader,
+  BotMentions,
+  BotWelcome,
+} from "./BotChats";
+import type { BotStart } from "@cjhyy/code-shell-core/session-v2";
+import { workDraftKey } from "@codeshell/web/hooks/mobileSessionReads";
+import { useBotDraftList } from "@codeshell/web/hooks/useBotDraftList";
+import { chatMentions, relayMember } from "@codeshell/web/lib/botChats";
+import type { BotStartAction } from "@codeshell/web/hooks/useBotChats";
 import { initialHome, scopeOf, type HomeFilter } from "./session-home";
 import { useQuickChat } from "./QuickChatSheet";
 import { SessionSearch } from "./SessionSearch";
@@ -15,7 +29,15 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { CurrentComputer } from "./direct-computer-list";
 import { updateRecentComputer } from "./recent-computers";
 import { type HostTarget } from "./host-target";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AppState,
   BackHandler,
@@ -188,10 +210,12 @@ export function RemoteScreen({
     draftKey?: string;
     creationFailures: number;
     pendingDraft?: MobileMessageDraft;
+    bot?: { start: BotStart; title: string };
     pendingKey?: string;
     pendingAuthority?: string;
     project?: MobileProjectMeta | null;
   }>();
+  const draftViewId = useRef(0);
   const latestMessage: ShowLatest = useRef(null);
 
   const [page, setPage] = useState<Page>({ kind: "home" });
@@ -387,8 +411,24 @@ export function RemoteScreen({
   const view = selection && !keepList ? "chat" : page.kind;
   const homeVisible = place === "computer" && tab === "chat" && view === "home";
   const chatVisible = place === "computer" && tab === "chat" && view === "chat";
+  const pendingBot = !!(chatVisible && selection?.bot && !selection.id);
   const draftTarget = read?.draftTarget?.sessionId === sessionId ? read?.draftTarget : undefined;
   const draftKey = draftTarget?.key;
+  const displayedSession = sessionId === app.activeSessionId && draftKey ? sessionId : undefined;
+  const localBotDraft = (key: string) => {
+    const entry = drafts.current.get(key);
+    return (
+      !!entry && entry.canMoveToReplacement && !entry.deliveryUncertain && !entry.empty && entry
+    );
+  };
+  const botList = useBotDraftList(
+    app.bots,
+    draftKey,
+    localBotDraft,
+    (row) =>
+      !!authority &&
+      localBotDraft(workDraftKey(authority, row.projectId, row.workspace?.root, row.sessionId)),
+  );
   const sourceDraft =
     moveTo && selection?.draftKey ? drafts.current.get(selection.draftKey) : undefined;
   const pendingDraft =
@@ -551,7 +591,12 @@ export function RemoteScreen({
     return () => listener.remove();
   }, [back]);
 
-  const openSession = (id?: string, target?: MobileProjectMeta | null, branchText?: string) => {
+  const openSession = (
+    id?: string,
+    target?: MobileProjectMeta | null,
+    branchText?: string,
+    bot?: { start: BotStart; title: string; resumeKey?: string },
+  ) => {
     if (id && read?.status === "error") return;
     if (!id && target === undefined) {
       setSheet("create");
@@ -559,15 +604,17 @@ export function RemoteScreen({
     }
     // Right after returning from the background the relay is still connecting:
     // hold the tap and run it once online instead of dropping it silently.
-    if (app.status !== "online") return whenOnline.defer(() => openLater.current(id, target));
+    if (app.status !== "online")
+      return whenOnline.defer(() => openLater.current(id, target, branchText, bot));
     // A new conversation supersedes a pending CLI open (the Host cancels it too).
     if (!id && app.ccModeRequest) setRoomRoute(null);
     const opened = id
       ? app.selectSession(id)
       : app.newSession(
           target?.id ? { projectId: target.id } : (target?.path ?? { projectId: null }),
-          undefined,
+          bot?.title,
           "desktop",
+          bot?.start,
         );
     if (opened) {
       setOpeningFromHome(homeVisible && !sheet ? id : undefined);
@@ -581,8 +628,15 @@ export function RemoteScreen({
       setPlace("computer");
       setTab("chat");
       const pendingKey = !id
-        ? JSON.stringify(["pending-work", read?.draftAuthority, target?.id ?? target?.path ?? null])
+        ? JSON.stringify([
+            "pending-work",
+            read?.draftAuthority,
+            target?.id ?? target?.path ?? null,
+            ...(bot ? [bot.start] : []),
+          ])
         : undefined;
+      if (pendingKey && bot?.resumeKey)
+        moveUnusedWorkDraft(drafts.current, bot.resumeKey, pendingKey);
       const pendingDraft = pendingKey
         ? (drafts.current.get(pendingKey) ?? new MobileMessageDraft(pendingKey))
         : branchText
@@ -590,7 +644,7 @@ export function RemoteScreen({
           : undefined;
       if (branchText) pendingDraft?.carry(branchText);
       if (pendingKey && pendingDraft) drafts.current.set(pendingKey, pendingDraft);
-      if (pendingDraft && pendingModel.current) {
+      if (pendingDraft && pendingModel.current && !bot) {
         const carried = pendingModel.current;
         pendingModel.current = undefined;
         pendingDraft.carry(carried.text);
@@ -598,13 +652,33 @@ export function RemoteScreen({
       }
       setSelection({
         id,
+        // Keep one editor through confirmation, including an in-progress
+        // keyboard composition. Never share it with another new chat.
+        viewKey: pendingKey ? "draft:" + ++draftViewId.current : undefined,
         creationFailures: app.sessionCreationFailures ?? 0,
         pendingDraft,
         pendingKey,
+        bot,
         pendingAuthority: read?.draftAuthority,
         project: target,
       });
     }
+  };
+  const startBot: BotStartAction = (projectId, start, title, resumeKey) => {
+    const target = app.projects.find((p) => p.id === projectId);
+    if (target) openSession(undefined, target, undefined, { start, title, resumeKey });
+  };
+  const openBot = (id?: string) => {
+    if (id) {
+      openSession(id);
+      return;
+    }
+    if (!app.activeSessionId || !app.bots?.current?.draft || !draftKey) return;
+    setSelection({
+      id: app.activeSessionId,
+      draftKey,
+      creationFailures: app.sessionCreationFailures ?? 0,
+    });
   };
   const whenOnline = useWhenOnline(app.status);
   const openLater = useRef(openSession);
@@ -973,7 +1047,10 @@ export function RemoteScreen({
                     : tab === "settings"
                       ? t("settingsTab")
                       : view === "chat"
-                        ? selectedTitle || t("freshSession")
+                        ? app.bots?.current?.title ||
+                          selection?.bot?.title ||
+                          selectedTitle ||
+                          t("freshSession")
                         : view === "project"
                           ? project?.name || t("noProject")
                           : view === "projects"
@@ -983,6 +1060,8 @@ export function RemoteScreen({
             place={place}
             onSwitch={chooseComputer}
             onBack={place === "computer" ? back : undefined}
+            preparingBot={pendingBot && !creationFailed}
+            botChat={chatVisible && app.bots?.current ? app.bots.current : undefined}
             projectName={
               chatVisible
                 ? currentProject?.name ||
@@ -994,6 +1073,7 @@ export function RemoteScreen({
             quick={
               place === "computer" && tab === "chat" && view === "chat" ? (
                 <>
+                  {botList?.current && <BotInfo bots={botList} start={startBot} open={openBot} />}
                   {!read?.status &&
                     (sessionRead?.phase === "loading" && sessionRead.session ? (
                       <PendingConversationSearch />
@@ -1007,11 +1087,14 @@ export function RemoteScreen({
                         />
                       )
                     ))}
-                  {quick.launch(
-                    panelSessionId,
-                    true,
-                    read?.status === "error" || (!!selection?.id && !sessionRead),
-                  )}
+                  {!pendingBot &&
+                    !app.bots?.current &&
+                    !app.bots?.awaiting &&
+                    quick.launch(
+                      panelSessionId,
+                      true,
+                      read?.status === "error" || (!!selection?.id && !sessionRead),
+                    )}
                 </>
               ) : null
             }
@@ -1073,6 +1156,16 @@ export function RemoteScreen({
           </View>
           {tab === "mimi" ? null : tab === "chat" && view === "home" ? (
             <HostHome
+              botHome={
+                botList && (
+                  <BotList
+                    bots={botList}
+                    unread={app.unreadSessionIds}
+                    start={startBot}
+                    open={openBot}
+                  />
+                )
+              }
               quick={quick.launch(undefined, true)}
               key={authority}
               api={api}
@@ -1202,15 +1295,22 @@ export function RemoteScreen({
               read={app.workSessionRead}
               online={app.status === "online"}
             />
-          ) : sessionId && sessionId === app.activeSessionId && draft && draftKey ? (
-            <ChatImageScope api={api} cwd={panelCwd} id={sessionId}>
+          ) : draft && (displayedSession || selection?.pendingDraft) ? (
+            <ChatImageScope api={api} cwd={panelCwd} id={displayedSession}>
               <ChatView
+                onOpenBot={openBot}
                 api={api}
                 latest={latestMessage}
                 key={selection?.viewKey ?? selection?.id ?? sessionId}
                 app={app}
-                sessionId={sessionId}
+                sessionId={displayedSession}
                 draftKey={draftKey}
+                pendingBot={pendingBot}
+                retryCreation={
+                  creationFailed && selection
+                    ? () => openSession(undefined, selection.project, undefined, selection.bot)
+                    : undefined
+                }
                 composer={draft}
                 refreshDraft={refreshDraft}
                 bottomInset={insets.bottom}
@@ -1230,7 +1330,9 @@ export function RemoteScreen({
                   openSession(undefined, currentProject ?? null);
                 }}
                 onSettings={() => setSheet("chat-settings")}
-                onGoal={() => setSheet({ page: "goal", sessionId })}
+                onGoal={() =>
+                  displayedSession && setSheet({ page: "goal", sessionId: displayedSession })
+                }
                 onPlugins={() => {
                   setSettingsTarget(
                     panelCwd ? { kind: "project", cwd: panelCwd } : { kind: "global" },
@@ -1240,27 +1342,6 @@ export function RemoteScreen({
                 }}
               />
             </ChatImageScope>
-          ) : draft && selection?.pendingDraft ? (
-            <KeyboardAvoidingBox style={{ flex: 1, justifyContent: "flex-end" }}>
-              {creationFailed && (
-                <Row
-                  title={t("recreateSession")}
-                  disabled={app.status !== "online"}
-                  onPress={() => openSession(undefined, selection.project)}
-                />
-              )}
-              <PhoneComposer
-                maxUploadBytes={app.largeUploads?.maxBytes}
-                draft={draft}
-                online={app.status === "online" && !creationFailed}
-                onChange={refreshDraft}
-                bottomInset={insets.bottom}
-                onSend={() => draft.send(app.sendChat, undefined, refreshDraft, app.permissionMode)}
-                onStop={app.stopRun}
-                canStop={false}
-                placeholder={t("messageCodeshell")}
-              />
-            </KeyboardAvoidingBox>
           ) : selection?.id && read ? (
             <WorkSessionTranscript
               read={read}
@@ -1870,6 +1951,8 @@ function Header({
   onSwitch,
   onPicker,
   projectName,
+  botChat,
+  preparingBot,
   onBack,
   onDot,
   quick,
@@ -1882,6 +1965,8 @@ function Header({
   onPicker: () => void;
   onBack?: () => void;
   projectName?: string;
+  botChat?: import("@codeshell/web/lib/botChats").BotChat;
+  preparingBot?: boolean;
   onDot?: () => void;
   quick?: React.ReactNode;
 }) {
@@ -1916,7 +2001,24 @@ function Header({
               <View style={[styles.dot, { backgroundColor: online ? colors.ok : colors.warn }]} />
               <Text style={[ui.muted, { flexShrink: 1 }]} numberOfLines={1}>
                 {online
-                  ? [deviceName, projectName].filter(Boolean).join(" · ")
+                  ? botChat
+                    ? [
+                        botChat.leadOnly
+                          ? t("botTeam")
+                          : botChat.kind === "group"
+                            ? botChat.people.length >= 2 &&
+                              !app.bots?.legacyGroup &&
+                              !app.bots?.loadingGroup
+                              ? t("botMembers", { count: botChat.people.length })
+                              : t("botGroup")
+                            : botChat.parentGroup?.title || t("botDirect"),
+                        projectName,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")
+                    : [preparingBot ? t("openingSession") : deviceName, projectName]
+                        .filter(Boolean)
+                        .join(" · ")
                   : t(STATUS_LABEL[app.status])}
               </Text>
             </View>
@@ -1942,7 +2044,8 @@ function Header({
             <Feather name="more-horizontal" size={22} color={colors.text} />
           </Pressable>
         ) : null}
-        {!onDot && (
+        {!onDot && preparingBot && <View style={styles.headerIcon} />}
+        {!onDot && !preparingBot && (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("switchWorkspace")}
@@ -2092,6 +2195,9 @@ function OpeningSessionNotice() {
 }
 
 function ChatView({
+  pendingBot,
+  retryCreation,
+  onOpenBot,
   api,
   latest,
   app,
@@ -2108,8 +2214,11 @@ function ChatView({
 }: {
   app: RemoteApp;
   api: WorkbenchApi;
-  sessionId: string;
-  draftKey: string;
+  sessionId: string | undefined;
+  draftKey?: string;
+  pendingBot: boolean;
+  retryCreation?: () => void;
+  onOpenBot: (id: string) => void;
   composer: MobileMessageDraft;
   refreshDraft: () => void;
   bottomInset: number;
@@ -2121,13 +2230,21 @@ function ChatView({
   latest: ShowLatest;
 }) {
   const read = app.workSessionRead;
-  const selectedRead = read?.selection?.sessionId === sessionId ? read.selection : undefined;
+  const selectedRead =
+    sessionId && read?.selection?.sessionId === sessionId ? read.selection : undefined;
+  const bots = app.bots;
+  const bot = bots?.current;
+  const mentions =
+    bot && !bots.blocked ? chatMentions(bot, composer.text, bots.unavailable) : undefined;
+  const compact = !!bot || !!bots?.awaiting;
   // Only enrich selectable connections after a session-scoped catalog read.
   // Never guess a project for an unassigned session or use a stale settings snapshot.
   const configuration = useHostConfiguration(
     api,
     selectedRead?.cwd,
-    app.status === "online" &&
+    !!sessionId &&
+      !compact &&
+      app.status === "online" &&
       selectedRead?.phase === "ready" &&
       !!selectedRead.cwd &&
       !!app.nativeModelSelection &&
@@ -2138,11 +2255,16 @@ function ChatView({
   const running = workRunning(selectedRead);
   const { t } = usePhoneLanguage();
   const replacement = app.emptySessionReplacement;
-  const replacing = replacement?.fromSessionId === sessionId && replacement.status !== "complete";
+  const replacing =
+    !!sessionId && replacement?.fromSessionId === sessionId && replacement.status !== "complete";
   const writer = read.writer?.sessionId === sessionId ? read.writer : undefined;
   const online = !writer && !replacing && app.status === "online" && workWritable(selectedRead);
   const approvals = app.approvals.filter(
-    (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
+    (a) =>
+      !a.roomId &&
+      (!a.sessionId ||
+        a.sessionId === sessionId ||
+        (a.relayedBy?.sessionId === sessionId && relayMember(bot, a.sessionId))),
   );
 
   const { inputs, send } = useSessionDelivery({
@@ -2156,23 +2278,59 @@ function ChatView({
     latest,
   });
 
+  if (!sessionId) {
+    return (
+      <KeyboardAvoidingBox style={{ flex: 1, justifyContent: "flex-end" }}>
+        {retryCreation && (
+          <Row
+            title={t("recreateSession")}
+            disabled={app.status !== "online"}
+            onPress={retryCreation}
+          />
+        )}
+        <PhoneComposer
+          key="composer"
+          compact={pendingBot}
+          waitingForRecipient={pendingBot}
+          maxUploadBytes={app.largeUploads?.maxBytes}
+          draft={composer}
+          online={app.status === "online" && !retryCreation}
+          onChange={refreshDraft}
+          bottomInset={bottomInset}
+          onSend={() => composer.send(app.sendChat, undefined, refreshDraft, app.permissionMode)}
+          onStop={app.stopRun}
+          canStop={false}
+          placeholder={t(
+            pendingBot ? (bot?.leadOnly ? "botLeadMessage" : "botMessage") : "messageCodeshell",
+          )}
+        />
+      </KeyboardAvoidingBox>
+    );
+  }
   return (
     <KeyboardAvoidingBox style={{ flex: 1 }}>
+      {bot && <BotTaskBar chat={bot} open={onOpenBot} />}
       {app.chat.goal ? (
         <Text style={styles.goal} numberOfLines={2}>
           🎯 {app.chat.goal.replace(/^◎ /, "")}
         </Text>
       ) : null}
-      <WorkSessionTranscript
-        key={sessionId}
-        read={read}
-        selection={selectedRead}
-        inputs={inputs}
-        latest={latest}
-        openSubagent={
-          app.subagents ? (item) => app.subagents?.open(sessionId, item.itemId) : undefined
-        }
-      />
+      {bot && selectedRead?.phase === "fresh" && !composer.sending ? (
+        <BotWelcome chat={bot} />
+      ) : (
+        <BotContext.Provider value={bots?.transcript}>
+          <WorkSessionTranscript
+            key={sessionId}
+            read={read}
+            selection={selectedRead}
+            inputs={inputs}
+            latest={latest}
+            openSubagent={
+              app.subagents ? (item) => app.subagents?.open(sessionId, item.itemId) : undefined
+            }
+          />
+        </BotContext.Provider>
+      )}
       {app.goalConsent?.sessionId === sessionId && app.replyGoalConsent && (
         <GoalConsentCard
           consent={app.goalConsent}
@@ -2181,16 +2339,26 @@ function ChatView({
         />
       )}
       {approvals.length > 0 && (
-        <ScrollView style={{ maxHeight: "42%", flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          style={{ maxHeight: approvals.some((a) => a.relayedBy) ? "62%" : "42%", flexGrow: 0 }}
+          keyboardShouldPersistTaps="handled"
+        >
           {approvals.map((approval) => (
-            <ApprovalCard
-              key={approval.requestId}
-              approval={approval}
-              online={online}
-              keepWaiting={app.keepWaitingApproval}
-              rememberScope
-              respond={app.respondApproval}
-            />
+            <Fragment
+              key={JSON.stringify([approval.sessionId, approval.requestId, approval.generation])}
+            >
+              {approval.relayedBy && bot && (
+                <BotRelayHeader chat={bot} sessionId={approval.sessionId} />
+              )}
+              <ApprovalCard
+                approval={approval}
+                relayDrafts={app.relayDrafts}
+                online={online}
+                keepWaiting={app.keepWaitingApproval}
+                rememberScope={!approval.relayedBy}
+                respond={app.respondApproval}
+              />
+            </Fragment>
           ))}
         </ScrollView>
       )}
@@ -2227,45 +2395,95 @@ function ChatView({
           onPress={() => app.retryEmptySessionReplacement?.()}
         />
       )}
+      {bots?.draftIssue && (
+        <Row
+          icon="refresh-cw"
+          title={t(
+            bots.draftIssue === "retry"
+              ? "botDraftRetry"
+              : bots.draft?.start.kind === "direct"
+                ? "botDirectChanged"
+                : "botDraftChanged",
+          )}
+          detail={t("botDraftRefresh")}
+          onPress={bots.refresh}
+        />
+      )}
+      {bot && bots.legacyGroup && <Row title={t("retryRead")} onPress={bots.refresh} />}
       <PhoneComposer
+        key="composer"
+        compact={compact}
+        members={mentions}
+        inputWarning={
+          mentions?.ambiguous
+            ? t("botAmbiguous")
+            : mentions?.missing
+              ? t("botUnavailable")
+              : undefined
+        }
         maxUploadBytes={app.largeUploads?.maxBytes}
         commands={
-          app.composerCatalog?.commands && composer.model?.kind !== "external"
+          !compact && app.composerCatalog?.commands && composer.model?.kind !== "external"
             ? { target: app.composerCatalog.target, commands: app.composerCatalog.commands }
             : undefined
         }
         target={workWritable(selectedRead) ? { id: sessionId, kind: "work" } : undefined}
         controls={
-          <SessionChatControls
-            approval={app.composerApproval}
-            app={app}
-            work={selectedRead}
-            configuration={configuration.verified ? configuration.value : null}
-            sessionId={sessionId}
-            composer={composer}
-            onChange={refreshDraft}
-            onNewNativeSession={onNewNativeSession}
-            onDetails={onSettings}
-          />
+          mentions && bots ? (
+            <BotMentions
+              key={sessionId}
+              bots={bots}
+              choice={mentions}
+              disabled={composer.locked || composer.sending || composer.deliveryUncertain}
+              change={(text) => {
+                composer.edit(text);
+                refreshDraft();
+              }}
+            />
+          ) : compact ? null : (
+            <SessionChatControls
+              approval={app.composerApproval}
+              app={app}
+              work={selectedRead}
+              configuration={configuration.verified ? configuration.value : null}
+              sessionId={sessionId}
+              composer={composer}
+              onChange={refreshDraft}
+              onNewNativeSession={onNewNativeSession}
+              onDetails={onSettings}
+            />
+          )
         }
         draft={composer}
         goal={
-          online && workWritable(selectedRead) && app.composerCatalog?.target.id === sessionId
+          !compact &&
+          online &&
+          workWritable(selectedRead) &&
+          app.composerCatalog?.target.id === sessionId
             ? app.composerCatalog.goalInput
             : undefined
         }
-        onGoal={onGoal}
-        onPlugins={onPlugins}
+        onGoal={compact ? undefined : onGoal}
+        onPlugins={compact ? undefined : onPlugins}
         online={
-          online || (!writer && !replacing && composer.deliveryUncertain && app.status === "online")
+          (online && !bots?.blocked) ||
+          (!writer && !replacing && composer.deliveryUncertain && app.status === "online")
         }
         onChange={refreshDraft}
         bottomInset={bottomInset}
         onSend={() => send()}
-        onGuide={app.guideRunId ? () => send(app.guideRunId) : undefined}
+        onGuide={!compact && app.guideRunId ? () => send(app.guideRunId) : undefined}
         onStop={app.stopRun}
         canStop={running && app.status === "online"}
-        placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}
+        placeholder={t(
+          app.status !== "online"
+            ? "sendAfterReconnect"
+            : bot?.leadOnly
+              ? "botLeadMessage"
+              : compact
+                ? "botMessage"
+                : "messageCodeshell",
+        )}
       />
     </KeyboardAvoidingBox>
   );

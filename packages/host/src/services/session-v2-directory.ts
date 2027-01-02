@@ -10,6 +10,7 @@ import {
   type ChildLinkResult,
 } from "./session-child-links.js";
 import { recoveredEpoch } from "./session-directory-recovery.js";
+import { registerBotPeers } from "./session-directory-state.js";
 import { SessionDirectoryQuery } from "./session-directory-query.js";
 import { DirectoryRestore, receiptsLost } from "./session-directory-restore.js";
 import { creationEvidence, inspectSession, lastRestriction } from "./session-creation-evidence.js";
@@ -378,8 +379,8 @@ export class SessionV2Directory {
         }
         this.promoteDraft(sessionId, draft, incarnation);
       }
-      if (evidence === "legacy") this.insert(row, source, settings);
-      else this.insert(row, evidence.source, lastRestriction(state));
+      if (evidence === "legacy") this.insert(row, state, source, settings);
+      else this.insert(row, state, evidence.source, lastRestriction(state));
       finish?.(row);
       if (expected) {
         this.recordCreation(row, expected.proofId, expected.source, state);
@@ -406,10 +407,12 @@ export class SessionV2Directory {
 
   /** Registration, source and version are one change inside the caller's transaction. */
   private insert(
-    { sessionId, projectId, createdAt, incarnation }: Registration,
+    row: Registration,
+    state: SessionState,
     source?: RegisteredSource,
     settings?: SessionSettingChoices,
   ) {
+    const { sessionId, projectId, createdAt, incarnation } = row;
     this.db.run("INSERT INTO registered_sessions VALUES (?, ?, ?, ?)", [
       sessionId,
       projectId,
@@ -417,6 +420,7 @@ export class SessionV2Directory {
       incarnation,
     ]);
     advanceSessionRevision(this.db, sessionId);
+    if (!this.offline) registerBotPeers(this.db, row, state);
     if (source) recordSessionSource(this.db, sessionId, incarnation, source);
     if (settings) recordInitialSettings(this.db, sessionId, settings, this.now());
     this.directory.refreshState(sessionId, false);
@@ -1268,7 +1272,7 @@ export class SessionV2Directory {
       const staged = this.desktopCreation(draft, state, incarnation);
       if (!staged || staged.token !== token) return false;
       const row = { sessionId, projectId, createdAt: state.startedAt, incarnation };
-      this.insert(row, staged.source, staged.settings);
+      this.insert(row, state, staged.source, staged.settings);
       this.recordCreation(row, staged.proofId, staged.source, state);
       this.promoteDraft(sessionId, draft, incarnation);
       return true;
@@ -1295,6 +1299,7 @@ export class SessionV2Directory {
         : "native";
     this.insert(
       { sessionId, projectId, createdAt: state.startedAt, incarnation },
+      state,
       { origin: creation.origin, runtime },
       JSON.parse(creation.settings),
     );

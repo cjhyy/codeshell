@@ -1,3 +1,7 @@
+import { botWaiting, relayMember, type BotChat } from "../lib/botChats.js";
+import { useBotMessages } from "./useBotMessages.js";
+import { useBotChats } from "./useBotChats.js";
+import type { BotStart } from "@cjhyy/code-shell-core/session-v2";
 import { useSessionQueue } from "./useSessionQueue.js";
 import { notifyFailure, notifyLocal, useRemoteNotice } from "./useRemoteNotice.js";
 import { sendMobileInput, MessageRejectedError, type PreparedMessage } from "./mobileInput.js";
@@ -90,6 +94,7 @@ import {
   approvalRouteKey,
   type ApprovalRoute,
 } from "./remoteAppSync.js";
+import { RelayQuestionDrafts } from "./relayQuestionDrafts.js";
 import { newRequestId, remotePlatform } from "../lib/platform.js";
 
 export type { PendingApproval } from "./pendingApproval.js";
@@ -180,6 +185,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   // activeRoomId via ref so socket callbacks see the latest value.
   const activeRoomIdRef = useRef<string | undefined>(undefined);
   activeRoomIdRef.current = activeRoomId;
+  const relayDrafts = useMemo(
+    () => new RelayQuestionDrafts(),
+    [sessionReads.queueClient.authorityEpoch],
+  );
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const { attention: roomAttention, observe: observeRoomAttention, viewing, markRoomUnread } = useRoomAttention();
   const sentCcApprovalsRef = useRef(new SentRoomApprovals<PendingApproval>());
@@ -193,6 +202,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     ),
   );
   const observeSubagents = subagents.observe;
+  const relayChat = useRef<BotChat | undefined>(undefined);
+  const [relayRefresh, setRelayRefresh] = useState(0);
   const approvalsRef = useRef(approvals);
   approvalsRef.current = approvals;
   const submittingAsyncApprovalsRef = useRef(new Set<string>());
@@ -201,6 +212,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const submittedApprovalsRef = useRef(new Set<string>());
   const retiredApprovalsRef = useRef(new Set<string>());
   const settledApprovalRoutesRef = useRef(new Set<string>());
+  // A group lookup and the live worker can publish the same question in
+  // either order. Keep the confirmed deadline removal for that route only.
+  const keptQuestions = useMemo(
+    () => new Set<string>(),
+    [sessionReads.queueClient.authorityEpoch],
+  );
   /** In-flight 一直等 requests, settled by the deadline-free republish or an error. */
   const keepWaitingRef = useRef(
     new Map<string, { route: string; resolve: () => void; reject: (error: Error) => void }>(),
@@ -290,6 +307,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     [],
   );
   const pendingCreateRef = useRef<{
+    bot?: BotStart;
     clientRequestId: string;
     /** Resent unchanged when a renewed relay socket replaced the one it went out on. */
     request: MobileSessionCreateEvent;
@@ -516,6 +534,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const clearApproval = useCallback(
     (requestId: string, route?: ApprovalRoute) => {
       const target = route ?? { requestId };
+      relayDrafts.resolve(target);
+      keptQuestions.delete(approvalRouteKey(target));
       if (approvalBadges.resolve(target)) void sessionReads.refreshCatalog();
       const matching = approvalsRef.current.filter((approval) =>
         approvalMatchesRoute(approval, target),
@@ -538,7 +558,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       );
       setApprovals((prev) => prev.filter((approval) => !approvalMatchesRoute(approval, target)));
     },
-    [approvalBadges, sessionReads],
+    [approvalBadges, sessionReads, relayDrafts, keptQuestions],
   );
 
   useEffect(() => {
@@ -598,10 +618,18 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   }, [sessions]);
 
   const addApproval = useCallback((a: PendingApproval) => {
+    const key = approvalRouteKey(a);
     const waiting = keepWaitingRef.current.get(a.requestId);
-    if (a.expiresAt === undefined && waiting?.route === approvalRouteKey(a)) waiting.resolve();
+    if (a.expiresAt === undefined && waiting?.route === key) waiting.resolve();
     if (retiredApprovalsRef.current.has(a.requestId)) return;
-    if (settledApprovalRoutesRef.current.has(approvalRouteKey(a))) return;
+    if (settledApprovalRoutesRef.current.has(key)) return;
+    if (a.sessionId && a.connectionId && a.generation !== undefined && a.skippable) {
+      if (a.keepWaitable && keptQuestions.has(key)) return;
+      if (!a.keepWaitable && a.expiresAt === undefined) {
+        keptQuestions.add(key);
+        if (keptQuestions.size > 64) keptQuestions.delete(keptQuestions.values().next().value!);
+      }
+    }
     approvalBadges.request(a); // any session's request badges its row; cards stay bound
     if (a.expiresAt !== undefined && a.expiresAt <= Date.now()) return;
     // Isolate to the bound session: an approval for some OTHER desktop session
@@ -610,7 +638,15 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     // so the request the user sees belongs to the conversation they're driving.
     if (activeRoomIdRef.current) return; // rooms don't surface chat approvals
     if (a.sessionId) {
-      if (boundSessionRef.current && a.sessionId !== boundSessionRef.current) return;
+      if (boundSessionRef.current && a.sessionId !== boundSessionRef.current) {
+        if (relayChat.current?.row?.sessionId !== boundSessionRef.current ||
+            !relayMember(relayChat.current, a.sessionId)) return;
+        const lead = relayChat.current.row;
+        if (!lead?.team) return;
+        a = { ...a, relayedBy: {
+          sessionId: lead.sessionId, teamId: lead.team.id, projectId: lead.projectId, hostId: lead.hostId,
+        }};
+      }
       // A pending creation owns the unbound view; only its acceptance binds it.
       if (!boundSessionRef.current && pendingCreateRef.current) return;
       if (!boundSessionRef.current) {
@@ -619,6 +655,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
     }
     setApprovals((prev) => {
+      // A relay must not replace another producer's decision with the same request id.
+      if (prev.some((p) => (p.relayedBy || a.relayedBy) && p.requestId === a.requestId &&
+          approvalRouteKey(p) !== approvalRouteKey(a))) return prev;
       const existing = prev.find((p) => approvalRouteKey(p) === approvalRouteKey(a));
       if (existing?.offline) return prev.map((p) => (p === existing ? a : p));
       if (!existing) return [...prev.filter((p) => p.requestId !== a.requestId), a];
@@ -629,7 +668,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         p === existing ? { ...p, expiresAt: a.expiresAt, keepWaitable: a.keepWaitable } : p,
       );
     });
-  }, []); // approvalBadges is stable
+  }, [approvalBadges, keptQuestions]);
 
   const beginSessionRead = useWorkSessionSelection({
     sessionReads,
@@ -954,6 +993,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               const target = acceptedSessionTarget(event, creation.target);
               unsentCreatedSessionRef.current = {
                 sessionId: created,
+                bot: creation.bot,
+                ...(creation.bot && { botTitle: creation.request.name }),
                 generation: creation.connectionGeneration,
                 inheritDesktopPermission: creation.request.inheritDesktopPermission,
                 target,
@@ -1283,6 +1324,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             // The decision did not reach Core. The request may still be
             // pending there; an authoritative resync replays its card.
             if (submittedApprovalsRef.current.delete(event.approvalId)) {
+              // The lead's own resync cannot replay another producer's card.
+              if (relayChat.current) setRelayRefresh(n => n + 1);
               requestActiveResyncRef.current();
             }
           }
@@ -1686,6 +1729,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       request,
       permissionMode,
       target: source.target,
+      bot: source.bot,
       replacesSessionId: source.sessionId,
       conversationRevision: conversationRevisionRef.current,
       connectionGeneration: generation,
@@ -1904,8 +1948,62 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   );
   const workQueueRef = useRef(workQueue);
   workQueueRef.current = workQueue;
+  const unusedBot = unsentCreatedSessionRef.current;
+  const bots = useBotChats({
+    client: sessionReads.queueClient,
+    online: socket.status === "online" && !workRead.status,
+    activeId: activeRoomId ? undefined : activeSessionId,
+    activeProject: activeProjectId,
+    projects: workRead.projects, rows: workRead.sessions,
+    draft: unusedBot?.bot && unusedBot.authority === sessionReads.authorityKey() &&
+      unusedBot.target && typeof unusedBot.target === "object" && unusedBot.target.projectId
+      ? { start: unusedBot.bot, sessionId: unusedBot.sessionId, projectId: unusedBot.target.projectId, title: unusedBot.botTitle }
+      : undefined,
+  });
+  const leadChat = bots.current?.leadOnly && bots.current.row?.sessionId === activeSessionId &&
+    workRead.selection?.sessionId === activeSessionId && workRead.selection?.phase === "ready" &&
+    workRead.selection.bound && socket.status === "online" && !activeRoomId ? bots.current : undefined;
+  const waitingMembers = leadChat ? botWaiting(leadChat) : [];
+  const relayKey = JSON.stringify(waitingMembers.map(({row}) =>
+    [row.sessionId, row.pendingApprovals, row.pendingQuestions]));
+  useLayoutEffect(() => { relayChat.current = leadChat; });
+  useEffect(() => {
+    const lead = leadChat?.row;
+    setApprovals(prev => {
+      const next = prev.filter(a => !a.relayedBy ||
+        (a.relayedBy.sessionId === lead?.sessionId && !!relayMember(leadChat, a.sessionId)));
+      return next.length === prev.length ? prev : next;
+    });
+    // A request may have arrived before the first membership snapshot or
+    // while this viewer was away. Do not select the member or change drafts.
+    if (lead) for (const {row} of waitingMembers) {
+      if (relayMember(leadChat, row.sessionId))
+        void sessionReads.queueClient.botGroup(lead, row).catch(() => {});
+    }
+  }, [sessionReads, socket.connectionGeneration, bots.epoch, leadChat?.key, relayKey, relayRefresh]);
+  const shownSelection = useBotMessages(sessionReads.queueClient, workRead.selection, bots.current);
   const sendChat = useCallback<RemoteApp["sendChat"]>(
     (input) => {
+      // Ordinary drafts can wait inside sendMobileInput. A Bot draft needs
+      // the new selection and its verified catalog before we can attach the
+      // recipient. A stale submit handler must never skip that binding.
+      if (!input.checkOnly && pendingCreateRef.current?.bot) {
+        input.onRejected?.(t("mobile.notice.sessionCreating"));
+        return Promise.resolve(false);
+      }
+      const bound = boundSessionRef.current;
+      const work = !activeRoomIdRef.current;
+      const chatting = work && !!(bots.input || bots.current);
+      const ordinary = !input.command && !input.goalInput;
+      const boundChat = chatting && bound && bound === activeSessionId &&
+        (input.expectedSessionId === undefined || input.expectedSessionId === bound);
+      if (!input.checkOnly && work && (
+          (bots.blocked && ordinary) ||
+          (chatting && !boundChat) ||
+          (unsentCreatedSessionRef.current?.bot && (!bots.input || !ordinary)))) {
+        input.onRejected?.(t("mobile.notice.selectionChanged"));
+        return Promise.resolve(false);
+      }
       sendsRef.current += 1;
       return sendMobileInput(
         {
@@ -1960,7 +2058,19 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           waitForMessageAck,
           settleMessageAck,
         },
-        input,
+        // A Session model staged on this device does not become a Bot
+        // override. This also applies to an already registered private chat,
+        // which has no first-message identity field on later turns.
+        boundChat && ordinary && !input.checkOnly ? {
+          ...input,
+          ...(bots.input && { bot: bots.input }),
+          expectedSessionId: bound,
+          turnModel: undefined,
+          modelKey: undefined,
+          nativeConnectionId: undefined,
+          expectedModel: undefined,
+          modelTraceSource: undefined,
+        } : input,
       ).finally(() => {
         sendsRef.current -= 1;
         leaveUnusedSession();
@@ -1976,6 +2086,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     },
     [
       goalControls.refresh,
+      bots.blocked, bots.input, bots.current, activeSessionId, unsentCreatedSessionRef,
       beginMobileUpload,
       checkDelivery,
       clearUncertain,
@@ -2213,6 +2324,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       target?: MobileSessionCreateTarget,
       name?: string,
       defaultMode?: PermissionMode | "desktop",
+      bot?: BotStart,
     ) => {
       const clientRequestId = newRequestId();
       const stableTarget = target === null ? { projectId: null } : target;
@@ -2255,6 +2367,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         request,
         permissionMode,
         target: stableTarget ?? null,
+        bot,
         conversationRevision: conversationRevisionRef.current,
         connectionGeneration: connectionGenerationRef.current,
         timer: setTimeout(() => {
@@ -2311,9 +2424,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         return;
       }
       if (a.asynchronous && submittingAsyncApprovalsRef.current.has(requestId)) return;
-      const sent = socket.send(sessionApproval(a, {
+      const sent = socket.send({ relay: a.relayedBy, ...sessionApproval(a, {
         ...opts, approved: decision === "approve",
-      }).paired());
+      }).paired() });
       if (!sent) return;
       if (a.asynchronous) {
         // Keep the card until the worker accepts this late answer. A rejected
@@ -2349,7 +2462,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         );
         pending.set(requestId, { route: approvalRouteKey(a), resolve: done, reject: settle });
         // Core republishes the request without a deadline; addApproval settles it.
-        const sent = socket.send(sessionApproval(a, "keepWaiting").paired());
+        const sent = socket.send({ relay: a.relayedBy, ...sessionApproval(a, "keepWaiting").paired() });
         if (!sent) settle(new Error(t("mobile.notice.waitOffline")));
       });
     },
@@ -2619,9 +2732,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     logoutError: socket.logoutError,
     deviceName: socket.deviceName,
     hostIdentity: socket.hostIdentity,
+    bots,
     openQuickChat: sessionReads.openQuickChat,
     workSessionRead: {
       ...workRead,
+      selection: shownSelection,
       writer: occupied && {
         sessionId: occupied.sessionId,
         async resolve(action) {
@@ -2665,7 +2780,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     projects,
     activeRoom,
     activeRoomId,
-    approvals,
+    relayDrafts,
+    approvals: approvals.filter((a) => !a.relayedBy ||
+      (a.relayedBy.sessionId === activeSessionId && !!relayMember(leadChat, a.sessionId))),
     roomAttention,
     roomApprovalReview: { ...roomReview, close: closeRoomReview },
     subagents,

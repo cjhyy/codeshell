@@ -17,6 +17,8 @@ type Target = { projectId: string; rootId?: string } | { projectId: null } | str
 type Accepted = Extract<MobileServerEvent, { type: "chat.accepted" }>;
 type RequestedWorkTarget = Pick<MobileSessionCreateEvent, "projectId" | "rootId">;
 type UnusedSession = {
+  bot?: import("@cjhyy/code-shell-core/session-v2").BotStart;
+  botTitle?: string;
   sessionId: string;
   generation: number;
   inheritDesktopPermission?: boolean;

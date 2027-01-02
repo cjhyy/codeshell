@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import {
   encodeSessionInputIntent,
   negotiateSessionVersion,
+  SessionNegotiation,
+  sessionHostInitialize,
   isSessionMethod,
   sessionPayload,
   sessionV3JsonSchema,
@@ -182,6 +184,7 @@ test("a peer gets the newest version it offers, and nothing below 3", () => {
     [
       "initialize",
       "session-v2/projects/list",
+      "session-v2/sessions/bots",
       "session-v2/sessions/inputCapabilities",
       "session-v2/sessions/control",
       "session-v2/sessions/queue",
@@ -703,6 +706,30 @@ test("目录元数据要求团队与角色成对，拒绝注入简报或身份",
     { modelSource: "other" },
   ])
     expect(params.safeParse({ ...key, pinned: true, ...patch }).success).toBe(false);
+});
+
+test("Bot reads share the negotiated directory grant without changing the strict v3 handshake", () => {
+  const session = new SessionNegotiation();
+  const method = "session-v2/sessions/bots";
+  const request = { sessionVersions: [3] };
+  const hello = sessionHostInitialize(3, "h", {}, [], { push: false });
+  expect(hello.capabilities.methods.map(String)).not.toContain(method);
+  expect(session.methodAvailable(method)).toBe(false);
+  session.begin(request)(hello);
+  expect(session.methodAvailable(method)).toBe(true);
+  const grant = session.readGrant(method);
+  expect(grant).toBe(session.readGrant("session-v2/sessions/list"));
+  session.begin(request)(sessionHostInitialize(3, "h", {}));
+  expect(session.methodAvailable(method)).toBe(false);
+  expect(session.acceptsResult(method, {}, grant)).toBe(false);
+  expect(
+    sessionV3[method].params.safeParse({
+      hostId: "h",
+      projectId: "p",
+      kind: "catalog",
+      cwd: "/not-a-grant",
+    }).success,
+  ).toBe(false);
 });
 
 test("a version 3 peer never sees a turn's model or sources, and other payloads pass through untouched", () => {

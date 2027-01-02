@@ -17,20 +17,31 @@ type Scope = {
 const ImageContext = createContext<
   (Scope & { images: ImageMemory; thumbnails: ImageMemory }) | undefined
 >(undefined);
-export function ChatImageScope({ api, cwd, id, children }: Scope & { children: ReactNode }) {
+export function ChatImageScope({
+  api,
+  cwd,
+  id,
+  children,
+}: Omit<Scope, "id"> & { id: string | undefined; children: ReactNode }) {
   const scope = useMemo(
-    () => ({
-      api,
-      cwd,
-      id,
-      images: new ImageMemory(),
-      // Virtualized rows and the attachment sheet share previews. Scrolling
-      // through previews must not evict the original the user just opened.
-      thumbnails: new ImageMemory(3 * 1024 * 1024),
-    }),
+    // Preserve the editor while creating a chat, without making a
+    // workspace image readable before the Host binds the Session.
+    () =>
+      !id
+        ? undefined
+        : {
+            api,
+            cwd,
+            id,
+            images: new ImageMemory(),
+            // Virtualized rows and the attachment sheet share previews. Scrolling
+            // through previews must not evict the original the user just opened.
+            thumbnails: new ImageMemory(3 * 1024 * 1024),
+          },
     [api, cwd, id],
   );
   useEffect(() => {
+    if (!scope) return;
     const clear = () => {
       scope.images.clear();
       scope.thumbnails.clear();

@@ -77,7 +77,7 @@ async function tick(): Promise<void> {
 
 describe("Pet projection protocol", () => {
   test("projects an automatic background wake with its fresh run identity", async () => {
-    const { client, server } = makePair(["session-a"]);
+    const { client, manager, server } = makePair(["session-a"]);
     try {
       await client.run({ sessionId: "session-a", task: "first", clientMessageId: "submit" });
       (server as any).notificationMailbox.enqueue(
@@ -91,7 +91,9 @@ describe("Pet projection protocol", () => {
         },
         "session-a",
       );
-      expect(await (server as any).wakeIdleSession("session-a")).toBe(true);
+      // enqueue notifies the owning server synchronously. A second manual
+      // wake races the automatic consumer and cannot claim the same result.
+      await manager.get("session-a")!.settled;
       const snapshot = (await client.requestExtension(
         GET_PET_PROJECTION_SNAPSHOT_METHOD,
       )) as PetProjectionSnapshotResult;

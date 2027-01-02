@@ -9,6 +9,7 @@ import { deliverAsyncUserAnswer } from "../protocol/async-user-answer.js";
 import { ChatSession } from "../protocol/chat-session.js";
 import type { LLMResponse, StreamEvent } from "../types.js";
 import { Engine } from "./engine.js";
+import type { EngineRunOptions } from "./run-types.js";
 
 const provider = "fake-steer-lifecycle";
 type Reply = Partial<LLMResponse> | void;
@@ -88,12 +89,15 @@ function setup(reply: Model["reply"] = () => {}, startup?: "ready" | "fail") {
   const events: StreamEvent[] = [];
   const run = (
     task: string,
-    options: { signal?: AbortSignal; onStream?(event: StreamEvent): void } = {},
+    options: Pick<
+      EngineRunOptions,
+      "signal" | "onStream" | "onSteerReady" | "sessionMessagePlan" | "trigger" | "teamAssignment"
+    > = {},
   ) =>
     engine.run(task, {
       sessionId: "s",
       cwd: dir,
-      signal: options.signal,
+      ...options,
       onStream: (event) => {
         events.push(event);
         options.onStream?.(event);
@@ -103,7 +107,48 @@ function setup(reply: Model["reply"] = () => {}, startup?: "ready" | "fail") {
   return { dir, engine, model, events, types, run, finishStartup: () => writeFileSync(open, "") };
 }
 
+const plan = {
+  teamId: "team.launch",
+  members: ["web", "qa"],
+  group: {
+    name: "Review",
+    roster: ["lead", "web", "qa"].map((profileName) => ({ profileName, label: profileName })),
+  },
+};
+
 describe("messages sent into a run", () => {
+  it("leave follow-ups in the Host queue for a new team selection, including on resume", async () => {
+    const f = setup();
+    const offered: boolean[] = [];
+    const attempts = {
+      onSteerReady: () => offered.push(true),
+      onStream(event: StreamEvent) {
+        if (event.type === "session_started")
+          offered.push(f.engine.enqueueSteer("s", "@qa verify", "next", "ask-user-1").accepted);
+      },
+    };
+    await f.run("@web check", { ...attempts, sessionMessagePlan: plan });
+    await f.run("continue review", attempts);
+    expect(offered).toEqual([false, false]);
+    expect(f.model.requests.join("")).toContain("continue review");
+    expect(f.model.requests.join("")).not.toContain("@qa verify");
+    expect(f.types()).not.toContain("steer_injected");
+  });
+
+  it("keep unrelated inputs out of a member report and restore normal steering afterwards", async () => {
+    const f = setup();
+    const offered: boolean[] = [];
+    const onStream = (event: StreamEvent) => {
+      if (event.type === "session_started")
+        offered.push(f.engine.enqueueSteer("s", "follow up", "next").accepted);
+    };
+    await f.run("review", { onStream, trigger: "host_message", teamAssignment: true });
+    expect(f.model.requests.join("")).not.toContain("follow up");
+    await f.run("direct", { onStream });
+    expect(offered).toEqual([false, true]);
+    expect(f.model.requests).toContainEqual(expect.stringMatching(/direct.*follow up/));
+  });
+
   it("are accepted while the run is still connecting its tools", async () => {
     const f = setup(undefined, "ready");
     let accepted: unknown;
@@ -174,34 +219,41 @@ describe("messages sent into a run", () => {
     expect(f.types().indexOf("steer_undelivered")).toBeLessThan(f.types().indexOf("turn_complete"));
   });
 
-  it("keep a late answer to a question: unread, it becomes a turn of its own", async () => {
-    const answered = Promise.withResolvers<void>();
-    const f = setup(async () => {
-      if (f.model.requests.length > 1) return;
-      await deliverAsyncUserAnswer({
-        session,
-        requestId: "question-1",
-        question: "Which colour?",
-        answer: "Green",
-        continuation: {},
-        requestingRun: session.settled,
-        isCurrent: () => true,
-        resolveWorkspace: async () => ({ cwd: f.dir }),
-        onStream() {},
-        onBoundary: (status) => status !== "start" && answered.resolve(),
-        onError: answered.reject,
+  it.each(["direct", "team"])(
+    "keep a late answer to a %s question in its own turn",
+    async (mode) => {
+      const answered = Promise.withResolvers<void>();
+      const f = setup(async () => {
+        if (f.model.requests.length > 1) return;
+        await deliverAsyncUserAnswer({
+          session,
+          requestId: "question-1",
+          question: "Which colour?",
+          answer: "Green",
+          continuation: {},
+          requestingRun: session.settled,
+          isCurrent: () => true,
+          resolveWorkspace: async () => ({ cwd: f.dir }),
+          onStream() {},
+          onBoundary: (status) => status !== "start" && answered.resolve(),
+          onError: answered.reject,
+        });
+        return { stopReason: "refusal" };
       });
-      return { stopReason: "refusal" };
-    });
-    const session = new ChatSession({ id: "s", engine: f.engine });
-    const onStream = (event: StreamEvent) => void f.events.push(event);
-    await session.enqueueTurn("first task", { cwd: f.dir, onStream });
-    expect(f.types()).toContain("steer_undelivered");
-    await answered.promise;
-    expect(f.model.requests).toContainEqual(
-      expect.stringMatching(/first task.*Which colour\?.*Green/),
-    );
-  });
+      const session = new ChatSession({ id: "s", engine: f.engine });
+      const onStream = (event: StreamEvent) => void f.events.push(event);
+      await session.enqueueTurn("first task", {
+        cwd: f.dir,
+        onStream,
+        ...(mode === "team" && { sessionMessagePlan: plan }),
+      });
+      expect(f.types()).toContain("steer_undelivered");
+      await answered.promise;
+      expect(f.model.requests).toContainEqual(
+        expect.stringMatching(/first task.*Which colour\?.*Green/),
+      );
+    },
+  );
 
   it("are refused once the run has stopped reading them", async () => {
     const f = setup();

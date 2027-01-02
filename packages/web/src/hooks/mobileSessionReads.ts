@@ -80,6 +80,15 @@ const INPUTS_KEY = "cs.sessionInputAttempts";
 const RETIRED_KEYS = ["cs.sessionReadHost", "cs.sessionReadCheckpoints"];
 const MAX_INPUTS = 128;
 export type WorkDraftRoot = { projectId: string; cwd?: string };
+/** The key is also used for the draft indicator on a listed chat. */
+export function workDraftKey(
+  authority: string,
+  projectId: string,
+  cwd: string | undefined,
+  sessionId: string,
+) {
+  return JSON.stringify([authority, projectId, cwd ?? null, sessionId]);
+}
 export type RegisteredWorkRead = WorkDraftRoot & { current(): boolean };
 type WorkDraftTarget = WorkDraftRoot & {
   sessionId: string;
@@ -500,12 +509,7 @@ export class MobileSessionReads {
             sessionId: target.sessionId,
             projectId: target.projectId === unassignedSessionProject ? null : target.projectId,
             cwd: target.cwd,
-            key: JSON.stringify([
-              target.authority,
-              target.projectId,
-              target.cwd ?? null,
-              target.sessionId,
-            ]),
+            key: workDraftKey(target.authority, target.projectId, target.cwd, target.sessionId),
           }
         : undefined;
     const previous = this.snapshot.draftTarget;

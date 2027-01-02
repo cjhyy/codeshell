@@ -36,6 +36,36 @@ describe("SendMessageToSession", () => {
     expect(rewritten.description).toContain("designer");
   });
 
+  test("an explicit handoff travels in the same bounded, authorized turn", async () => {
+    const seen: unknown[] = [];
+    const ctx = {
+      sessionMessages: {
+        targets,
+        send: async (input: unknown) => {
+          seen.push(input);
+          return targets[1];
+        },
+      },
+    } as unknown as ToolContext;
+    const task = { target_session_id: "review-session", message: "复核" };
+    await sendMessageToSessionTool({ ...task, handoff: "  前端已复现，见 notes.md  " }, ctx);
+    expect(seen).toEqual([
+      {
+        targetSessionId: "review-session",
+        message: "复核\n\n【交接背景】\n前端已复现，见 notes.md",
+      },
+    ]);
+    for (const handoff of [{}, null, "x".repeat(8001)])
+      expect(await sendMessageToSessionTool({ ...task, handoff }, ctx)).toContain("Error");
+    expect(
+      await sendMessageToSessionTool(
+        { ...task, message: "x".repeat(48000), handoff: "extra" },
+        ctx,
+      ),
+    ).toContain("Error");
+    expect(seen).toHaveLength(1);
+  });
+
   test("forwards one ordinary message to the selected Session without changing it", async () => {
     let sent: { targetSessionId: string; message: string } | undefined;
     const message = "  Please design the PRD in docs/prd.md.  ";

@@ -284,6 +284,14 @@ export interface EngineRunOptions {
    * persisted on first use (see SessionState.sessionBrief).
    */
   sessionBrief?: string;
+  /** Narrow the native message tool to team peers and optional steps. */
+  sessionMessagePlan?: import("../types.js").SessionState["sessionMessagePlan"];
+  /** Internal first delivery to a new recipient. Never a public Run parameter. */
+  sessionMessageTeamId?: string;
+  /** One delivery by the team router, including follow-ups. Never a standing role or grant. */
+  teamAssignment?: true;
+  /** Private Host origin of a newly materialized group member. */
+  sessionMessageOrigin?: "hub";
   /**
    * Host-authorized Sessions in the same project that this run may message.
    * The Engine validates the closed set against the source workspace

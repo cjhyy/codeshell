@@ -46,10 +46,12 @@ function useFolded(): [boolean, () => void] {
 /** The background work of the latest request, always the last rows of the Session. */
 export function BackgroundTasks({ state }: { state: SessionState }) {
   const { t } = useT();
-  const { active } = useScope();
+  const { active, teamEntries } = useScope();
   const [folded, toggle] = useFolded();
   const anchor = useAnchoredLayoutChange();
-  const items = backgroundTasks(state);
+  // A completed team reply has its own expandable row on the lead's turn.
+  // Keep live work, unrecognized receipts and all other background tasks.
+  const items = backgroundTasks(state).filter((item) => !teamEntries?.get(item)?.report);
   const unlisted = active() ? unlistedTasks(state, items) : [];
   if (!items.length && !unlisted.length) return null;
   const extra = unlisted.reduce((sum, { count }) => sum + count, 0);

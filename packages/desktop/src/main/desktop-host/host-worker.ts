@@ -1,6 +1,6 @@
 import { isWorkerDecision, type workerApprovalDispatch } from "./worker-approvals.js";
 import { targetsQuickChat } from "../../shared/desktop-agent-methods.js";
-import { interruptSessionTurn, isHostQuickChatId, nativeQuickChatStopResult } from "@cjhyy/code-shell-host/session-v2";
+import { interruptSessionTurn, isHostQuickChatId, nativeQuickChatStopResult, teamCreationModel } from "@cjhyy/code-shell-host/session-v2";
 import { randomUUID } from "node:crypto";
 import { creationMount } from "@cjhyy/code-shell-core/internal";
 import type { NativeRetryScope } from "./native-creation-retry.js";
@@ -218,6 +218,20 @@ export function bindHostWorker(
     }
     if (notification?.method === "host/sessionBackground" && notification.id === undefined) {
       observers.sessionLive?.background(notification.params);
+      return;
+    }
+    if (notification?.method === "host/teamSessionCreated") {
+      // The native worker is the only source of this private proof. Consume it
+      // here, even when malformed. No projection or renderer receives it.
+      const handler = observers.sessionRegistration;
+      const creation = nativeTeamCreation(notification.params);
+      if (notification.id === undefined && creation && handler) {
+        const { sessionId, projectId, createdAt } = creation;
+        void handler.register({ sessionId, projectId, createdAt }, creation)
+          .then((ok) => {
+            if (!ok) handler.failed(new Error("Team Session registration was not confirmed"));
+          }, handler.failed);
+      }
       return;
     }
     if (observers.petProjection?.observe(parsed)) return;
@@ -908,6 +922,24 @@ function refusal<T>(run: Promise<T>): Promise<T> {
       ? new WorkerCommandError({ code: error.code, message: error.message })
       : error;
   });
+}
+
+function nativeTeamCreation(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const { sessionId, projectId, teamId, rootId, cwd, proofId, createdAt } =
+    value as Record<string, unknown>;
+  if (
+    typeof sessionId !== "string" || !sessionId ||
+    typeof teamId !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(teamId) ||
+    typeof projectId !== "string" || !projectId ||
+    typeof rootId !== "string" || !rootId ||
+    typeof cwd !== "string" || !cwd ||
+    typeof proofId !== "string" || !proofId ||
+    typeof createdAt !== "number" || !Number.isSafeInteger(createdAt)
+  ) return;
+  const binding = teamCreationModel(value as Record<string, unknown>);
+  if (!binding) return;
+  return { sessionId, projectId, teamId, rootId, cwd, proofId, createdAt, ...binding };
 }
 
 /** The existing trusted worker stream supplies the creation receipt. Session

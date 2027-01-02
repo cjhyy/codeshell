@@ -112,6 +112,14 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS desktop_draft_proofs (
     token TEXT PRIMARY KEY, proofId TEXT NOT NULL UNIQUE, runtime TEXT NOT NULL
   );
+  -- An unstarted group member may be materialized by a Host message once.
+  -- Deleting that member must not make its id a fresh draft again. Retain
+  -- the first incarnation with the lead until the lead itself is deleted.
+  CREATE TABLE IF NOT EXISTS session_bot_peers (
+    sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, peerId TEXT NOT NULL,
+    firstIncarnation TEXT, PRIMARY KEY(sessionId, incarnation, peerId)
+  );
+  CREATE INDEX IF NOT EXISTS session_bot_member ON session_bot_peers(peerId);
   CREATE TABLE IF NOT EXISTS session_title_attempts (
     sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, runId TEXT NOT NULL,
     PRIMARY KEY (sessionId, incarnation)

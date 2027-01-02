@@ -1,9 +1,16 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "./chat-content.css";
+@import "./bot-mode.css";
 
 /* Dark mode is driven by a `.dark` class on <html> (see theme.ts). */
 @custom-variant dark (&:is(.dark *));
+
+/* The narrow drawer and its menus share a modal focus boundary at z-40.
+   A background notification must not intercept the bottom menu actions. */
+body:has([data-sidebar-backdrop]) [data-toast-viewport] {
+  z-index: 39;
+}
 
 /* The vendor syntax sheet is unlayered. Scope these overrides to our code
    blocks so its white background and light-only colors do not escape the theme. */
