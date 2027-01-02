@@ -8,7 +8,6 @@ import {
 } from "@cjhyy/code-shell-pet/host";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import {
   NOW,
   SID,
@@ -337,11 +336,6 @@ describe("bound Session replies", () => {
    */
   function realBridge(tapFirst = true, external = false) {
     const listeners: SessionOutcomeListener[] = [];
-    const worker = {
-      requestWorker: async () => ({ ok: true }),
-      injectWorkerMessage: () => undefined,
-      subscribeOutbound: () => () => undefined,
-    };
     const sessions = {
       subscribe: (listener: SessionOutcomeListener) => {
         listeners.push(listener);
@@ -370,19 +364,12 @@ describe("bound Session replies", () => {
         }) as PetReusableSessionCandidate,
       directoryExists: async () => true,
       createRunner: (onTurn) =>
-        createBoundSessionRunner(
-          worker,
-          injectMobileRunAndAwaitAcceptance,
-          { getSnapshot: () => ({ sessions: [] }), refreshCatalog: async () => undefined },
-          onTurn,
-          sessions,
-          {
-            queueNative: async () => {
-              throw Error("unexpected queue");
-            },
-            ownerRunFields: async () => ({}),
+        createBoundSessionRunner(sessions, onTurn, {
+          queueNative: async () => {
+            throw Error("unexpected queue");
           },
-        ),
+          ownerRunFields: async () => ({}),
+        }),
       health: { check: async () => ({ ok: true }) },
       describeStatus: async () => "",
       publish: async (event) => {

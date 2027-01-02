@@ -16,12 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { parseBoundSessionCommand, type ConversationSessionRoute } from "../index.js";
-import type {
-  InjectMobileRun,
-  MobileRunBridge,
-  OwnerRunFields,
-  SessionRouteControlRequest,
-} from "./host-contracts.js";
+import type { OwnerRunFields, SessionRouteControlRequest } from "./host-contracts.js";
 import type { MimiConversationRoutes } from "./mimi-conversation-routes-contract.js";
 import { createConversationSessionBindValidator } from "./conversation-session-bind-validator.js";
 import {
@@ -33,14 +28,9 @@ import {
   type BoundSessionRunner,
 } from "./session-conversation-bridge.js";
 import { createSessionBindHostAction, type BindActionContext } from "./session-bind-host-action.js";
-import { submitSessionTurn } from "./session-turn.js";
 import { imConversationRouteKey } from "./session-turn-scheduler.js";
 import type { PetReusableSessionCandidate } from "./pet-dispatch-service.js";
-import {
-  closingOutcome,
-  sessionOutcomeStreamOf,
-  type SessionOutcomeStream,
-} from "./session-outcome.js";
+import { closingOutcome, type SessionOutcomeStream } from "./session-outcome.js";
 
 export interface SessionBridgeWiringDeps {
   routes: MimiConversationRoutes;
@@ -251,40 +241,11 @@ export function sessionRouteHandler(deps: {
   };
 }
 
-/** Minimal worker seam: the same request shape PetDispatchService uses. */
-export interface BridgeWorkerLike extends MobileRunBridge {
-  requestWorker(
-    method: string,
-    params: Record<string, unknown>,
-    options: {
-      settleOnExit?: boolean;
-      failFast?: boolean;
-      meta: { origin: "host"; producer: string };
-    },
-  ): Promise<{ ok: boolean; result?: unknown; message?: string }>;
-  /** Live protocol stream, used to observe turn boundaries and steer uptake. */
-  subscribeOutbound(
-    listener: (line: string, snapshotEntry?: { sessionId: string; event: unknown }) => void,
-  ): () => void;
-}
-
 /** Minimal projection seam: whether a Session is currently running. */
 export interface BridgeAggregatorLike {
   getSnapshot(): { sessions: readonly { agentSessionId: string; runState: string }[] };
   refreshCatalog(force: boolean): Promise<unknown>;
 }
-
-function workerBoolean(result: unknown, key: string): boolean | undefined {
-  if (!result || typeof result !== "object" || Array.isArray(result)) return undefined;
-  const value = (result as Record<string, unknown>)[key];
-  return typeof value === "boolean" ? value : undefined;
-}
-
-const META = {
-  settleOnExit: true,
-  failFast: true,
-  meta: { origin: "host" as const, producer: "session-bridge" },
-};
 
 /** Emitted when a Session finishes a turn and produced user-facing text. */
 export interface BoundSessionTurnResult {
@@ -298,277 +259,106 @@ export interface BoundSessionTurnResult {
 /** Main-owned runtime route; identity must survive an inactive external process. */
 export interface BoundExternalSessionRunner {
   isExternal(sessionId: string): boolean;
-  isRunning(sessionId: string): boolean;
   /** Resolve on durable admission, while completion continues on the Session stream. */
-  run: BoundSessionRunner["run"];
-  stop?(sessionId: string): Promise<unknown>;
+  run(input: BoundSessionInput): Promise<{
+    started: boolean;
+    reason?: string;
+    /** It may have been accepted; otherwise it was not, for `reason`. */
+    uncertain?: true;
+  }>;
 }
 
 /**
- * Drive a Work Session through its native worker or Main-owned external runtime.
- *
- * Two contracts matter here and both were wrong before:
- *
- * - `agent/run` takes `task`, not `message`. Core rejects anything else at
- *   ingress (protocol/server.ts runInputError), so a misnamed field silently
- *   refused every delivery.
- * - the run RPC resolves only when the whole turn ENDS, which for a real
- *   Session is minutes. Waiting on it would blow the worker timeout and make
- *   the caller re-send. Acceptance is taken from the `agent/runAccepted`
- *   notification instead, and the reply is reported later through `onTurn`.
+ * Hands a chat's messages to a Work Session and reports its turns' replies.
+ * A native Session's messages wait in the Host's queue, an external one's go
+ * through its own submission. Nothing here sends, appends or stops a turn.
  */
 export function createBoundSessionRunner(
-  worker: BridgeWorkerLike,
-  /** The Host's run submission, which waits for the worker's acceptance. */
-  injectRun: InjectMobileRun,
-  aggregator: BridgeAggregatorLike,
+  /** The Session stream with the deriver's outcomes, from Main's one tap. */
+  sessions: SessionOutcomeStream,
   onTurn: ((result: BoundSessionTurnResult) => void | Promise<void>) | undefined,
-  /**
-   * The Session stream with the deriver's outcomes. Main passes its one tap's
-   * stream; without it the runner interprets the worker stream itself.
-   */
-  sessions: SessionOutcomeStream = sessionOutcomeStreamOf((listener) =>
-    worker.subscribeOutbound(listener),
-  ),
   options: {
     external?: BoundExternalSessionRunner;
     queueNative(input: BoundSessionInput): Promise<string | void>;
     ownerRunFields: OwnerRunFields;
-    /**
-     * Optional Host-owned stream exclusions. External Sessions this runner
-     * drives must remain on the shared stream for completion and reply delivery.
-     */
-    ignores?: (sessionId: string) => boolean;
   },
-): BoundSessionRunner & { stop(sessionId: string): Promise<unknown> } {
-  const injected = new Set<string>();
-  interface ObservedRun {
-    done: Promise<void>;
-    resolve: () => void;
-    runId?: string;
-    clientMessageId?: string;
-    fallbackTurnId: string;
-  }
-  const running = new Map<string, ObservedRun>();
+): BoundSessionRunner {
+  /** The run each Session is in: it names a reply whose closing event does not. */
+  const runs = new Map<string, { runId?: string; clientMessageId?: string; fallback: string }>();
   const completed = new Set<string>();
   const publishing = new Set<string>();
+  const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
 
-  function beginRun(sessionId: string, clientMessageId?: string): ObservedRun {
-    const existing = running.get(sessionId);
-    if (existing) return existing;
-    let resolve!: () => void;
-    const done = new Promise<void>((r) => {
-      resolve = r;
-    });
-    const entry = { done, resolve, clientMessageId, fallbackTurnId: randomUUID() };
-    running.set(sessionId, entry);
-    return entry;
-  }
-
-  function endRun(sessionId: string, expected?: ObservedRun): void {
-    const entry = running.get(sessionId);
-    if (!entry || (expected && entry !== expected)) return;
-    running.delete(sessionId);
-    entry.resolve();
-  }
-
-  function belongsToRun(record: Record<string, unknown>, run: ObservedRun): boolean {
-    if (typeof record.runId === "string" && run.runId) return record.runId === run.runId;
-    if (typeof record.clientMessageId === "string" && run.clientMessageId) {
-      return record.clientMessageId === run.clientMessageId;
-    }
-    return true;
-  }
-
-  // One tap serves steer confirmation, turn boundaries and reply capture.
   sessions.subscribe((sessionId, event, outcomes) => {
     if (!sessionId || !event || typeof event !== "object" || Array.isArray(event)) return;
     const record = event as Record<string, unknown>;
     // Child events share the parent's stream envelope. They cannot settle its
     // turn or become a private-chat reply.
     if (record.agentId !== undefined) return;
-    if (options.ignores?.(sessionId)) return;
-    const type = record.type;
-    if (type === "steer_injected" && typeof record.id === "string") {
-      injected.add(`${sessionId}\u0000${record.id}`);
+    const runId = text(record.runId);
+    const clientMessageId = text(record.clientMessageId);
+    const run = runs.get(sessionId);
+    const same = run && (runId && run.runId ? runId === run.runId : true);
+    if (record.type === "session_started" || record.type === "stream_request_start") {
+      // Only an explicit run boundary replaces the current run. A late
+      // model-step event from an older one must not.
+      if (run && !same && record.type !== "session_started") return;
+      const before = same ? run : undefined;
+      runs.set(sessionId, {
+        fallback: before?.fallback ?? randomUUID(),
+        runId: runId ?? before?.runId,
+        clientMessageId: clientMessageId ?? before?.clientMessageId,
+      });
       return;
     }
-    if (type === "session_started" || type === "stream_request_start") {
-      let entry = running.get(sessionId);
-      if (entry && !belongsToRun(record, entry)) {
-        // Only an explicit run boundary can replace the current owner. A late
-        // model-step event from an older run must not steal the new run.
-        if (type !== "session_started") return;
-        endRun(sessionId, entry);
-        entry = undefined;
-      }
-      entry ??= beginRun(sessionId);
-      if (typeof record.runId === "string") entry.runId = record.runId;
-      if (typeof record.clientMessageId === "string")
-        entry.clientMessageId = record.clientMessageId;
-      return;
-    }
-    if (type === "assistant_message") {
-      // A message is evidence of a run in flight; its text is the deriver's to keep.
-      if (!running.has(sessionId)) beginRun(sessionId);
-      return;
-    }
-    if (type === "turn_complete") {
-      const entry = running.get(sessionId);
-      const matching = entry && belongsToRun(record, entry) ? entry : undefined;
-      // Exactly the text the outcome says is forwarded (the notice plan reads the same).
-      const text = closingOutcome(outcomes)?.replyText;
-      const turnId =
-        (typeof record.runId === "string" && record.runId) ||
-        matching?.runId ||
-        (typeof record.clientMessageId === "string" && record.clientMessageId) ||
-        matching?.clientMessageId ||
-        matching?.fallbackTurnId;
-      if (matching) endRun(sessionId, matching);
-      if (!text || !turnId) return;
-      const key = `${sessionId}\u0000${turnId}`;
-      if (completed.has(key) || publishing.has(key)) return;
-      publishing.add(key);
-      try {
-        const delivery = onTurn?.({ sessionId, turnId, text });
-        void Promise.resolve(delivery).then(
-          () => {
-            publishing.delete(key);
-            completed.add(key);
-            if (completed.size > 1_000) completed.delete(completed.values().next().value!);
-          },
-          () => {
-            publishing.delete(key);
-          },
-        );
-      } catch {
+    if (record.type === "assistant_message" && !run)
+      runs.set(sessionId, { fallback: randomUUID() });
+    if (record.type !== "turn_complete") return;
+    const current = same ? run : undefined;
+    if (current) runs.delete(sessionId);
+    // Exactly the text the outcome says is forwarded (the notice plan reads the same).
+    const reply = closingOutcome(outcomes)?.replyText;
+    const turnId =
+      runId ?? current?.runId ?? clientMessageId ?? current?.clientMessageId ?? current?.fallback;
+    if (!reply || !turnId) return;
+    const key = `${sessionId}\u0000${turnId}`;
+    if (completed.has(key) || publishing.has(key)) return;
+    publishing.add(key);
+    void (async () => onTurn?.({ sessionId, turnId, text: reply }))().then(
+      () => {
         publishing.delete(key);
-      }
-    }
+        completed.add(key);
+        if (completed.size > 1_000) completed.delete(completed.values().next().value!);
+      },
+      () => {
+        publishing.delete(key);
+      },
+    );
   });
 
-  async function submitRun(input: BoundSessionInput): ReturnType<BoundSessionRunner["run"]> {
-    const { sessionId, text, clientMessageId, fromOwner } = input;
-    // Resolve identity before reserving a run, so a failed identity read neither
-    // dispatches natively nor leaves a synthetic run permanently active.
-    const external = options.external?.isExternal(sessionId) ? options.external : undefined;
-    const existing = running.get(sessionId);
-    const entry = beginRun(sessionId, clientMessageId);
-    // Persistent external identity owns this input even when no CLI process is
-    // live. An unavailable or refused external runtime must never spend a native
-    // API request as an implicit replacement.
-    if (external) {
-      try {
-        const acceptance = await external.run(input);
-        if (!acceptance.started && !existing) endRun(sessionId, entry);
-        return acceptance;
-      } catch (error) {
-        if (!existing) endRun(sessionId, entry);
-        return {
-          started: false,
-          reason: error instanceof Error ? error.message : String(error),
-          uncertain: true,
-        };
-      }
-    }
-    const acceptance = await submitSessionTurn(
-      { worker, injectRun, ownerRunFields: options.ownerRunFields },
-      {
-        id: `session-bridge-run-${randomUUID()}`,
-        // `task` is the model-facing input. `displayText` also makes the
-        // existing Session emit `session_user_message`, so a desktop renderer
-        // that already has this Session open sees the IM turn immediately.
-        // The transcript would still persist `task` without it, but the live
-        // chat would have no user bubble until a later cold re-hydration.
-        params: {
-          sessionId,
-          task: text,
-          displayText: text,
-          clientMessageId,
-          requireExisting: true,
-        },
-      },
-      META.meta,
-      fromOwner,
-    );
-    if (!acceptance.ok) {
-      // A refused successor must never settle the turn already in flight.
-      if (!existing) endRun(sessionId, entry);
-      return {
-        started: false,
-        reason: acceptance.message,
-        ...(acceptance.uncertain && { uncertain: true }),
-      };
-    }
-    return { started: true };
-  }
-
+  const refusal = (error: unknown, uncertain: boolean) =>
+    Object.assign(new Error(error instanceof Error ? error.message : String(error)), { uncertain });
   return {
-    isRunning: async (sessionId) => {
-      if (running.has(sessionId)) return true;
-      if (options.external?.isExternal(sessionId)) {
-        return options.external.isRunning(sessionId);
-      }
-      const session = aggregator
-        .getSnapshot()
-        .sessions.find((entry) => entry.agentSessionId === sessionId);
-      return session?.runState === "running" || session?.runState === "queued";
-    },
-    run: submitRun,
-    steer: async ({ sessionId, text, id, clientMessageId }) => {
-      if (options.external?.isExternal(sessionId)) return { accepted: false };
-      const response = await worker.requestWorker(
-        "agent/steer",
-        { sessionId, text, id, clientMessageId },
-        META,
-      );
-      return { accepted: response.ok && workerBoolean(response.result, "accepted") === true };
-    },
-    unsteer: async ({ sessionId, id }) => {
-      if (options.external?.isExternal(sessionId)) return { removed: true };
-      const response = await worker.requestWorker("agent/unsteer", { sessionId, id }, META);
-      // Treat an unknown answer as "we took it back" so the message is re-run
-      // rather than assumed delivered.
-      return { removed: !response.ok || workerBoolean(response.result, "removed") !== false };
-    },
-    wasInjected: (sessionId, id) =>
-      !options.external?.isExternal(sessionId) && injected.has(`${sessionId}\u0000${id}`),
-    runDone: (sessionId) => running.get(sessionId)?.done ?? Promise.resolve(),
-    queueNextTurn: async (input) => {
-      if (!options.external?.isExternal(input.sessionId)) {
-        // Report a definite refusal before enqueue. The Host reads the actual
-        // settings again at dispatch, after any preceding turn has finished.
-        try {
-          await options.ownerRunFields(input.sessionId, input.fromOwner);
-        } catch (error) {
-          throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), {
-            uncertain: false,
-          });
-        }
-        return options.queueNative(input);
-      }
-      const result = await submitRun(input);
-      if (!result.started) {
-        throw Object.assign(new Error(result.reason ?? "the Session refused the queued message"), {
-          uncertain: result.uncertain === true,
+    async queueNextTurn(input) {
+      // The persisted identity owns this input even when no CLI process is live. An
+      // unavailable external runtime must never spend a native API request instead.
+      if (options.external?.isExternal(input.sessionId)) {
+        const result = await options.external.run(input).catch((error: unknown) => {
+          throw refusal(error, true);
         });
+        if (!result.started)
+          throw refusal(
+            result.reason ?? "the Session refused the queued message",
+            result.uncertain === true,
+          );
+        return;
       }
-    },
-    supportsSteer: (sessionId) => {
-      if (options.external?.isExternal(sessionId)) return false;
-      const session = aggregator
-        .getSnapshot()
-        .sessions.find((entry) => entry.agentSessionId === sessionId);
-      return session !== undefined;
-    },
-    stop: async (sessionId) => {
-      if (options.external?.isExternal(sessionId)) {
-        if (!options.external.stop) throw new Error("External Session stop is unavailable");
-        return options.external.stop(sessionId);
-      }
-      const response = await worker.requestWorker("agent/cancel", { sessionId }, META);
-      if (!response.ok) throw new Error(response.message ?? "Session stop was refused");
-      return response.result;
+      // Report a definite refusal before enqueue. The Host reads the actual
+      // settings again at dispatch, after any preceding turn has finished.
+      await options.ownerRunFields(input.sessionId, input.fromOwner).catch((error: unknown) => {
+        throw refusal(error, false);
+      });
+      return options.queueNative(input);
     },
   };
 }

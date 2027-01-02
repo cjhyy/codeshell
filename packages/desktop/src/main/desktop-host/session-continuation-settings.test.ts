@@ -8,10 +8,10 @@ import {
   ConversationSessionRouteStore,
   createBoundSessionHealth,
   createBoundSessionRunner,
+  type BoundSessionInput,
   createOwnerReplyHandling,
   createSessionBridgeWiring,
 } from "@cjhyy/code-shell-pet/host";
-import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { admitRunThroughHost, ownerRunFieldsThrough } from "../run-admission-client.js";
 import { SessionCreation } from "./session-creation.js";
@@ -115,13 +115,25 @@ async function host(settings: { permission?: string; model?: string; effort?: st
     },
     requestWorker: async () => ({ ok: true as const, result: {} }),
   };
+  const ownerRunFields = ownerRunFieldsThrough(admitRunThroughHost(call as CallShellBusiness));
   return {
     home,
     cwd,
     sessionsRoot,
     worker,
     sent,
-    ownerRunFields: ownerRunFieldsThrough(admitRunThroughHost(call as CallShellBusiness)),
+    ownerRunFields,
+    /** The Host's queue, dispatching at once: it reads the settings again. */
+    async queueNative({ sessionId, text, fromOwner }: BoundSessionInput) {
+      if (!sessions.exists(sessionId))
+        throw Object.assign(Error("会话已经不存在。"), { uncertain: false });
+      sent.push({
+        sessionId,
+        task: text,
+        requireExisting: true,
+        ...(await ownerRunFields(sessionId, fromOwner)),
+      });
+    },
     choose: (patch: Parameters<SessionV2Directory["updateSettings"]>[1]) =>
       directory.updateSettings(key(), patch, actor),
     archive: () => directory.updateMeta(key(), { archived: true }, actor),
@@ -155,22 +167,10 @@ const entries: [string, (h: Host) => Promise<Send>][] = [
           updatedAt: Date.now(),
         }),
         createRunner: (onTurn) =>
-          createBoundSessionRunner(
-            h.worker,
-            injectMobileRunAndAwaitAcceptance,
-            projection,
-            onTurn,
-            undefined,
-            {
-              ownerRunFields: h.ownerRunFields,
-              async queueNative({ sessionId, text, fromOwner }) {
-                h.sent.push({
-                  sessionId, task: text, requireExisting: true,
-                  ...await h.ownerRunFields(sessionId, fromOwner),
-                });
-              },
-            },
-          ),
+          createBoundSessionRunner({ subscribe: () => () => {} }, onTurn, {
+            ownerRunFields: h.ownerRunFields,
+            queueNative: h.queueNative,
+          }),
         health: createBoundSessionHealth(projection, h.sessionsRoot),
         describeStatus: async () => "",
         publish: async () => {},
@@ -214,7 +214,7 @@ const entries: [string, (h: Host) => Promise<Send>][] = [
       };
       const { actions } = createOwnerReplyHandling({
         worker: h.worker,
-        injectRun: injectMobileRunAndAwaitAcceptance,
+        queueNative: h.queueNative,
         ownerRunFields: h.ownerRunFields,
         external: () => undefined,
         externalState: { hasSession: () => false, isSessionRunning: () => false },

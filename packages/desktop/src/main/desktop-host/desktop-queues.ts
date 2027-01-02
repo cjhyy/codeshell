@@ -5,9 +5,13 @@ import {
 import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { buildItemHandoff } from "../../shared/session-handoff.js";
 import { sessionV3, unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
-import { ownerRunFieldsThrough, type AdmitRun } from "../run-admission-client.js";
+import {
+  admittedRunFields,
+  ownerRunFieldsThrough,
+  type AdmitRun,
+} from "../run-admission-client.js";
 import type { HostRequestContext } from "./authority.js";
-import { boundSessionInputs, openAnswer } from "./bound-session-inputs.js";
+import { boundSessionInputs, openAnswer, type HostRunFields } from "./bound-session-inputs.js";
 import type { bindHostWorker } from "./host-worker.js";
 import type { DesktopSessionRuntime } from "./session-runtime.js";
 import type {
@@ -35,10 +39,19 @@ export function desktopQueues(deps: {
   const ready = () => !!deps.worker()?.hasLiveWorker();
   const startWorker = () => deps.worker()?.requestStart();
   async function dispatch(
-    ...[params, context, owner]: [...Parameters<NativeInputDispatch>, boolean]
+    ...[params, context, owner, limits]: [
+      ...Parameters<NativeInputDispatch>,
+      owner: boolean,
+      limits?: HostRunFields,
+    ]
   ) {
+    const { modelPin, ownPermission, ...narrower } = limits ?? {};
     for (;;) {
-      const settings = await fields(String(params.sessionId), owner ? true : undefined);
+      const sessionId = String(params.sessionId);
+      // A reply from anyone but the owner is held to accepting edits.
+      const settings = ownPermission
+        ? await admittedRunFields(deps.admit, { sessionId, version: 3, requested: {} }, modelPin)
+        : await fields(sessionId, owner ? true : undefined);
       const pending = context.progress.pendingStop?.();
       if (pending) {
         await pending;
@@ -46,7 +59,7 @@ export function desktopQueues(deps: {
       }
       const worker = deps.worker();
       if (!worker) throw Error("Worker is unavailable");
-      return worker.sendBoundInput({ ...params, ...settings }, context);
+      return worker.sendBoundInput({ ...params, ...settings, ...narrower }, context);
     }
   }
   const bound = boundSessionInputs({

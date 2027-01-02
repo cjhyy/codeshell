@@ -8,27 +8,45 @@ import { ErrorCodes } from "@cjhyy/code-shell-core";
 import { makeCronRunnerWithResume } from "./automation-host.js";
 import { automationLifecycleNotification } from "./automation-notification.js";
 import { AUTOMATION_ARCHIVED_SESSION_REASON } from "./automation-authority.js";
+import type { HostInputOutcome, HostSessionInput } from "./desktop-host/bound-session-inputs.js";
 import {
   createAutomationResumeTurn,
+  type AutomationHostInputs,
   type AutomationResumeBridge,
 } from "./automation-resume-turn.js";
 
-type Outcome = Awaited<ReturnType<AutomationResumeBridge["requestWorker"]>>;
-type Call = { method: string; params: Record<string, unknown>; options: Record<string, unknown> };
+type Outcome = HostInputOutcome;
+type Call = { method: string; params: Record<string, unknown> };
 
-function fakeBridge(answer: (call: Call) => Promise<Outcome>) {
+/** The Host's queue, and the worker that a stop of the started turn goes to. */
+function fakeHost(
+  answer: (input: HostSessionInput) => Promise<Outcome>,
+  options: { waiting?: boolean; archived?: boolean; cancel?: () => void } = {},
+) {
+  const sent: HostSessionInput[] = [];
   const calls: Call[] = [];
   const bridge: AutomationResumeBridge = {
-    requestWorker: (method, params, _timeoutMs, options) => {
-      const call = { method, params, options: options as Record<string, unknown> };
-      calls.push(call);
-      return answer(call);
+    requestWorker: async (method, params) => {
+      calls.push({ method, params });
+      options.cancel?.();
+      return { ok: true, result: { cancelled: true } };
     },
   };
-  return { bridge, calls };
+  const host: AutomationHostInputs = {
+    run(input) {
+      sent.push(input);
+      return answer(input);
+    },
+    async withdraw() {
+      if (options.waiting) options.cancel?.();
+      return options.waiting === true;
+    },
+    archived: async () => options.archived === true,
+  };
+  return { bridge, host, sent, calls };
 }
 
-function setup(bridge: AutomationResumeBridge) {
+function setup({ bridge, host }: Pick<ReturnType<typeof fakeHost>, "bridge" | "host">) {
   const scheduler = new CronScheduler();
   const events: CronJobLifecycleEvent[] = [];
   scheduler.setJobEventListener((event) => events.push(event));
@@ -41,6 +59,7 @@ function setup(bridge: AutomationResumeBridge) {
       },
       createAutomationResumeTurn({
         bridge: () => bridge,
+        host,
         notifyMissingTarget: async (job) => {
           missing.push(job);
         },
@@ -59,96 +78,78 @@ function setup(bridge: AutomationResumeBridge) {
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+async function once(
+  outcome: Outcome,
+  options?: Parameters<typeof fakeHost>[1],
+): Promise<ReturnType<typeof setup> & { sent: HostSessionInput[] }> {
+  const fake = fakeHost(async () => outcome, options);
+  const made = setup(fake);
+  expect(made.scheduler.runNow(made.job.id)).toBe(true);
+  await tick();
+  made.scheduler.stopAll();
+  return { ...made, sent: fake.sent };
+}
+
 describe("automation resume turn", () => {
-  test("a worker rejection is reported as a failure, not a completion", async () => {
-    const { bridge } = fakeBridge(async () => ({
-      ok: false,
-      code: -32603,
-      message: "worker failed to initialize model",
-    }));
-    const { scheduler, events, job } = setup(bridge);
-    expect(scheduler.runNow(job.id)).toBe(true);
-    await tick();
+  test.each<[string, Outcome, string]>([
+    ["a worker rejection", { status: "failed", message: "no model" }, "no model"],
+    ["an outcome nobody can confirm", { status: "unconfirmed" }, "不会自动重发"],
+  ])("%s is reported as a failure, not a completion", async (_name, outcome, reason) => {
+    const { events, sent } = await once(outcome);
     expect(events.map((event) => event.type)).toEqual(["job_start", "job_error"]);
     const notification = automationLifecycleNotification(events[1]!);
     expect(notification?.type).toBe("automation.failed");
-    expect(notification?.text).toContain("worker failed to initialize model");
-    scheduler.stopAll();
+    expect(notification?.text).toContain(reason);
+    expect(sent).toHaveLength(1);
   });
 
   test("a long accepted turn keeps the job running so it cannot be queued again", async () => {
-    let finish!: (outcome: Outcome) => void;
-    const { bridge, calls } = fakeBridge(
-      (call) =>
-        new Promise<Outcome>((resolve) => {
-          if (call.method === "agent/run") finish = resolve;
-        }),
-    );
-    const { scheduler, events, job } = setup(bridge);
+    const gate = Promise.withResolvers<Outcome>();
+    const fake = fakeHost(() => gate.promise);
+    const { scheduler, events, job } = setup(fake);
     expect(scheduler.runNow(job.id)).toBe(true);
     await tick();
-    // The request tracks the turn to completion, not a fixed round budget.
-    expect(calls[0]?.options).toMatchObject({
-      waitForRunCompletion: true,
-      failFast: true,
-      settleOnExit: true,
-    });
-    expect(calls[0]?.params).toMatchObject({
-      sessionId: "s-bound",
-      requireExisting: true,
-      requireUnarchived: true,
-      allowBackgroundShells: false,
-      trigger: "host_message",
-    });
+    expect(fake.sent).toEqual([
+      {
+        source: "automation",
+        sessionId: "s-bound",
+        text: "check the build",
+        clientMessageId: expect.stringContaining(`automation:${job.id}:`),
+      },
+    ]);
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(events.map((event) => event.type)).toEqual(["job_start"]);
     scheduler.runNow(job.id);
     await tick();
-    expect(calls.filter((call) => call.method === "agent/run")).toHaveLength(1);
+    expect(fake.sent).toHaveLength(1);
     expect(job.runCount).toBe(1);
-    finish({ ok: true, result: { text: "done", reason: "completed" } });
+    gate.resolve({ status: "ended", text: "done", reason: "completed" });
     await tick();
     expect(events.map((event) => event.type)).toEqual(["job_start", "job_end"]);
     scheduler.stopAll();
   });
 
-  test("a worker that exits mid-turn fails the run", async () => {
-    const { bridge } = fakeBridge(async () => ({
-      ok: false,
-      message: "the agent worker exited before responding",
-    }));
-    const { scheduler, events, job } = setup(bridge);
-    scheduler.runNow(job.id);
-    await tick();
-    expect(events.map((event) => event.type)).toEqual(["job_start", "job_error"]);
-    scheduler.stopAll();
+  test("a held queue leaves the job on and says why this run did not happen", async () => {
+    const { events, scheduler, job } = await once({ status: "skipped", message: "队列已暂停" });
+    expect(events.at(-1)).toMatchObject({ type: "job_stopped", reason: "队列已暂停" });
+    expect(scheduler.get(job.id)?.enabled).toBe(true);
   });
 
-  test("a deleted bound conversation stops the job", async () => {
-    const { bridge } = fakeBridge(async () => ({
-      ok: false,
-      code: ErrorCodes.SessionNotFound,
-      message: "session not found",
-    }));
-    const { scheduler, events, job, missing } = setup(bridge);
-    scheduler.runNow(job.id);
-    await tick();
+  test.each<[string, Outcome]>([
+    ["before it was sent", { status: "unavailable" }],
+    ["by the worker", { status: "failed", code: ErrorCodes.SessionNotFound, message: "gone" }],
+  ])("a deleted conversation, found %s, stops the job", async (_name, outcome) => {
+    const { scheduler, events, job, missing } = await once(outcome);
     expect(events.map((event) => event.type)).toEqual(["job_start", "job_stopped"]);
     expect(missing).toHaveLength(1);
     expect(scheduler.get(job.id)?.enabled).toBe(false);
-    scheduler.stopAll();
   });
 
-  test("an archive rejection from the worker stops the job with a recovery message", async () => {
-    const { bridge } = fakeBridge(async () => ({
-      ok: false,
-      code: ErrorCodes.SessionArchived,
-      message: "Session is archived",
-    }));
-    const { scheduler, events, job, missing } = setup(bridge);
-    scheduler.runNow(job.id);
-    await tick();
-
+  test.each<[string, Outcome]>([
+    ["before it was sent", { status: "unavailable" }],
+    ["by the worker", { status: "failed", code: ErrorCodes.SessionArchived, message: "archived" }],
+  ])("an archived conversation, found %s, stops the job", async (_name, outcome) => {
+    const { scheduler, events, job, missing } = await once(outcome, { archived: true });
     expect(events.map((event) => event.type)).toEqual(["job_start", "job_stopped"]);
     expect(scheduler.get(job.id)).toMatchObject({
       enabled: false,
@@ -156,80 +157,59 @@ describe("automation resume turn", () => {
       resumeSessionId: "s-bound",
     });
     expect(missing).toEqual([]);
-    scheduler.stopAll();
   });
 
-  test("aborting the scheduler run cancels the injected turn", async () => {
-    let finish!: (outcome: Outcome) => void;
-    const { bridge, calls } = fakeBridge((call) => {
-      if (call.method === "agent/cancel") {
-        finish({ ok: true, result: { text: "", reason: "aborted_streaming" } });
-        return Promise.resolve({ ok: true, result: { cancelled: true } });
-      }
-      return new Promise<Outcome>((resolve) => {
-        finish = resolve;
-      });
+  test.each([true, false])("aborting the scheduler run (still waiting: %p)", async (waiting) => {
+    const gate = Promise.withResolvers<Outcome>();
+    const fake = fakeHost(() => gate.promise, {
+      waiting,
+      cancel: () =>
+        gate.resolve(
+          waiting ? { status: "withdrawn" } : { status: "ended", reason: "aborted_streaming" },
+        ),
     });
-    const { scheduler, events, job } = setup(bridge);
+    const { scheduler, events, job } = setup(fake);
     scheduler.runNow(job.id);
     await tick();
     expect(await scheduler.abort(job.id)).toBe(true);
-    expect(calls.map((call) => call.method)).toEqual(["agent/run", "agent/cancel"]);
-    expect(calls[0]?.params.clientMessageId).toBeString();
-    expect(calls[1]?.params).toEqual({
-      sessionId: "s-bound",
-      expectedClientMessageId: calls[0]?.params.clientMessageId,
-      withdrawInput: true,
-    });
+    // Only a turn that started is stopped, and only that one.
+    expect(fake.calls).toEqual(
+      waiting
+        ? []
+        : [
+            {
+              method: "agent/cancel",
+              params: {
+                sessionId: "s-bound",
+                expectedClientMessageId: fake.sent[0]!.clientMessageId,
+                withdrawInput: true,
+              },
+            },
+          ],
+    );
     expect(events.map((event) => event.type)).toEqual(["job_start", "job_cancelled"]);
     scheduler.stopAll();
   });
 });
 
-test("resume takes the Session's own settings and rechecks before worker dispatch", async () => {
-  const { bridge, calls } = fakeBridge(async () => ({ ok: true, result: { reason: "completed" } }));
-  let revoked = false;
+test("a scheduled continuation carries its occurrence, its ceiling and its pinned model", async () => {
+  const fake = fakeHost(async () => ({ status: "ended", reason: "completed" }));
   const resume = createAutomationResumeTurn({
-    bridge: () => bridge,
+    bridge: () => fake.bridge,
+    host: fake.host,
     notifyMissingTarget: async () => {},
-    admitRun: async (input) => {
-      // Nothing the schedule asks for: the directory alone decides.
-      expect(input).toEqual({ sessionId: "s", version: 3, requested: {} });
-      return {
-        admission: {
-          permissionMode: "acceptEdits",
-          planMode: false,
-          modelExplicit: true,
-          model: "work",
-          effort: "medium",
-          settingsRevision: "1",
-        },
-        assertCurrent: async () => {
-          if (revoked) throw Error("revoked");
-        },
-      };
+    resumeTarget: () => ({ kind: "bound", permissionCeiling: "plan" }),
+  });
+  const job = { id: "j", createdAt: 12, runCount: 3, modelKey: "work" };
+  await resume("s", "continue", undefined, job as never);
+  expect(fake.sent).toEqual([
+    {
+      source: "automation",
+      sessionId: "s",
+      text: "continue",
+      clientMessageId: "automation:j:12:3",
+      permissionCeiling: "plan",
+      modelPin: "work",
     },
-  });
-  await resume("s", "continue");
-  expect(calls[0]?.params).toMatchObject({
-    permissionMode: "acceptEdits",
-    model: "work",
-    effort: "medium",
-  });
-  revoked = true;
-  await expect(resume("s", "again")).rejects.toThrow("revoked");
-  expect(calls).toHaveLength(1);
-});
-
-test("a scheduled native continuation carries its occurrence id into the admitted user item", async () => {
-  const { bridge, calls } = fakeBridge(async () => ({ ok: true, result: { reason: "completed" } }));
-  const resume = createAutomationResumeTurn({
-    bridge: () => bridge,
-    notifyMissingTarget: async () => {},
-  });
-  await resume("s", "continue", undefined, { id: "j", createdAt: 12, runCount: 3 } as never);
-  expect(calls[0]?.params).toMatchObject({
-    clientMessageId: "automation:j:12:3",
-    trigger: "host_message",
-  });
+  ]);
 });

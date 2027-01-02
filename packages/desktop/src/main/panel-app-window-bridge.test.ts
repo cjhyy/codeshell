@@ -395,6 +395,52 @@ describe("Panel App standalone window authority", () => {
     expect(changes).toHaveLength(2);
   });
 
+  test("a Session that exists gets the message through the Host's queue, and only there", async () => {
+    for (const [outcome, error] of [
+      [{ status: "ended", reason: "completed" }, undefined],
+      [{ status: "withdrawn" }, undefined],
+      [{ status: "skipped", message: "队列已暂停" }, "队列已暂停"],
+      [{ status: "failed", message: "no model" }, "no model"],
+      [{ status: "unconfirmed" }, "勿重复发送"],
+      [{ status: "unavailable", kept: true }, "不可用"],
+    ] as const) {
+      const f = await fixture();
+      const inputs: any[] = [];
+      f.bridge.options.runHostInput = async (input: unknown) => {
+        inputs.push(input);
+        return outcome;
+      };
+      await f.bridge.bindGuest(f.main.webContents, { ...f.input, planMode: true });
+      const sent = await f.bridge.submitPrompt(f.bridge.guests.get(f.dock.id), {
+        prompt: "run",
+        displayText: "Run it",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0]).toMatchObject({
+        source: "panel",
+        sessionId: "session-1",
+        text: "run",
+        displayText: expect.stringContaining("Run it"),
+        clientMessageId: sent.clientMessageId,
+        planMode: true,
+      });
+      expect(f.runs).toHaveLength(0);
+      expect(f.errors).toHaveLength(error ? 1 : 0);
+      if (error) expect(JSON.stringify(f.errors)).toContain(error);
+      expect(f.bridge.guests.get(f.dock.id).agentSubmitInFlight).toBe(false);
+    }
+  });
+
+  test("only a Session not registered yet takes its first turn directly", async () => {
+    const f = await fixture();
+    f.bridge.options.runHostInput = async () => ({ status: "unavailable" });
+    const sent = await f.bridge.submitPrompt(f.bridge.guests.get(f.dock.id), { prompt: "run" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(f.runs).toHaveLength(1);
+    expect(f.runs[0]![1]).toMatchObject({ clientMessageId: sent.clientMessageId });
+  });
+
   test("context retargeting revokes derived guests before notifying window cleanup", async () => {
     for (const field of ["sessionId", "bucket", "tabId"] as const) {
       const f = await fixture();

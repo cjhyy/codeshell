@@ -2912,6 +2912,28 @@ export class PanelAppBridge {
           };
         }
       : async (): Promise<{ ok: boolean; message?: string; failureStreamed: boolean }> => {
+          const sent = await this.options.runHostInput?.({
+            source: "panel",
+            sessionId,
+            text: task.trim(),
+            displayText,
+            clientMessageId,
+            modelTraceSource: `panel:${binding.resource.descriptor.appId}`,
+            ...(execution.planMode && { planMode: true }),
+          });
+          if (sent && (sent.status !== "unavailable" || sent.kept)) {
+            const message =
+              sent.status === "failed" || sent.status === "skipped"
+                ? sent.message
+                : sent.status === "unconfirmed"
+                  ? "消息送达情况暂不明确，请先在会话中核对，勿重复发送。"
+                  : sent.status === "unavailable"
+                    ? "会话已经不可用，消息没有发送。"
+                    : undefined;
+            return { ok: !message, message, failureStreamed: false };
+          }
+          // The first turn creates the Session, so no queue exists for it yet.
+          this.assertSessionBinding(binding);
           const fields = await admittedRunFields(admitRun, request(workspaceHint));
           this.assertSessionBinding(binding);
           const result = await bridge.requestWorker(

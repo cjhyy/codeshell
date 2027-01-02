@@ -28,7 +28,7 @@ import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
 import { observeRoomTurn } from "../../host/rooms/session-room-shared.js";
 import { SessionCreation, SessionCreationConflict, type Creation } from "./session-creation.js";
-import { backgroundHostAction } from "../run-admission-client.js";
+import { admittedRunFields, backgroundHostAction } from "../run-admission-client.js";
 import { createAutomationResumeTurn } from "../automation-resume-turn.js";
 import { PetWorkDelegationHost } from "@cjhyy/code-shell-pet/host";
 import { mimiAttachmentStore, mimiRunAdmission } from "../shell/mimi-external-adapters.js";
@@ -553,14 +553,22 @@ test("registration, a second window, task resume and Mimi share the same live di
   });
   const calls: Record<string, unknown>[] = [];
   const resume = createAutomationResumeTurn({
-    admitRun,
     notifyMissingTarget: async () => {},
-    bridge: () => ({
-      requestWorker: async (_method, params) => {
-        calls.push(params);
-        return { ok: true, result: { reason: "completed" } };
+    bridge: () => ({ requestWorker: async () => ({ ok: true, result: {} }) }),
+    host: {
+      // As the queue dispatches it: with the Session's own permission.
+      async run({ modelPin }) {
+        const fields = await admittedRunFields(
+          admitRun,
+          { sessionId, version: 3, requested: {} },
+          modelPin,
+        );
+        calls.push(fields);
+        return { status: "ended", reason: "completed" };
       },
-    }),
+      withdraw: async () => false,
+      archived: async () => false,
+    },
   });
   let reply: (line: string) => void;
   const mimi = new PetWorkDelegationHost({

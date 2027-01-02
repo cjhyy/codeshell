@@ -1,9 +1,10 @@
-import { nativeHostRunFields, type AdmitRun } from "./run-admission-client.js";
+import { randomUUID } from "node:crypto";
 import { ErrorCodes } from "@cjhyy/code-shell-core";
 import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import { AUTOMATION_ARCHIVED_SESSION_REASON } from "./automation-authority.js";
 import type { AutomationResumePlan } from "../shared/automation-dispatch.js";
+import type { HostInputOutcome, HostSessionInput } from "./desktop-host/bound-session-inputs.js";
 import { refuseAutomationTarget } from "./automation-target-run.js";
 
 type WorkerOutcome = { ok: true; result: unknown } | { ok: false; message: string; code?: number };
@@ -17,7 +18,6 @@ export interface AutomationResumeBridge {
     options: {
       settleOnExit?: boolean;
       failFast?: boolean;
-      waitForRunCompletion?: boolean;
       meta: WorkerFrameMeta;
     },
   ): Promise<WorkerOutcome>;
@@ -30,27 +30,32 @@ export interface AutomationExternalResume {
   ): Promise<{ ok: boolean; message?: string; uncertain?: true; receipt?: unknown }>;
 }
 
+/** The Host's queue of the Session, as a scheduled prompt uses it. */
+export interface AutomationHostInputs {
+  run(input: HostSessionInput): Promise<HostInputOutcome>;
+  /** False: it is no longer waiting. */
+  withdraw(input: { sessionId: string; clientMessageId: string }): Promise<boolean>;
+  archived(sessionId: string): Promise<boolean>;
+}
+
 /** One stable identity per scheduled occurrence: a replay is recognised, a new trigger is not. */
 export function automationOccurrenceId(job: Pick<CronJob, "id" | "createdAt" | "runCount">) {
   return `automation:${job.id}:${job.createdAt}:${job.runCount}`;
 }
 
-/**
- * Admission budget only: once the worker announces agent/runAccepted the request
- * waits for the real turn result (or worker exit), however long the turn takes.
- */
-export const AUTOMATION_RESUME_ADMISSION_TIMEOUT_MS = 120_000;
-
 const RESUME_META: WorkerFrameMeta = { origin: "host", producer: "automation-resume" };
+const ARCHIVED: CronRunResult = {
+  text: "",
+  reason: "resume-target-archived",
+  stop: { reason: AUTOMATION_ARCHIVED_SESSION_REASON },
+};
 
 /**
  * "Continue this conversation" jobs (job.resumeSessionId) don't run a headless
  * Engine — they feed their authorized prompt into the LIVE session as a Host
- * turn. This scheduled input must not lift an earlier user Stop's suppression
- * of automatic background wakeups. agent/run with an existing
- * sessionId makes the worker resume it from disk if it isn't already live
- * (engine.ts: exists()→resume). The run then inherits that session's own cwd /
- * permission mode / tools / background-completion wakeup.
+ * turn, with that session's own cwd / permission mode / tools. This scheduled
+ * input must not lift an earlier user Stop's suppression of automatic
+ * background wakeups.
  *
  * The returned promise settles only when the turn itself settles, so the
  * scheduler's same-job re-entrancy guard covers the whole turn. A worker
@@ -58,7 +63,6 @@ const RESUME_META: WorkerFrameMeta = { origin: "host", producer: "automation-res
  * failure rather than a completion.
  */
 export function createAutomationResumeTurn(deps: {
-  admitRun?: AdmitRun;
   bridge: () => AutomationResumeBridge | null | undefined;
   notifyMissingTarget: (job: CronJob | undefined) => Promise<void>;
   /**
@@ -68,7 +72,7 @@ export function createAutomationResumeTurn(deps: {
   resumeTarget?: (job: CronJob) => AutomationResumePlan | Promise<AutomationResumePlan>;
   /** The external Session's formal start entry; absent = targeted external resumes are refused. */
   external?: AutomationExternalResume;
-  admissionTimeoutMs?: number;
+  host: AutomationHostInputs;
 }) {
   return async (
     sessionId: string,
@@ -109,75 +113,63 @@ export function createAutomationResumeTurn(deps: {
         `${outcome.message ?? "外部对话这一轮没有完成。"}${outcome.uncertain ? "（结果未确认，不会自动重发。）" : ""}`,
       );
     }
-    // requireExisting: if the user deleted the target conversation, the worker
-    // returns SessionNotFound instead of running the prompt against a blank
-    // session. We turn that into a `stop` so the scheduler auto-disables this
-    // recurring job (and the host notifies the user) rather than silently
-    // re-firing into nothing every tick.
-    const settings = await deps.admitRun?.({ sessionId, version: 3, requested: {} });
-    const fields = settings && nativeHostRunFields(settings.admission, job?.modelKey ?? undefined);
-    await settings?.assertCurrent();
-    signal?.throwIfAborted();
-    const clientMessageId = job && automationOccurrenceId(job);
-    const run = bridge.requestWorker(
-      "agent/run",
-      {
-        ...fields,
-        task: prompt,
-        sessionId,
-        requireExisting: true,
-        requireUnarchived: true,
-        trigger: "host_message",
-        ...(clientMessageId && { clientMessageId }),
-        // Narrow-only: the Session's own grants cannot lift the task's tier.
-        ...(plan.kind === "bound" && plan.permissionCeiling
-          ? { permissionCeiling: plan.permissionCeiling }
-          : {}),
-        // The scheduler declares completion when this turn returns.
-        allowBackgroundShells: false,
-        ...(job?.projectId ? { projectId: job.projectId } : {}),
-        ...(job?.rootId ? { rootId: job.rootId } : {}),
-      },
-      deps.admissionTimeoutMs ?? AUTOMATION_RESUME_ADMISSION_TIMEOUT_MS,
-      { settleOnExit: true, failFast: true, waitForRunCompletion: true, meta: RESUME_META },
-    );
-    // Cancelling the scheduler run cancels the turn it injected; the request
-    // still settles from the worker's own (aborted) result.
+    // The Host keeps the prompt in the Session's queue: behind messages people
+    // already sent, and never lost when a person stops the turn before it. It
+    // settles when the prompt's own turn ends.
+    const clientMessageId = job ? automationOccurrenceId(job) : `automation:${randomUUID()}`;
+    const run = deps.host.run({
+      source: "automation",
+      sessionId,
+      text: prompt,
+      clientMessageId,
+      // Narrow-only: the Session's own grants cannot lift the task's tier.
+      ...(plan.kind === "bound" &&
+        plan.permissionCeiling && { permissionCeiling: plan.permissionCeiling }),
+      ...(job?.modelKey && { modelPin: job.modelKey }),
+    });
+    // Cancelling the scheduler run takes the prompt back, or stops exactly the
+    // turn it started; the run still settles from its own result.
     const cancel = () => {
-      if (!clientMessageId) return;
-      void bridge.requestWorker("agent/cancel", { sessionId, expectedClientMessageId: clientMessageId, withdrawInput: true }, 15_000, {
-        settleOnExit: true,
-        failFast: true,
-        meta: RESUME_META,
-      });
+      void (async () => {
+        if (await deps.host.withdraw({ sessionId, clientMessageId })) return;
+        await bridge.requestWorker(
+          "agent/cancel",
+          { sessionId, expectedClientMessageId: clientMessageId, withdrawInput: true },
+          15_000,
+          { settleOnExit: true, failFast: true, meta: RESUME_META },
+        );
+      })().catch(() => {});
     };
     signal?.addEventListener("abort", cancel, { once: true });
-    let res: WorkerOutcome;
+    let outcome: HostInputOutcome;
     try {
-      res = await run;
+      outcome = await run;
     } finally {
       signal?.removeEventListener("abort", cancel);
     }
-    if (res.ok) {
-      const r = res.result as { text?: string; reason?: string } | undefined;
-      return { text: r?.text ?? "", reason: r?.reason ?? "done" };
+    switch (outcome.status) {
+      case "ended":
+        return { text: outcome.text ?? "", reason: outcome.reason ?? "done" };
+      case "skipped":
+        // A person has to resume the queue, or the earlier prompt has to run first.
+        return { text: outcome.message, reason: "needs-human" };
+      case "withdrawn":
+        return { text: "", reason: "aborted_streaming" };
+      case "unconfirmed":
+        throw new Error("这次定时消息的结果未确认，不会自动重发。请在对话中核对。");
+      case "failed":
+        if (outcome.code === ErrorCodes.SessionArchived) return ARCHIVED;
+        if (outcome.code !== ErrorCodes.SessionNotFound) throw new Error(outcome.message);
+        break;
+      case "unavailable":
+        if (await deps.host.archived(sessionId)) return ARCHIVED;
     }
-    if (res.code === ErrorCodes.SessionArchived) {
-      return {
-        text: "",
-        reason: "resume-target-archived",
-        stop: { reason: AUTOMATION_ARCHIVED_SESSION_REASON },
-      };
-    }
-    if (res.code === ErrorCodes.SessionNotFound) {
-      // A missing bound conversation is rare and consequential, so notify even while focused.
-      await deps.notifyMissingTarget(job);
-      return {
-        text: "",
-        reason: "resume-target-missing",
-        stop: { reason: "续接的对话已被删除,已停止该定时任务" },
-      };
-    }
-    throw new Error(res.message);
+    // A missing bound conversation is rare and consequential, so notify even while focused.
+    await deps.notifyMissingTarget(job);
+    return {
+      text: "",
+      reason: "resume-target-missing",
+      stop: { reason: "续接的对话已被删除,已停止该定时任务" },
+    };
   };
 }

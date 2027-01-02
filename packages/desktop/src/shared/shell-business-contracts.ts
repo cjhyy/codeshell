@@ -89,6 +89,20 @@ export interface ShellBusinessOperations
     input: import("@cjhyy/code-shell-pet/host").BoundSessionInput;
     result: string | void;
   };
+  /** One message from inside the product. It settles when its turn ends. */
+  "session/runHostInput": {
+    input: import("../main/desktop-host/bound-session-inputs.js").HostSessionInput;
+    result: import("../main/desktop-host/bound-session-inputs.js").HostInputOutcome;
+  };
+  "session/queueHostInput": {
+    input: import("../main/desktop-host/bound-session-inputs.js").HostSessionInput;
+    /** `waits`: what holds the kept message. `refused`: it was not kept, for this reason. */
+    result: { waits?: string; refused?: string };
+  };
+  "session/withdrawHostInput": {
+    input: { sessionId: string; clientMessageId: string };
+    result: boolean;
+  };
   "session/admitRun": {
     input: import("../main/desktop-host/session-run-admission.js").RunAdmissionRequest;
     result: import("@cjhyy/code-shell-host/session-v2").RunAdmission;

@@ -1451,12 +1451,13 @@ export function sessionV2Methods(
       local: SessionReadAuthority, sessionId: string, inputId: string,
       text: string, send: NativeInputDispatch,
       action?: import("@cjhyy/code-shell-core/session-v2").SessionGoalAction,
+      shown?: { displayText?: string; attachments?: unknown[] },
     ) {
       const projectId = await storage.registeredProject(sessionId);
       if (!projectId) throw new HostRevokedError();
       return submit({
         hostId: await storage.hostId(), projectId, sessionId, inputId, operationId: inputId,
-        channel: "native", input: { task: text, displayText: text, ...(action && {action}) },
+        channel: "native", input: { task: text, displayText: text, ...shown, ...(action && {action}) },
       }, { local, send });
     },
     desktopSnapshot: (ctx: HostRequestContext, projectId?: string) =>
