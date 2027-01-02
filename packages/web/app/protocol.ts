@@ -29,6 +29,8 @@ export interface ApprovalRequestPayload {
   sessionId?: string;
   connectionId?: string;
   generation?: number;
+  /** The run that asked carries out an assignment of this team's lead. */
+  assignment?: { teamId: string };
   /** Host deadline (epoch ms); after it the host resolves the request itself. */
   expiresAt?: number;
   request: {

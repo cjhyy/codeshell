@@ -18,6 +18,8 @@ export interface RouteSessionMessageInput {
   catalog: readonly SessionMessageTarget[];
   /** Display grouping from the sender's admitted plan. Never supplied by a tool argument. */
   teamId?: string;
+  /** Worker-private binding for this exact team assignment. */
+  teamPort?: import("./team-coordination.js").TeamAssignmentPort;
   /** The tool call that sends this message. Supplied by the executor, never by the model. */
   toolCallId?: string;
   /** The Host's record of this dispatch. Only a team lead's messages have one. */

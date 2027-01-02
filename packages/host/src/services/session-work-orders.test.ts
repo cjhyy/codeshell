@@ -10,6 +10,11 @@ import type {
   WorkOrderEvent,
   WorkOrderRequest,
 } from "@cjhyy/code-shell-core/session-v2";
+import {
+  directoryMethods as methods,
+  SessionDirectoryService,
+  type DirectoryAuthority,
+} from "./session-directory-service.js";
 import { SessionV2Directory } from "./session-v2-directory.js";
 import { newWorkerEpoch } from "./session-work-orders.js";
 import { TeamWorkOrders } from "./team-work-orders.js";
@@ -22,7 +27,13 @@ afterEach(() => {
 const members = ["member-web", "member-qa", "member-ops"];
 const epoch = newWorkerEpoch(1);
 
-function fixture({ steps = true, register = true, leadOnly = false } = {}) {
+const slot = "s-bot-00000000-0000-4000-8000-000000000001";
+function fixture({
+  steps = true,
+  register = true,
+  leadOnly = false,
+  reserve = [] as string[],
+} = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "work-orders-")));
   const sessions = join(root, "sessions");
   const path = join(root, "v2");
@@ -58,6 +69,7 @@ function fixture({ steps = true, register = true, leadOnly = false } = {}) {
   };
   const plan = {
     teamId: "team.example",
+    ...(reserve.length && { inviteSlots: reserve }),
     members,
     group: {
       name: "Release",
@@ -99,6 +111,9 @@ function fixture({ steps = true, register = true, leadOnly = false } = {}) {
   const order = ({ messageId }: { messageId: string }) =>
     db.get<Record<string, unknown>>("SELECT * FROM work_orders WHERE messageId=?", [messageId]);
   const team = () => db.get<Record<string, unknown>>("SELECT * FROM team_runs");
+  /** Since when a member waits for its lead, by order. */
+  const questions = () =>
+    db.all<{ messageId: string; askedAt: number }>("SELECT * FROM work_order_questions");
   const count = (table: string) => db.get<{ n: number }>(`SELECT count(*) AS n FROM ${table}`)!.n;
   const report = (asked: WorkOrderRequest, status = "completed", reason?: string) => ({
     messageId: asked.messageId,
@@ -116,7 +131,15 @@ function fixture({ steps = true, register = true, leadOnly = false } = {}) {
   };
   return {
     ...{ request, decide, observe, say, order, team, count, report, complete, create },
-    ...{ registerLead, sessions, db, plan, file: join(path, "directory.sqlite") },
+    ...{
+      questions,
+      registerLead,
+      sessions,
+      db,
+      plan,
+      manager,
+      file: join(path, "directory.sqlite"),
+    },
     get store() {
       return store;
     },
@@ -127,6 +150,107 @@ function fixture({ steps = true, register = true, leadOnly = false } = {}) {
     },
   };
 }
+
+test("only a confirmed, reserved member of the current free team can take the next order", () => {
+  const f = fixture({ steps: false, leadOnly: true, reserve: [slot] });
+  saveWorkspaceProfile({ name: "audit", label: "Audit", basePreset: "general" });
+  const fields = { invitedProfile: "audit", allowed: [...members, slot] };
+  expect(f.decide(f.request(slot, fields))).toMatchObject({ status: "refused" });
+  expect(f.count("team_run_members")).toBe(4);
+  const lead = f.manager.readSessionState("lead")!;
+  expect(
+    f.manager.saveStateOrUpdateFields(lead, {
+      sessionMessagePlan: {
+        ...f.plan,
+        inviteSlots: [],
+        members: fields.allowed,
+        group: {
+          ...f.plan.group,
+          roster: [...f.plan.group.roster, { profileName: "audit", label: "Audit" }],
+        },
+      },
+    }),
+  ).toBe(true);
+  expect(f.decide(f.request(slot, { ...fields, invitedProfile: "ops" }))).toMatchObject({
+    status: "refused",
+  });
+  const asked = f.request(slot, { ...fields, trigger: "wake" });
+  expect(f.decide(asked)).toMatchObject({ status: "accepted" });
+  expect(f.count("team_run_members")).toBe(5);
+  f.reopen();
+  expect(f.decide(asked)).toMatchObject({ status: "accepted" });
+  expect(f.count("team_run_members")).toBe(5);
+});
+
+test("a confirmed member whose first order never reached the Host joins on a later turn", () => {
+  const second = "s-bot-00000000-0000-4000-8000-000000000002";
+  const f = fixture({ steps: false, leadOnly: true, reserve: [slot, second] });
+  for (const name of ["audit", "legal"])
+    saveWorkspaceProfile({ name, label: name, basePreset: "general" });
+  const everyone = [...members, slot, second];
+  const invited = (names: string[], ids = everyone.slice(0, members.length + names.length)) =>
+    expect(
+      f.manager.saveStateOrUpdateFields(f.manager.readSessionState("lead")!, {
+        sessionMessagePlan: {
+          ...f.plan,
+          members: ids,
+          inviteSlots: everyone.slice(ids.length),
+          group: {
+            ...f.plan.group,
+            roster: [
+              ...f.plan.group.roster,
+              ...names.map((name) => ({ profileName: name, label: name })),
+            ],
+          },
+        },
+      }),
+    ).toBe(true);
+  const ask = (target: string, invitedProfile: string, fields = {}) =>
+    f.decide(
+      f.request(target, { sourceRunId: "run-2", allowed: everyone, invitedProfile, ...fields }),
+    );
+
+  // The turn is stopped while its question is out, so the order is buried first.
+  invited(["audit"]);
+  const lost = f.request(slot, { allowed: [...members, slot], invitedProfile: "audit" });
+  f.say(lost, { kind: "finished", status: "cancelled", reason: "source_cancelled" });
+  expect(f.decide(lost)).toBeUndefined();
+  expect(f.count("team_run_members")).toBe(4);
+
+  // Nor does the first order of a second one. Both wait in the plan.
+  invited(["audit", "legal"]);
+  for (const [target, profile, fields] of [
+    [slot, "legal", {}],
+    [second, "audit", {}],
+    ["stranger", "audit", { allowed: [...everyone, "stranger"] }],
+    [second, "legal", { allowed: everyone.slice(0, -1) }],
+  ] as const)
+    expect(ask(target, profile, fields)).toMatchObject({ status: "refused" });
+  // The plan alone admits nobody. The lead has to say whom it means.
+  expect(f.decide(f.request(slot, { sourceRunId: "run-2", allowed: everyone }))).toMatchObject({
+    reason: "outside_team",
+  });
+  // A plan cannot name an address that was never reserved for this lead.
+  invited(["audit", "legal"], [...members, "stranger", second]);
+  expect(ask(second, "legal")).toMatchObject({ reason: "outside_team" });
+  expect(f.count("team_run_members")).toBe(4);
+
+  invited(["audit", "legal"]);
+  // This input names only the later one. The other one joins its place, unaddressed.
+  const allowed = [...members, second];
+  expect(ask(second, "legal", { allowed })).toMatchObject({ status: "accepted" });
+  expect(
+    f.db.all(
+      "SELECT position, memberId, profileName FROM team_run_members WHERE position>3 ORDER BY position",
+    ),
+  ).toEqual([
+    { position: 4, memberId: slot, profileName: "audit" },
+    { position: 5, memberId: second, profileName: "legal" },
+  ] as never);
+  expect(ask(slot, "audit", { trigger: "wake" })).toMatchObject({ reason: "not_allowed" });
+  expect(ask(slot, "audit")).toMatchObject({ status: "accepted" });
+  expect(f.count("team_run_members")).toBe(6);
+});
 
 test("the lead's first registration records its team, and nothing else does", () => {
   const f = fixture();
@@ -214,6 +338,120 @@ test("events only move an order forward, whatever order they arrive in", () => {
   expect(f.order(asked)).toEqual(ended);
   expect(f.team()!.version).toBe(version);
   expect(ended).toMatchObject({ targetRunId: "target-run", reason: "run_failed" });
+});
+
+test("a started order records since when its member waits for the lead", () => {
+  const f = fixture();
+  const asked = f.request("member-web");
+  f.decide(asked);
+  const version = () => f.team()!.version as number;
+  const moves = (event: object, by: number, from = epoch) => {
+    const before = version();
+    f.say(asked, event, from);
+    expect(version() - before).toBe(by);
+  };
+  moves({ kind: "asked" }, 0);
+  f.say(asked, { kind: "queued" });
+  moves({ kind: "asked" }, 0);
+  expect(f.questions()).toEqual([]);
+  f.say(asked, { kind: "started" });
+  moves({ kind: "answered" }, 0);
+  moves({ kind: "asked" }, 0, newWorkerEpoch(1));
+  moves({ kind: "asked", sourceSessionId: "member-qa" }, 0);
+  moves({ kind: "asked", text: "secret" }, 0);
+  expect(f.questions()).toEqual([]);
+  moves({ kind: "asked" }, 1);
+  const open = f.questions();
+  expect(open).toEqual([{ messageId: asked.messageId, askedAt: expect.any(Number) }]);
+  // Told twice, or about something else: the member has waited since the first time.
+  moves({ kind: "asked" }, 0);
+  f.say(asked, { kind: "queued" });
+  f.say(asked, { kind: "started", targetRunId: "target-run" });
+  moves({ kind: "answered" }, 0, newWorkerEpoch(1));
+  expect(f.questions()).toEqual(open);
+  expect(f.order(asked)).toMatchObject({ status: "started", finishedAt: null });
+  moves({ kind: "answered" }, 1);
+  moves({ kind: "answered" }, 0);
+  expect(f.questions()).toEqual([]);
+  moves({ kind: "asked" }, 1);
+  expect(f.questions()).toHaveLength(1);
+});
+
+test("nobody waits for a lead on an order that ended", () => {
+  const ends: [
+    name: string,
+    end: (f: ReturnType<typeof fixture>, asked: WorkOrderRequest) => void,
+  ][] = [
+    ["finished", (f, asked) => f.say(asked, { kind: "finished", status: "completed" })],
+    [
+      "stopped",
+      (f, asked) => f.say(asked, { kind: "finished", status: "cancelled", reason: "stopped" }),
+    ],
+    [
+      "reported first",
+      (f, asked) =>
+        f.observe({ kind: "reported", sourceSessionId: "lead", reports: [f.report(asked)] }),
+    ],
+    ["worker gone", (f) => f.store.workOrders.run({ kind: "workerExited", epoch })],
+  ];
+  for (const [name, end] of ends) {
+    const f = fixture();
+    const asked = f.request("member-web");
+    f.decide(asked);
+    f.say(asked, { kind: "started" });
+    f.say(asked, { kind: "asked" });
+    expect(f.questions(), name).toHaveLength(1);
+    const before = f.team()!.version as number;
+    end(f, asked);
+    expect(f.questions(), name).toEqual([]);
+    expect(f.team()!.version, name).toBe(before + 1);
+    f.say(asked, { kind: "asked" });
+    f.say(asked, { kind: "answered" });
+    expect(f.questions(), name).toEqual([]);
+    expect(f.team()!.version, name).toBe(before + 1);
+  }
+});
+
+test("a Host start closes the questions of a dead Host, and keeps a living one's", () => {
+  const f = fixture();
+  const dead = JSON.stringify({ ...JSON.parse(epoch), pid: 2 ** 22 + 12345 });
+  const web = f.request("member-web", { epoch: dead });
+  const qa = f.request("member-qa");
+  for (const [asked, from] of [
+    [web, dead],
+    [qa, epoch],
+  ] as const) {
+    f.decide(asked);
+    f.say(asked, { kind: "started" }, from);
+    f.say(asked, { kind: "asked" }, from);
+  }
+  expect(f.questions()).toHaveLength(2);
+  f.reopen();
+  expect(f.order(web)).toMatchObject({ reason: "worker_lost" });
+  expect(f.questions()).toMatchObject([{ messageId: qa.messageId }]);
+});
+
+test("a directory from the release before questions opens with its orders, and that release still writes", () => {
+  const f = fixture();
+  const asked = f.request("member-web");
+  f.decide(asked);
+  f.say(asked, { kind: "started" });
+  const before = f.order(asked);
+  f.reopen(() => f.db.exec("DROP TABLE work_order_questions"));
+  expect(f.order(asked)).toEqual(before);
+  f.say(asked, { kind: "asked" });
+  expect(f.questions()).toHaveLength(1);
+  // It inserts by position, and ends an order without knowing of its question.
+  f.db.run(
+    "INSERT INTO work_orders VALUES (?,'team_lead','lead','run-1',NULL,'member-qa',NULL,'team.example',1,0,'started',NULL,?,1,NULL,1,NULL,NULL)",
+    ["from-before", epoch],
+  );
+  f.db.run("UPDATE work_orders SET status='completed', finishedAt=9 WHERE messageId=?", [
+    asked.messageId,
+  ]);
+  f.say(asked, { kind: "asked" });
+  f.say(asked, { kind: "answered" });
+  expect(f.order(asked)).toMatchObject({ status: "completed", finishedAt: 9 });
 });
 
 test("an event must name the order exactly as it was accepted", () => {
@@ -334,6 +572,260 @@ test("a wake never widens whom the last input allowed", () => {
   expect(f.store.workOrders.run({ kind: "wake", sessionId: "lead", received: [] })).toBeUndefined();
 });
 
+/** A team whose web and qa members the user opened in private chats before any
+ * order, so no host message ever bound them. */
+function privateFirst({ leadFirst = false, reserve = [] as string[] } = {}) {
+  const f = fixture({ steps: false, leadOnly: true, register: leadFirst, reserve });
+  const { hostId, directory } = f.store;
+  let op = 0;
+  const meta = (
+    sessionId: string,
+    patch: { team?: { id: string; role: "lead" | "member" } | null; archived?: boolean },
+  ) =>
+    expect(
+      f.store.updateMeta({ hostId, sessionId, operationId: `op${++op}` }, patch, {
+        principal: "desktop",
+        rootIds: ["r"],
+      }),
+    ).toMatchObject({ kind: "committed" });
+  const open = (sessionId: string, fields: object) => {
+    expect(f.create(sessionId, fields)()).toBe(true);
+    meta(sessionId, { team: { id: "team.example", role: "member" } });
+  };
+  open("member-web", { workspaceProfile: "web" });
+  open("member-qa", { workspaceProfile: "qa" });
+  if (!leadFirst) expect(f.registerLead()).toBe(true);
+  const hidden = new Set<string>();
+  /** The run of each waiting request, as the worker announced it to this Host. */
+  const waiting: Record<string, string | undefined> = {};
+  const auth: DirectoryAuthority = {
+    principal: "desktop",
+    assertCurrent() {},
+    projects: async () => ({ ids: ["a"], scope: "one" }),
+    authorize: async () => undefined,
+    present: async (row) =>
+      hidden.has(row.sessionId)
+        ? undefined
+        : { ...row, defaults: { user: {} }, pendingApprovals: 0, pendingQuestions: 0 },
+    async release() {},
+  };
+  const service = new SessionDirectoryService({
+    hostId: async () => hostId,
+    project: async (id) => f.store.registeredProject(id) ?? null,
+    request: async (command) => directory.run(command),
+    repair: async () => {},
+    waitingRun: (sessionId, requestId) => waiting[`${sessionId}/${requestId}`],
+  });
+  /** Whom a user's next message in the group reaches. */
+  const send = async (text: string) => {
+    const turn = {
+      ...{ projectId: "a", sessionId: "lead", workspaceRoot: "/work", creating: false, text },
+      choice: { kind: "reply", teamId: "team.example" },
+    };
+    const { sessionMessageTargets } = await service.botTurn(auth, turn);
+    return sessionMessageTargets?.map(({ sessionId }) => sessionId);
+  };
+  const relay = (sessionId: string, requestId?: string, teamId = "team.example") =>
+    service.read(
+      methods.bots,
+      {
+        ...{ kind: "group", hostId, projectId: "a", sessionId: "lead" },
+        relayFor: { sessionId, teamId, requestId },
+      },
+      auth,
+    );
+  const available = (sessionId: string) => {
+    const group = directory.run({ kind: "botGroup", projectId: "a", sessionId: "lead" });
+    if (group.kind !== "botGroup") throw Error("Wrong answer");
+    return group.conversation!.peers.find(({ id }) => id === sessionId)!.available;
+  };
+  const change = (sessionId: string, fields: object) => {
+    const state = f.manager.readSessionState(sessionId)!;
+    expect(f.manager.saveStateOrUpdateFields(state, fields)).toBe(true);
+  };
+  return { ...f, meta, open, hidden, waiting, send, relay, available, change };
+}
+
+test.each([false, true])(
+  "a member opened in a private chat first is part of every turn, without an order (lead registered first: %s)",
+  async (leadFirst) => {
+    const f = privateFirst({ leadFirst });
+    expect(f.count("work_orders")).toBe(0);
+    expect(f.available("member-web")).toBe(true);
+    expect(await f.send("继续")).toEqual(members);
+
+    // Only qa has an order. Its report may still lead to one for web.
+    const qa = f.request("member-qa");
+    expect(f.decide(qa)).toMatchObject({ status: "accepted" });
+    f.say(qa, { kind: "finished", status: "completed" });
+    expect(
+      f.store.workOrders.run({ kind: "wake", sessionId: "lead", received: [f.report(qa)] }),
+    ).toMatchObject({ targets: members.map((sessionId) => ({ sessionId })) });
+
+    // The caller must still see each member.
+    f.hidden.add("member-web");
+    await expect(f.send("继续")).rejects.toThrow();
+  },
+);
+
+/** The member's run for an order, as `session_started` names it. */
+const started = (targetRunId: string) => ({ kind: "started", targetRunId });
+const group = { kind: "group", teamId: "team.example", unavailable: [] };
+
+test("a request is relayed for the assignment's run, bound or not, and for no other run", async () => {
+  const f = privateFirst();
+  const asked = f.request("member-web");
+  f.decide(asked);
+  f.say(asked, started("run-web"));
+  f.waiting["member-web/assigned"] = "run-web";
+  f.waiting["member-web/private"] = "run-private";
+  f.waiting["member-web/unnamed"] = undefined;
+  for (const binding of [undefined, "team.example"]) {
+    if (binding) f.change("member-web", { sessionMessageTeamId: binding });
+    expect(await f.relay("member-web", "assigned")).toMatchObject(group);
+    // A turn of its own, a run its worker did not name, and no such request.
+    for (const requestId of ["private", "unnamed", "missing"])
+      await expect(f.relay("member-web", requestId)).rejects.toThrow();
+  }
+  // The same request id or run on another member proves nothing.
+  await expect(f.relay("member-qa", "assigned")).rejects.toThrow();
+  f.waiting["member-qa/assigned"] = "run-web";
+  await expect(f.relay("member-qa", "assigned")).rejects.toThrow();
+  // It is this team's, and the member must still be one the caller may see.
+  await expect(f.relay("member-web", "assigned", "team.other")).rejects.toThrow();
+  f.hidden.add("member-web");
+  await expect(f.relay("member-web", "assigned")).rejects.toThrow();
+  f.hidden.clear();
+  // The request can outlive its run's own turn, as one of a sub-agent does.
+  f.say(asked, { kind: "finished", status: "completed" });
+  expect(await f.relay("member-web", "assigned")).toMatchObject(group);
+});
+
+test("an assignment that waited for the member's own turn is relayed from its start on", async () => {
+  const f = privateFirst();
+  const asked = f.request("member-web");
+  f.decide(asked);
+  f.say(asked, { kind: "queued" });
+  f.waiting["member-web/r"] = "run-web";
+  await expect(f.relay("member-web", "r")).rejects.toThrow();
+  f.say(asked, started("run-web"));
+  expect(await f.relay("member-web", "r")).toMatchObject(group);
+});
+
+test("only an order of this lead's present registration is relayed", async () => {
+  const f = privateFirst();
+  f.waiting["member-web/r"] = "run-web";
+  // Mimi sent this one. Nobody's lead did.
+  const direct = { issuer: "mimi" as const, messageId: "direct" };
+  f.store.workOrders.direct({
+    ...{ kind: "open", ...direct, sourceSessionId: "lead", targetSessionId: "member-web" },
+  });
+  f.store.workOrders.direct({
+    ...{ kind: "advance", ...direct, targetSessionId: "member-web" },
+    change: { kind: "started", targetRunId: "run-web" } as WorkOrderChange,
+  });
+  expect(f.order(direct)).toMatchObject({ targetRunId: "run-web" });
+  await expect(f.relay("member-web", "r")).rejects.toThrow();
+
+  const asked = f.request("member-web");
+  f.decide(asked);
+  f.say(asked, started("run-web"));
+  expect(await f.relay("member-web", "r")).toMatchObject(group);
+  // Another team's order for the same run.
+  f.db.run("UPDATE work_orders SET teamId='team.other' WHERE messageId=?", [asked.messageId]);
+  await expect(f.relay("member-web", "r")).rejects.toThrow();
+  f.db.run("UPDATE work_orders SET teamId='team.example' WHERE messageId=?", [asked.messageId]);
+  // The record belongs to an earlier registration of the lead.
+  f.db.run("UPDATE team_runs SET incarnation='earlier'", []);
+  await expect(f.relay("member-web", "r")).rejects.toThrow();
+});
+
+test("a lead's chat may ask for a member's waiting requests without naming one", async () => {
+  const f = privateFirst();
+  expect(await f.relay("member-web")).toMatchObject(group);
+  await expect(f.relay("member-ops")).rejects.toThrow();
+});
+
+test("an invited member opened in a private chat first can still take its first order", () => {
+  const f = privateFirst({ reserve: [slot] });
+  saveWorkspaceProfile({ name: "audit", label: "Audit", basePreset: "general" });
+  const allowed = [...members, slot];
+  f.change("lead", {
+    sessionMessagePlan: {
+      ...f.plan,
+      inviteSlots: [],
+      members: allowed,
+      group: {
+        ...f.plan.group,
+        roster: [...f.plan.group.roster, { profileName: "audit", label: "Audit" }],
+      },
+    },
+  });
+  f.open(slot, { workspaceProfile: "audit" });
+  expect(f.decide(f.request(slot, { invitedProfile: "audit", allowed }))).toMatchObject({
+    status: "accepted",
+  });
+});
+
+test("an unbound member still needs every other proof", async () => {
+  const f = privateFirst();
+  expect(f.available("member-web")).toBe(true);
+  const refused = (act: () => void, undo: () => void) => {
+    act();
+    expect(f.available("member-web")).toBe(false);
+    undo();
+    expect(f.available("member-web")).toBe(true);
+  };
+  const member = { id: "team.example", role: "member" as const };
+  for (const team of [null, { ...member, id: "team.other" }, { ...member, role: "lead" as const }])
+    refused(
+      () => f.meta("member-web", { team }),
+      () => f.meta("member-web", { team: member }),
+    );
+  refused(
+    () => f.meta("member-web", { archived: true }),
+    () => f.meta("member-web", { archived: false }),
+  );
+  refused(
+    () => f.change("member-web", { workspaceProfile: "ops" }),
+    () => f.change("member-web", { workspaceProfile: "web" }),
+  );
+  // A Session that claims the team, without the address this lead reserved.
+  f.open("stranger", { workspaceProfile: "web" });
+  const group = f.store.directory.run({ kind: "botGroup", projectId: "a", sessionId: "lead" });
+  expect(JSON.stringify(group)).not.toContain("stranger");
+  // It leads a team of its own, or another team already runs it. An order
+  // this lead gave it before does not change that.
+  f.complete("member-web");
+  f.change("member-web", { sessionMessagePlan: { members: ["stranger"], teamId: "team.other" } });
+  expect(f.available("member-web")).toBe(false);
+  await expect(f.send("继续")).rejects.toThrow();
+  f.complete("member-qa", { sourceRunId: "run-2" });
+  expect(f.available("member-qa")).toBe(true);
+  f.change("member-qa", { sessionMessageTeamId: "team.other" });
+  expect(f.available("member-qa")).toBe(false);
+});
+
+test("a later Session at a member's address does not take its place", async () => {
+  const f = privateFirst();
+  expect(f.available("member-web")).toBe(true);
+  await f.store.deleteSession("member-web", async () => {
+    rmSync(join(f.sessions, "member-web"), { recursive: true, force: true });
+  });
+  expect(f.available("member-web")).toBe(false);
+  // A deleted id is never registered again. Put another incarnation in its place.
+  const { incarnation } = f.db.get<{ incarnation: string }>(
+    "SELECT incarnation FROM registered_sessions WHERE sessionId='member-qa'",
+  )!;
+  expect(f.available("member-qa")).toBe(true);
+  f.db.run("UPDATE session_bot_peers SET firstIncarnation='earlier' WHERE peerId='member-qa'");
+  expect(f.available("member-qa")).toBe(false);
+  f.db.run("UPDATE session_bot_peers SET firstIncarnation=? WHERE peerId='member-qa'", [
+    incarnation,
+  ]);
+  expect(f.available("member-qa")).toBe(true);
+});
+
 test("a dispatch its lead called off is never released by a late answer", () => {
   const f = fixture();
   const asked = f.request("member-web");
@@ -361,6 +853,8 @@ test("deleting the lead removes its team; deleting a member does not", async () 
        VALUES (?,'mimi',?,?,'completed',1)`,
       [id, source, target],
     );
+  f.say(asked, { kind: "started" });
+  f.say(asked, { kind: "asked" });
   insert("other-1", "elsewhere", "member-web");
   insert("other-2", "elsewhere", "member-qa");
   const remove = (id: string) =>
@@ -368,9 +862,10 @@ test("deleting the lead removes its team; deleting a member does not", async () 
       rmSync(join(f.sessions, id), { recursive: true, force: true });
     });
   await remove("member-web");
-  expect(f.order(asked)).toMatchObject({ status: "accepted" });
+  expect(f.order(asked)).toMatchObject({ status: "started" });
   expect(f.order({ messageId: "other-1" })).toBeUndefined();
   await remove("lead");
+  expect(f.questions()).toEqual([]);
   expect(["team_runs", "team_run_members", "work_orders"].map(f.count)).toEqual([0, 0, 1]);
   f.reopen();
   expect(f.decide(f.request("member-web"))).toBe("unregistered");

@@ -7,14 +7,15 @@ import {
   botSize,
   botListInfo,
   botTeamStatus,
-  botWaiting,
+  botOwnRequests,
   botStamp,
   botTone,
   botSpeaker,
   type BotMentionChoice,
   contactLabels,
   groupChoice,
-  relayMember,
+  relayRequest,
+  type MemberRequest,
   groupInfo,
   matchingChats,
   templateChoice,
@@ -435,9 +436,9 @@ export function BotList({ bots, start, open }: Go) {
   );
 }
 
-export function RelayHeader({ chat, sessionId }: { chat?: BotChat; sessionId?: string }) {
+export function RelayHeader({ chat, request }: { chat?: BotChat; request: MemberRequest }) {
   const t = useCopy();
-  const member = relayMember(chat, sessionId);
+  const member = relayRequest(chat, request);
   if (!chat || !member) return null;
   return (
     <div className="bc-relay" data-bot-relay="">
@@ -449,11 +450,11 @@ export function RelayHeader({ chat, sessionId }: { chat?: BotChat; sessionId?: s
   );
 }
 
-export function BotTaskBar({ bots, open }: Go) {
+export function BotTaskBar({ bots, open, held }: Go & { held: readonly MemberRequest[] }) {
   const t = useCopy();
   const chat = bots.current;
-  if (!chat || chat.parentGroup || chat.toggleActivity) return null;
-  const waiting = botWaiting(chat);
+  if (!chat || chat.parentGroup) return null;
+  const waiting = botOwnRequests(chat, held);
   if (!waiting.length) return null;
   return (
     <div className="bc-waiting" role="group" aria-label={t("群内待处理", "Group requests")}>
@@ -971,9 +972,8 @@ export function BotBubble({
             <span className="bc-lead-badge">{t("团长", "Lead")}</span>
           )}
           {target ? " → " + target.label : ""}
-          {dispatch && words?.status && (
-            <span data-team-status={dispatch.status}>{" · " + words.status}</span>
-          )}
+          {(dispatch || entry?.status === "memberQuestion" || entry?.status === "progressNote") &&
+            words?.status && <span data-team-status={entry?.status}>{" · " + words.status}</span>}
           {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
         </small>
         {entry && words ? (

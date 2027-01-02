@@ -44,9 +44,7 @@ export function rewriteSendMessageToSessionToolDefinition(
   const targets = ctx.sessionMessageTargets ?? [];
   return {
     ...def,
-    description: `${def.description}\n\nAvailable target Sessions:\n${targets
-      .map((target) => formatTarget(target))
-      .join("\n")}`,
+    description: `${def.description}\n\n${formatSessionMessageTargets(targets)}`,
     inputSchema: {
       ...def.inputSchema,
       properties: {
@@ -102,6 +100,11 @@ export async function sendMessageToSessionTool(
   } catch (error) {
     return `Error: ${error instanceof Error ? error.message : String(error)}`;
   }
+}
+
+/** The targets of one turn, in the words the tool's own description lists them. */
+export function formatSessionMessageTargets(targets: readonly SessionMessageTarget[]): string {
+  return `Available target Sessions:\n${targets.map(formatTarget).join("\n")}`;
 }
 
 function formatTarget(target: SessionMessageTarget): string {

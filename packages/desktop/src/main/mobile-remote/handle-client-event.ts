@@ -108,6 +108,7 @@ export interface OrchestratorCtx extends SessionInputDispatchContext {
     viewerId: string;
     relay: NonNullable<Extract<AuthenticatedMobileClientEvent, { type: "approval.respond" }>["relay"]>;
     sessionId: string;
+    requestId: string;
     signal: AbortSignal;
   }) => Promise<boolean>;
   pendingApprovals: Pick<MobileApprovalAccess, "find" | "pendingSessions">;
@@ -190,6 +191,8 @@ function workerHoldsNoSuchRequest(reply: WorkerReply): boolean {
   return !reply.ok && (reply.data as { failure?: unknown } | undefined)?.failure === "not_pending";
 }
 
+const RELAY_REFUSED_MESSAGE =
+  "This request cannot be answered from the team lead's chat. Open the member's chat to answer it.";
 const STALE_APPROVAL_MESSAGE =
   "This confirmation has expired, was already handled, or belongs to another session.";
 
@@ -713,7 +716,9 @@ export async function handleClientEvent(
     const pending = await ctx.pendingApprovals.find(sessionId, command.approvalId);
     if (!pending || pending.connectionId !== command.connectionId || pending.generation !== command.generation)
       return;
-    if (!await ctx.verifyRelay({ viewerId, deviceId, sessionId, relay, signal: selection.signal })) return;
+    // The request is still open, so a refusal must not tell the phone it has ended.
+    if (!await ctx.verifyRelay({ viewerId, deviceId, sessionId, requestId: pending.requestId, relay, signal: selection.signal }).catch(() => false))
+      return { refused: true as const };
     return { pending, current: () => {
       try {
         selection.assertCurrent();
@@ -757,10 +762,15 @@ export async function handleClientEvent(
       return;
     }
     const sessionId = selectedSessionId;
-    const relay = event.relay ? await relayApproval(event).catch(() => undefined) : undefined;
+    const proof = event.relay ? await relayApproval(event).catch(() => undefined) : undefined;
+    const relay = proof && !("refused" in proof) ? proof : undefined;
     const pending = event.relay ? relay?.pending : await ctx.pendingApprovals.find(sessionId, event.approvalId);
     if (event.viewerId && deviceId && !ctx.remote.hasAuthenticatedViewer(event.viewerId, deviceId))
       return;
+    if (proof && "refused" in proof) {
+      failed("rejected", RELAY_REFUSED_MESSAGE);
+      return;
+    }
     if (
       !pending || (relay && !relay.current()) ||
       (event.connectionId !== undefined && event.connectionId !== pending.connectionId) ||
@@ -825,7 +835,8 @@ export async function handleClientEvent(
   }
   if (event.type === "approval.keepWaiting") {
     const sessionId = resolveSessionId(event.sessionId);
-    const relay = event.relay ? await relayApproval(event).catch(() => undefined) : undefined;
+    const proof = event.relay ? await relayApproval(event).catch(() => undefined) : undefined;
+    const relay = proof && !("refused" in proof) ? proof : undefined;
     const pending = event.relay ? relay?.pending : ctx.externalCommands?.isExternal(sessionId, event.viewerId)
       ? undefined
       : await ctx.pendingApprovals.find(sessionId, event.approvalId);

@@ -111,6 +111,8 @@ const order = z.strictObject({
   reason: z.enum(workOrderReasons).optional(),
   createdAt: count,
   startedAt: count.optional(),
+  /** Since when the member waits for the lead's answer. Absent without an open question. */
+  askedAt: count.optional(),
   finishedAt: count.optional(),
   /** When the lead received the result. */
   reportedAt: count.optional(),
@@ -147,8 +149,10 @@ export function botDirectoryMethod(id: z.ZodString, sessionId: z.ZodString) {
         kind: z.literal("group"),
         sessionId,
         // A paired viewer can request a replay of an already listed peer's
-        // pending cards without making that peer its selected Session.
-        relayFor: z.strictObject({ teamId: id, sessionId }).optional(),
+        // pending cards without making that peer its selected Session. With a
+        // `requestId`, the answer is refused unless the run that raised this
+        // request carries out an assignment of this lead.
+        relayFor: z.strictObject({ teamId: id, sessionId, requestId: id.optional() }).optional(),
       }),
       z.strictObject({
         ...scope,

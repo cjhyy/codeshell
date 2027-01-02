@@ -41,23 +41,32 @@ import { notePromptPrefixRewrite } from "../utils/prompt-prefix-events.js";
 import { persistContextReminder } from "./context-reminders.js";
 import type { RunContextReminder } from "./run-types.js";
 
+/** Tool schemas loaded after the frozen head (run-tooling.ts). */
+export interface PreloadedToolTexts {
+  /** Routed tools, loaded on a Session's first run. */
+  routedTools?: string;
+  /** Tools of this turn's team role, whichever turn of the Session it is. */
+  teamTools?: string;
+  /** Whom a lead can message this turn. Changes far more often than the tools. */
+  teamTargets?: string;
+}
+
 /**
  * Whole-text sections the engine adds to the composer's own. `dateChange` is
  * PromptComposer.buildDateChangeNotice(): set only while today's date differs
  * from the one frozen in the head message, so a new date is told once and
  * stays told until the next date supersedes it.
  */
-export function engineContextSections(args: {
-  mcpFailureSummary: string;
-  /** Routed tool schemas loaded on a Session's first run (run-tooling.ts). */
-  routedTools?: string;
-  dateChange?: string;
-}): ContextSection[] {
+export function engineContextSections(
+  args: { mcpFailureSummary: string; dateChange?: string } & PreloadedToolTexts,
+): ContextSection[] {
   const sections: ContextSection[] = [
     { key: "mcp-failures", text: args.mcpFailureSummary },
     // Shown once: later runs neither resend nor retract it; the tools stay
     // callable as discoveries and join the head at the next cold boundary.
     { key: "task-tools", text: args.routedTools ?? "", compare: "snapshot-only" },
+    { key: "team-tools", text: args.teamTools ?? "" },
+    { key: "team-targets", text: args.teamTargets ?? "" },
     { key: "date", text: args.dateChange ?? "" },
   ];
   return sections.filter((section) => Boolean(section.text));

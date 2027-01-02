@@ -31,6 +31,7 @@ import {
   current,
   readTeam,
   roundOrder,
+  SELECT_ORDERS,
   step,
   type OrderRow,
   type Team,
@@ -102,6 +103,9 @@ export function purgeWorkOrders(db: StorageDatabase, sessionId: string) {
     "DELETE FROM work_orders WHERE teamId IS NULL AND (sourceSessionId=? OR targetSessionId=?)",
     [sessionId, sessionId],
   );
+  db.run(
+    "DELETE FROM work_order_questions WHERE messageId NOT IN (SELECT messageId FROM work_orders)",
+  );
 }
 
 /** One storage transaction each. `unregistered` is worth a short wait: the
@@ -131,14 +135,14 @@ export type DirectOrder = Pick<
   | ("createdAt" | "queuedAt" | "startedAt" | "finishedAt")
 >;
 
-/** The Host's record of every dispatch. The only writer of its three tables. */
+/** The Host's record of every dispatch. The only writer of its four tables. */
 export class SessionWorkOrders {
   constructor(
     private readonly db: StorageDatabase,
     private readonly now: () => number,
     private readonly deleting: (sessionId: string) => boolean,
     /** Proves each current peer of a lead again, against its own registration. */
-    private readonly directory: Pick<SessionDirectoryQuery, "run">,
+    private readonly directory: Pick<SessionDirectoryQuery, "run" | "botGroupInTransaction">,
   ) {}
 
   /** Leads whose record moved while `apply` ran. */
@@ -201,12 +205,12 @@ export class SessionWorkOrders {
         return own(command.messageId);
       case "target":
         return this.db.all<OrderRow>(
-          "SELECT * FROM work_orders WHERE targetSessionId=? AND issuer=? ORDER BY createdAt, rowid",
+          `${SELECT_ORDERS} WHERE targetSessionId=? AND issuer=? ORDER BY createdAt, rowid`,
           [command.targetSessionId, issuer],
         );
       case "unfinished":
         return this.db.all<OrderRow>(
-          `SELECT * FROM work_orders WHERE issuer=? AND ${OPEN} ORDER BY createdAt, rowid`,
+          `${SELECT_ORDERS} WHERE issuer=? AND ${OPEN} ORDER BY createdAt, rowid`,
           [issuer],
         );
     }
@@ -219,9 +223,7 @@ export class SessionWorkOrders {
 
   private lose(gone: (epoch: string | null) => boolean): undefined {
     this.db.transaction(() => {
-      const open = this.db.all<OrderRow>(
-        `SELECT * FROM work_orders WHERE issuer='${ISSUER}' AND ${OPEN}`,
-      );
+      const open = this.db.all<OrderRow>(`${SELECT_ORDERS} WHERE issuer='${ISSUER}' AND ${OPEN}`);
       for (const row of open)
         if (gone(row.workerEpoch))
           this.change(row, { kind: "finished", status: "failed", reason: "worker_lost" });
@@ -267,7 +269,15 @@ export class SessionWorkOrders {
       }
 
       this.receive(sourceSessionId, request.received);
-      const current = this.team(row);
+      let current = this.team(row);
+      if (
+        request.invitedProfile &&
+        request.allowed.includes(targetSessionId) &&
+        this.admitInvitation(current, targetSessionId, request.invitedProfile, request.allowed)
+      ) {
+        const updated = this.teamRow(row.teamId)!;
+        current = this.team(updated);
+      }
       const prior = allowedMembers(current);
       const allowed =
         request.trigger === "wake" && prior
@@ -314,6 +324,62 @@ export class SessionWorkOrders {
       const { opensRound: _, ...decision } = ruling;
       return this.answer(this.team(this.teamRow(row.teamId)!), decision);
     });
+  }
+
+  /** Re-read the registered lead after its explicit invitation decision.
+   * An existing, narrowed roster cannot grow by passing an arbitrary id or
+   * restoring a transcript. The directory must prove the reserved slot.
+   * An earlier invitation whose first order never arrived joins before it, so
+   * that positions match the lead's plan. Only `addressed` ones may get orders. */
+  private admitInvitation(team: Team, id: string, name: string, addressed: readonly string[]) {
+    const { row, roster, members } = team;
+    if (
+      !team.leadOnly ||
+      team.steps ||
+      members.length >= 7 ||
+      members.includes(id) ||
+      !botProfileExists(name)
+    )
+      return false;
+    const result = this.directory.botGroupInTransaction({
+      kind: "botGroup",
+      projectId: row.projectId,
+      sessionId: row.sessionId,
+    });
+    if (result.kind !== "botGroup" || !result.conversation || result.teamId !== row.teamId)
+      return false;
+    const { group, peers } = result.conversation;
+    const position = peers.findIndex((peer) => peer.id === id) + 1;
+    const joining = peers.slice(members.length, position);
+    const previous = JSON.parse(row.groupJson);
+    if (
+      !group.leadOnly ||
+      group.steps ||
+      !joining.length ||
+      joining.some((peer) => !peer.available) ||
+      group.roster[position]?.profileName !== name ||
+      group.roster[0]?.profileName !== previous.roster[0]?.profileName ||
+      roster.some(
+        ({ profileName, memberId }, i) =>
+          peers[i]?.id !== memberId || group.roster[i + 1]?.profileName !== profileName,
+      )
+    )
+      return false;
+    const prior = allowedMembers(team) ?? members;
+    const allowed = members.flatMap((member, i) => (prior.includes(member) ? [i + 1] : []));
+    for (const [index, peer] of joining.entries()) {
+      const at = members.length + index + 1;
+      this.db.run("INSERT INTO team_run_members VALUES (?,?,?,?)", [
+        ...[row.teamId, at, peer.id],
+        group.roster[at]!.profileName,
+      ]);
+      if (addressed.includes(peer.id)) allowed.push(at);
+    }
+    this.touch(row.teamId, "groupJson=?, allowedJson=?,", [
+      JSON.stringify({ ...group, roster: group.roster.slice(0, position + 1) }),
+      JSON.stringify(allowed),
+    ]);
+    return true;
   }
 
   private answer(team: Team, ruling: Omit<DispatchRuling, "opensRound">): WorkOrderDecision {
@@ -489,6 +555,7 @@ export class SessionWorkOrders {
     const stamped = { ...row, status: next.status, reason: next.reason ?? null };
     for (const time of next.times) stamped[time] ??= now;
     stamped.targetRunId ??= targetRunId ?? null;
+    if (next.asking !== undefined) stamped.askedAt = next.asking ? (row.askedAt ?? now) : null;
     if (JSON.stringify(stamped) === JSON.stringify(row)) return;
     this.db.run(
       `UPDATE work_orders SET status=?, reason=?, targetRunId=?,
@@ -504,6 +571,13 @@ export class SessionWorkOrders {
         row.messageId,
       ],
     );
+    if (stamped.askedAt === null)
+      this.db.run("DELETE FROM work_order_questions WHERE messageId=?", [row.messageId]);
+    else
+      this.db.run("INSERT OR REPLACE INTO work_order_questions VALUES (?,?)", [
+        row.messageId,
+        stamped.askedAt,
+      ]);
     if (row.teamId) this.touch(row.teamId);
   }
 
@@ -518,7 +592,7 @@ export class SessionWorkOrders {
   }
 
   private order(messageId: string) {
-    return this.db.get<OrderRow>("SELECT * FROM work_orders WHERE messageId=?", [messageId]);
+    return this.db.get<OrderRow>(`${SELECT_ORDERS} WHERE messageId=?`, [messageId]);
   }
 
   private teamRow(teamId: string) {

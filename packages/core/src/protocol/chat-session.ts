@@ -1,3 +1,4 @@
+import { TeamCoordination, TeamWithdrawal } from "../session/team-coordination.js";
 import { recordSessionStop, retrySessionStop, type StopStateStore } from "../session/stop-state.js";
 import { BackgroundResultDelivery } from "../session/background-continuation.js";
 import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
@@ -11,7 +12,12 @@ import type { PermissionMode, SessionKind } from "../types.js";
 import { isAbortError } from "../llm/client-base.js";
 import { logger } from "../logging/logger.js";
 import { withRunTrigger } from "../engine/turn-outcome.js";
-import type { InputAttachmentMeta, PendingApprovalMetadata, QueuedInputRange } from "./types.js";
+import type {
+  InputAttachmentMeta,
+  PendingApprovalMetadata,
+  QueuedInputRange,
+  RequestAssignment,
+} from "./types.js";
 import type { ApprovalRouter } from "../tool-system/permission.js";
 import type { EngineRunOptions, RunBehaviorMode } from "../engine/run-types.js";
 import type { SessionMessageTarget } from "../session/session-message.js";
@@ -95,6 +101,7 @@ export interface TurnOpts {
   sessionMessagePlan?: import("../types.js").SessionState["sessionMessagePlan"];
   sessionMessageTeamId?: string;
   teamAssignment?: import("./session-message-result.js").TeamDecisions;
+  teamContact?: import("../session/team-coordination.js").MemberContact;
   /** Private Host origin of a newly materialized group member. */
   sessionMessageOrigin?: "hub";
   onContextArchived?: EngineRunOptions["onContextArchived"];
@@ -263,6 +270,9 @@ export class ChatSession {
   }
   private recoverAfterStop = false;
   private cancellationGeneration = 0;
+  /** Questions and queued orders of the members this lead works with. They belong to
+   * the Session: an Engine can be replaced while a member still waits for an answer. */
+  private team = new TeamCoordination();
   private settlePromise: Promise<void> = Promise.resolve();
   private resolveSettled: (() => void) | null = null;
 
@@ -333,6 +343,35 @@ export class ChatSession {
       });
       this.pump();
     });
+  }
+
+  /** Only the originating dispatch holds this callback. Look up in the
+   * waiting queue on every operation, never the active or user turn. */
+  teamQueueHandle(contact: () => TurnOpts["teamContact"], edited: (message: string) => void) {
+    let revision = randomUUID();
+    const turn = () => {
+      const key = contact();
+      return key && this.queue.find((item) => item.opts.teamContact === key);
+    };
+    return {
+      snapshot: () => {
+        const item = turn();
+        return item && { message: item.task, revision };
+      },
+      change: (expected: string, replacement?: string) => {
+        const item = turn();
+        if (!item || expected !== revision) return false;
+        if (replacement === undefined) {
+          this.queue.splice(this.queue.indexOf(item), 1);
+          item.reject(new TeamWithdrawal("Withdrawn by the team lead."));
+        } else {
+          item.task = replacement;
+          edited(replacement);
+          revision = randomUUID();
+        }
+        return true;
+      },
+    };
   }
 
   withdrawQueuedInput(clientMessageId: string) {
@@ -477,6 +516,7 @@ export class ChatSession {
   cancel(reason: "stop" | "shutdown" = "stop"): void {
     this.revokeBackgroundPark?.();
     this.cancellationGeneration += 1;
+    this.closeTeam();
     // Mark the in-flight turn as user-cancelled so pump()'s catch resolves it
     // as a clean aborted result rather than rejecting (→ UI Error).
     if (this.active) this.cancelledActive = true;
@@ -491,6 +531,12 @@ export class ChatSession {
         : retrySessionStop(this.stopState, this.id, this.stopSaved);
   }
 
+  /** Later turns start afresh. A run still ending keeps the closed one and can add nothing. */
+  private closeTeam(): void {
+    this.team.close();
+    this.team = new TeamCoordination();
+  }
+
   get hostApprovalPolicy(): boolean {
     return this.active?.opts.hostApprovalPolicy === true;
   }
@@ -503,6 +549,12 @@ export class ChatSession {
   /** Only the live member run that raised the request may count its outcome. */
   get activeTeamAssignment() {
     return this.active?.opts.teamAssignment;
+  }
+
+  /** What a request raised by this run says about it. Only the live run is known. */
+  assignmentOf(runId: string | undefined): RequestAssignment | undefined {
+    const teamId = runId && runId === this.activeRunId && this.activeTeamAssignment?.teamId;
+    return teamId ? { teamId } : undefined;
   }
 
   /** Check the queue's actual owner, rather than a persisted previous run. */
@@ -535,6 +587,7 @@ export class ChatSession {
     if (!this.matchesActiveTurn(clientMessageId, expectedRunId, withdrawInput)) return false;
     this.revokeBackgroundPark?.();
     this.cancellationGeneration += 1;
+    this.closeTeam();
     this.cancelledActive = true;
     this.cancelledSinceLastTurn = true;
     this.controller?.abort();
@@ -934,6 +987,8 @@ export class ChatSession {
         sessionMessageTeamId: next.opts.sessionMessageTeamId,
         teamWake: next.opts.teamWake,
         teamAssignment: next.opts.teamAssignment ? true : undefined,
+        teamContact: next.opts.teamContact,
+        teamCoordination: this.team,
         sessionMessageOrigin: next.opts.sessionMessageOrigin,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
         onContextArchived: next.opts.onContextArchived,

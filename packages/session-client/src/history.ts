@@ -306,11 +306,12 @@ export class History {
       removed: batch.removed.filter((r) => ids.has(r.turnId)),
     };
   }
-  view(batch: ChangeSet, live: Map<string, SessionItem>): ChangeSet {
-    batch = this.inWindow(batch);
-    const turns = new Map(this.turns),
-      items = new Map(this.items),
-      removed = new Map(this.removed);
+  /** The turns of `view`, without its items. */
+  turnView(batch: ChangeSet): SessionTurn[] {
+    return this.mergedTurns(this.inWindow(batch));
+  }
+  private mergedTurns(batch: ChangeSet): SessionTurn[] {
+    const turns = new Map(this.turns);
     for (const t of batch.turns) {
       const old = turns.get(t.turnId);
       if (!old || old.updatedOrdinal <= t.updatedOrdinal)
@@ -321,6 +322,14 @@ export class History {
           itemsView: t.itemsView ?? old?.itemsView,
         });
     }
+    return [...turns.values()].sort(turnOrder);
+  }
+  view(batch: ChangeSet, live: Map<string, SessionItem>): ChangeSet {
+    batch = this.inWindow(batch);
+    const turns = this.mergedTurns(batch),
+      shown = new Set(turns.map((t) => t.turnId)),
+      items = new Map(this.items),
+      removed = new Map(this.removed);
     for (const i of batch.items) {
       const key = address(i);
       if (
@@ -343,13 +352,13 @@ export class History {
     }
     for (const [key, i] of live)
       if (
-        ((!this.edges.asc && !this.edges.desc) || turns.has(i.turnId)) &&
+        ((!this.edges.asc && !this.edges.desc) || shown.has(i.turnId)) &&
         !removed.has(key) &&
         (items.get(key)?.updatedOrdinal ?? -1) <= i.updatedOrdinal
       )
         items.set(key, i);
     return {
-      turns: [...turns.values()].sort(turnOrder),
+      turns,
       items: [...items.values()].sort(itemOrder),
       removed: [...removed.values()].sort(
         (a, b) =>

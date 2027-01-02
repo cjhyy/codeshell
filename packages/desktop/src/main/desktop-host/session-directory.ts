@@ -17,7 +17,8 @@ import {
   type DirectoryAnswer,
   type DirectoryCommand,
   type DirectoryView,
-  type SessionDirectoryService,
+  SessionDirectoryService,
+  type SessionLiveDecisions,
 } from "@cjhyy/code-shell-host/session-v2";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { releaseSessionWorkspaceForUi } from "../session-workspace-service.js";
@@ -270,4 +271,27 @@ export function directoryStorage(
       return db.request<DirectoryAnswer>("session-v2/directory", command);
     },
   };
+}
+
+/** The Host's directory. `decisions` is required here, though the service can do
+ * without it: a member's request reaches its lead's chat only through the run
+ * that the live request names, so a Host without that link refuses every one. */
+export function desktopDirectoryService({
+  storage,
+  hostId,
+  decisions,
+  ...ports
+}: {
+  storage: Promise<StateStorage>;
+  hostId: () => Promise<string>;
+  decisions: Pick<SessionLiveDecisions, "find">;
+} & Omit<
+  ConstructorParameters<typeof SessionDirectoryService>[0],
+  keyof ReturnType<typeof directoryStorage> | "waitingRun"
+>) {
+  return new SessionDirectoryService({
+    ...directoryStorage(storage, hostId),
+    ...ports,
+    waitingRun: (sessionId, requestId) => decisions.find(sessionId, requestId)?.runId,
+  });
 }

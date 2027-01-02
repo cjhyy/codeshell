@@ -1,4 +1,6 @@
 import React from "react";
+import { ArrowUpRight } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
 import type { PendingQuestion, QuestionHolders } from "../app/questionCards";
 import type { QuestionDrafts } from "../app/useQuestionDrafts";
@@ -9,13 +11,14 @@ import { AskUserMessageView } from "../messages/AskUserMessageView";
 import { bucketKey } from "../transcripts";
 import type { AskUserAnswerHandler } from "../types";
 import { useTeamChat } from "./teamChat";
+import { relayedByLead } from "./teamPresentation";
 import { TeamAvatar } from "./TeamAvatar";
 
 type Props = {
   drafts: QuestionDrafts;
   questions: readonly PendingQuestion[];
   holders: QuestionHolders;
-  approvalForBucket(bucket: string): ApprovalRequestEnvelope | null;
+  approvalsForBucket(bucket: string): readonly ApprovalRequestEnvelope[];
   onDecide(
     envelope: ApprovalRequestEnvelope,
     ...args: Parameters<React.ComponentProps<typeof ApprovalCard>["onDecide"]>
@@ -24,12 +27,14 @@ type Props = {
 };
 
 /** The lead is a presentation surface. Only live requests from the approval
- * channel are actionable. Neither a model reply nor a transcript grants permission. */
+ * channel are actionable. Neither a model reply nor a transcript grants permission.
+ * A member's request is answered here only when the run that asked carries out
+ * this lead's assignment. Anything else leads to the member's own chat. */
 export function LeadRequests({
   drafts,
   questions,
   holders,
-  approvalForBucket,
+  approvalsForBucket,
   onDecide,
   onAnswer,
 }: Props) {
@@ -45,6 +50,7 @@ export function LeadRequests({
   )
     return null;
   const cards: React.ReactNode[] = [];
+  const own: React.ReactNode[] = [];
   for (const member of chat.members) {
     const row = member.row.directory;
     if (
@@ -70,8 +76,33 @@ export function LeadRequests({
         </span>
       </div>
     );
-    const approval = approvalForBucket(bucket);
-    if (approval?.sessionId === id) {
+    const approvals = approvalsForBucket(bucket).filter((a) => a.sessionId === id);
+    const asked = questions.filter((q) => q.bucket === bucket && q.sessionId === id);
+    const separate = [...approvals, ...asked].filter((a) => !relayedByLead(chat.team, a));
+    if (separate.length)
+      own.push(
+        <Button
+          key={id}
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-7 max-w-full rounded-full text-xs"
+          data-member-request={id}
+          onClick={() => chat.select(id)}
+        >
+          <span className="truncate">
+            {label} ·{" "}
+            {t(
+              approvals.some((a) => separate.includes(a))
+                ? "digitalHumans.chat.openApproval"
+                : "digitalHumans.chat.openQuestion",
+            )}
+          </span>
+          <ArrowUpRight aria-hidden />
+        </Button>,
+      );
+    const approval = approvals.find((a) => relayedByLead(chat.team, a));
+    if (approval) {
       cards.push(
         <section key={approvalKey(approval)} data-lead-request="approval">
           {header}
@@ -83,8 +114,8 @@ export function LeadRequests({
         </section>,
       );
     }
-    for (const pending of questions) {
-      if (pending.bucket !== bucket || pending.sessionId !== id) continue;
+    for (const pending of asked) {
+      if (!relayedByLead(chat.team, pending)) continue;
       const message = holders[bucket]?.messages.find(
         (m) =>
           m.kind === "ask_user" &&
@@ -119,8 +150,9 @@ export function LeadRequests({
       );
     }
   }
-  return cards.length ? (
+  return cards.length || own.length ? (
     <div className="mx-auto max-h-[38vh] w-full max-w-4xl shrink-0 space-y-3 overflow-y-auto px-4 py-2">
+      {own.length > 0 && <div className="flex flex-wrap gap-2">{own}</div>}
       {cards}
     </div>
   ) : null;

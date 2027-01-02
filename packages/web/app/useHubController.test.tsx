@@ -32,8 +32,8 @@ function hubInputResponse(request: SocketRequest) {
   return { id, result: { type: "sessions", data: [] } };
 }
 /** The optional leader attribution and the pending form share one keyed fragment. */
-function pendingCard(app: ReturnType<typeof useHubController>) {
-  const cards = Children.toArray(app.approvalContent)
+function cards(app: ReturnType<typeof useHubController>) {
+  return Children.toArray(app.approvalContent)
     .flatMap((row) =>
       isValidElement<{ children: ReactNode }>(row) && row.type === Fragment
         ? Children.toArray(row.props.children)
@@ -45,8 +45,11 @@ function pendingCard(app: ReturnType<typeof useHubController>) {
         ? [child.props]
         : [],
     );
-  expect(cards).toHaveLength(1);
-  return cards[0]!;
+}
+function pendingCard(app: ReturnType<typeof useHubController>) {
+  const pending = cards(app);
+  expect(pending).toHaveLength(1);
+  return pending[0]!;
 }
 
 /** Every user line on screen: published v3 items, then this page's unpublished inputs. */
@@ -755,6 +758,77 @@ test.each(["resolved", "snapshot", "submit"])(
     expect(Socket.instances).toHaveLength(1);
   },
 );
+
+test("the lead's chat shows only the request of its own assignment's run", async () => {
+  environment();
+  globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
+  const people = ["manager", "web"];
+  const scope = { hostId: hubHost, projectId: hubProject };
+  for (const [id, role, name] of [
+    ["lead", "lead", "manager"],
+    ["member", "member", "web"],
+  ] as const)
+    hubV3.session(id, [], {
+      team: { id: "team.a", role },
+      profileChoice: { kind: "profile", name },
+      pendingApprovals: role === "member" ? 2 : 0,
+    });
+  Socket.respond = (request) => {
+    if (request.method !== "session-v2/sessions/bots") return hubInputResponse(request);
+    const { kind } = request.params;
+    const own = { kind, ...scope, sessionId: "lead", teamId: "team.a" };
+    const roster = people.map((profileName) => ({ profileName, label: profileName }));
+    return {
+      id: request.id,
+      result:
+        kind === "catalog"
+          ? {
+              ...{ kind, ...scope, revision: "a".repeat(64), teams: [] },
+              contacts: people.map((name) => ({ name, label: name })),
+            }
+          : kind === "group"
+            ? { ...own, unavailable: [], group: { name: "Release", leadOnly: true, roster } }
+            : { ...own, run: null },
+    };
+  };
+  const hook = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => hook.unmount());
+  const socket = Socket.instances[0]!;
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await flushMicrotasks();
+  };
+  await act(async () => {
+    socket.readyState = 1;
+    socket.onopen?.();
+    await settle();
+    hook.result.current.bots!.setEnabled(true);
+    await hook.result.current.selectSession("lead");
+    await settle();
+  });
+  expect(hook.result.current.bots?.current?.leadOnly).toBe(true);
+  await act(async () => {
+    for (const [requestId, assignment] of [
+      ["private", undefined],
+      ["assigned", { teamId: "team.a" }],
+      ["another", { teamId: "team.b" }],
+    ] as const)
+      socket.onmessage?.({
+        data: JSON.stringify({
+          method: "agent/approvalRequest",
+          params: {
+            ...{ sessionId: "member", requestId, assignment },
+            request: { toolName: "Write", args: {} },
+          },
+        }),
+      });
+    await settle();
+  });
+  // Each request keeps its form, and the chat shows one of them.
+  const hidden = Object.fromEntries(
+    cards(hook.result.current).map((card) => [card.payload.requestId, card.hidden]),
+  );
+  expect(hidden).toEqual({ private: true, assigned: false, another: true });
+});
 
 test.each([1000, 4401])(
   "a resolved foreground snapshot cannot adopt after socket retirement %i before its microtask",

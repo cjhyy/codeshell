@@ -65,7 +65,9 @@ export type SessionState = ChangeSet & {
 };
 export type SessionView = Pick<
   Session,
+  | "id"
   | "state"
+  | "newestTurns"
   | "listTurns"
   | "latest"
   | "older"
@@ -81,11 +83,11 @@ export type SessionView = Pick<
   | "readRange"
 >;
 
-export function readSessionRow(c: Connection, sessionId: string): Promise<Opened> {
+export function readSessionRow(c: Connection, sessionId: string, limit = 1): Promise<Opened> {
   return c.rpc("session-v2/sessions/open", {
     hostId: c.hostId,
     sessionId,
-    initialTurnsPage: { itemsView: "notLoaded", limit: 1 },
+    initialTurnsPage: { itemsView: "notLoaded", limit },
   });
 }
 
@@ -197,6 +199,13 @@ export class Session {
         : (this.owner.inputs?.visible(this.id, view.items, this.projectId) ?? []),
       suppressed: new Map(overlay.suppressed),
     };
+  }
+  /** The loaded turns in order, without building any item, for observers that
+   * only follow runs. Undefined while they may not include the newest one. */
+  get newestTurns(): readonly SessionTurn[] | undefined {
+    const h = this.history ?? this.held?.history;
+    if (!h || this.busy || this.error !== undefined || h.edges.asc) return;
+    return h.turnView((this.held?.overlay ?? this.overlay).batch);
   }
   action(card: SessionItem) {
     if (this.inspectionProject) return;

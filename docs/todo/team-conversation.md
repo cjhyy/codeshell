@@ -6,9 +6,11 @@
 
 ## 参考调研
 
-在 [Cindy 的公开源码](https://github.com/makecindy/cindy/tree/2f4099373e045fbfb2f6bf01c5e02ca591596a39) 中核对了 Orca。用隔离的浏览器载入原组件、语言包和主题，模拟会话与模型目录，检查下拉、平铺、成员切换、新建、窄屏及错误场景。模型输入和完整聊天外壳未接入。消息卡片单独渲染了 `UserMessage` 的 Orca 分支。另核对了 [Codex 子代理的官方说明](https://learn.chatgpt.com/docs/agent-configuration/subagents)。Codex 允许主线程分派给有专门职责的独立线程，再收集结果。CodeShell 中的角色直接来自用户配置的数字人。
+这里对照的是 Cindy 的同名 Orca 模块。独立产品 [Orca](https://github.com/stablyai/orca) 的协作与群聊实现另见[团长内部协调](team-coordination.md)。
 
-### Orca 的消息路径
+在 [Cindy 的公开源码](https://github.com/makecindy/cindy/tree/2f4099373e045fbfb2f6bf01c5e02ca591596a39) 中核对了该模块。用隔离的浏览器载入原组件、语言包和主题，模拟会话与模型目录，检查下拉、平铺、成员切换、新建、窄屏及错误场景。模型输入和完整聊天外壳未接入。消息卡片单独渲染了 `UserMessage` 的 Orca 分支。另核对了 [Codex 子代理的官方说明](https://learn.chatgpt.com/docs/agent-configuration/subagents)。Codex 允许主线程分派给有专门职责的独立线程，再收集结果。CodeShell 中的角色直接来自用户配置的数字人。
+
+### Cindy 内部 Orca 模块的消息路径
 
 1. Lead 先读取工作区信息并核对角色。已有成员走 `send_to_worker`。用户明确要求新建时才走 `create_worker` 或 `create_workers`。缺少角色时先询问。各 Worker 有自己的 Session。
 2. `orcaTeamService` 处理已有成员的派单。会话可被唤醒，忙时可入队。入队会返回可寻址的消息编号。Lead 只能修改或撤回自己尚未投递的 Orca 消息，不能代改用户的消息。
@@ -59,7 +61,7 @@ CodeShell 的 `SendMessageToSession` 保留任务正文 `message`，另支持可
 - 群聊和成员的实际会话继续使用共享 Session 服务。详情读取沿用 `SessionClient.watch`，不把当前选择切到成员，不重复保存历史。权限、重连、撤权和运行状态以共享客户端为准。
 - 输入框、成员面板和键盘补全编辑同一个草稿。多选暂存在点名窗口，确认才更新草稿，Esc 放弃修改。提交时使用同一套名字匹配规则，从原项目候选里取子集。同名未消歧或已识别的成员失效时，不扩大到其余人。只有 Host 授权和原生消息工具能派单。
 - 新启动的团长会话按需在 `runtimeCapabilities` 请求中声明 `includeSessionMessages`，读取 `sessionMessages`。没有请求扩展能力的客户端仍收到旧的严格结构。该字段只指运行时是否有工具，成员权限仍由 Host 检查。
-- 当前版本采用系统自动回报。Orca 的运行中创建 Worker、Lead 管理 Worker 队列和显式 `send_to_lead` 没有移植。CodeShell 的用户停止会把取消传给团长，防止下一步继续。详见[使用与隔离验证](session-role-workflow.md)。
+- 系统保留自动回报。「只和团长聊」还支持[内部求助、主动汇报、邀请和管理待发任务](team-coordination.md)。CodeShell 的用户停止会把取消传给团长，防止下一步继续。详见[使用与隔离验证](session-role-workflow.md)。
 - 共享工作区内并行修改同一文件仍可能冲突。固定步骤、并行分工、验收判断与消息投递分别有不同的约束，界面只展示有依据的事实。
 
 ## 检查方式

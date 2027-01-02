@@ -724,6 +724,11 @@ export interface AgentStreamEventNotification {
   event: StreamEvent;
 }
 
+/** The run that raised a request carries out an assignment of this team's lead. */
+export interface RequestAssignment {
+  teamId: string;
+}
+
 /** Server requests approval from the client (UI). */
 export interface ApprovalRequestNotification {
   /** Originating engine session when known. */
@@ -742,6 +747,12 @@ export interface ApprovalRequestNotification {
   recorded?: true;
   /** The history item of this request, when the asking run is known. */
   item?: { turnId: string; itemId: string };
+  /**
+   * Where to show it: a lead-only team shows it in its lead's chat. Never a
+   * grant. Whoever relays an answer asks the Host, which knows the run. Absent
+   * for the member's own turns, and when the Host was not told the run.
+   */
+  assignment?: RequestAssignment;
 }
 
 /** Server tells clients a pending approval/ask has been resolved elsewhere. */

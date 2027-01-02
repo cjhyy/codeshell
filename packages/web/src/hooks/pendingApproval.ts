@@ -6,6 +6,8 @@ export interface PendingApproval {
   /** The lead displaying this prompt. The producer remains sessionId. */
   relayedBy?: { sessionId: string; teamId: string; projectId: string; hostId: string };
   sessionId?: string;
+  /** The run that asked carries out an assignment of this team's lead. */
+  assignment?: { teamId: string };
   connectionId?: string;
   generation?: number;
   /** Deadline translated to the local clock from the Host delivery timestamp. */

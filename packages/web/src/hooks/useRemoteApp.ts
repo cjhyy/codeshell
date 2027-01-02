@@ -1,4 +1,4 @@
-import { botWaiting, relayMember, type BotChat } from "../lib/botChats.js";
+import { botWaiting, relayMember, relayRequest, type BotChat } from "../lib/botChats.js";
 import { useBotMessages } from "./useBotMessages.js";
 import { useBotChats } from "./useBotChats.js";
 import type { BotStart } from "@cjhyy/code-shell-core/session-v2";
@@ -644,7 +644,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     if (a.sessionId) {
       if (boundSessionRef.current && a.sessionId !== boundSessionRef.current) {
         if (relayChat.current?.row?.sessionId !== boundSessionRef.current ||
-            !relayMember(relayChat.current, a.sessionId)) return;
+            !relayRequest(relayChat.current, a)) return;
         const lead = relayChat.current.row;
         if (!lead?.team) return;
         a = { ...a, relayedBy: {
@@ -1565,6 +1565,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
             connectionId: typeof params.connectionId === "string" ? params.connectionId : undefined,
             generation: typeof params.generation === "number" ? params.generation : undefined,
+            assignment: params.assignment as PendingApproval["assignment"],
             item: requestItem(params.item),
             expiresAt:
               typeof params.expiresAt === "number"
@@ -2036,7 +2037,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     const lead = leadChat?.row;
     setApprovals(prev => {
       const next = prev.filter(a => !a.relayedBy ||
-        (a.relayedBy.sessionId === lead?.sessionId && !!relayMember(leadChat, a.sessionId)));
+        (a.relayedBy.sessionId === lead?.sessionId && !!relayRequest(leadChat, a)));
       return next.length === prev.length ? prev : next;
     });
     // A request may have arrived before the first membership snapshot or
@@ -2855,7 +2856,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     activeRoomId,
     relayDrafts,
     approvals: approvals.filter((a) => !a.relayedBy ||
-      (a.relayedBy.sessionId === activeSessionId && !!relayMember(leadChat, a.sessionId))),
+      (a.relayedBy.sessionId === activeSessionId && !!relayRequest(leadChat, a))),
     roomAttention,
     roomApprovalReview: { ...roomReview, close: closeRoomReview },
     subagents,

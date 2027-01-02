@@ -90,7 +90,9 @@ export function registerBotPeers(db: StorageDatabase, row: Registration, state: 
   const { sessionId, incarnation } = row;
   const plan = state.sessionMessagePlan;
   if (!state.ephemeral && plan?.group && validSessionMessagePlan(plan, sessionId)) {
-    for (const id of plan.members) {
+    // Empty slots have no profile or addressable membership. issuedBotMember
+    // still requires a committed roster entry and the exact first incarnation.
+    for (const id of [...plan.members, ...(plan.inviteSlots ?? [])]) {
       db.run(
         `INSERT OR IGNORE INTO session_bot_peers VALUES (?,?,?,
          (SELECT incarnation FROM registered_sessions WHERE sessionId=?))`,

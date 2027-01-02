@@ -16,6 +16,7 @@ export interface ToolVisibilityInputs {
   isSubAgent?: boolean;
   rootSessionId?: string;
   behaviorProfile?: string;
+  teamRole?: "lead" | "member";
   sessionMessageTargets?: readonly import("../session/session-message.js").SessionMessageTarget[];
   profileMeta?: Readonly<Record<string, unknown>>;
 }
@@ -52,6 +53,7 @@ export function buildToolVisibility(
     ...(inputs.isSubAgent !== undefined ? { isSubAgent: inputs.isSubAgent } : {}),
     ...(inputs.rootSessionId ? { rootSessionId: inputs.rootSessionId } : {}),
     ...(inputs.behaviorProfile !== undefined ? { behaviorProfile: inputs.behaviorProfile } : {}),
+    ...(inputs.teamRole && { teamRole: inputs.teamRole }),
     ...(inputs.sessionMessageTargets?.length
       ? { sessionMessageTargets: inputs.sessionMessageTargets }
       : {}),

@@ -172,6 +172,8 @@ export class SessionDirectoryService {
        * only starting included. Without that word a Session recorded as running stays so.
        */
       idle?(sessionId: string): Promise<boolean>;
+      /** The run that raised a request still waiting here. Without it nothing is relayed. */
+      waitingRun?(sessionId: string, requestId: string): string | undefined;
     },
   ) {}
 
@@ -373,14 +375,14 @@ export class SessionDirectoryService {
     return result;
   }
 
-  /** `page` also reads the team's record, before the grants are checked again.
+  /** `use.page` also reads the team's record, before the grants are checked again.
    * That read starts over when they moved, like a list: a change elsewhere is
    * not a revocation, and clients drop what they know on one. */
   private async group(
     authority: DirectoryAuthority,
     projectId: string,
     sessionId: string,
-    page?: { before?: string },
+    use: { page?: { before?: string }; relay?: { sessionId: string; runId: string } } = {},
     attempt = 0,
   ): Promise<{
     teamId: string;
@@ -388,10 +390,13 @@ export class SessionDirectoryService {
     registered?: DirectoryCandidate[];
     run: TeamRunView | null;
   }> {
+    const { page, relay } = use;
     authority.assertCurrent();
     const { ids, scope } = await authority.projects(projectId);
     if (!ids.includes(projectId) || projectId === unassignedSessionProject) throw denied();
-    const answer = await this.deps.request({ kind: "botGroup", projectId, sessionId });
+    const answer = await this.deps.request({
+      kind: "botGroup", projectId, sessionId, ...(relay && { relay }),
+    });
     if (answer?.kind !== "botGroup" || !answer.lead || !answer.teamId ||
         answer.lead.projectId !== projectId || answer.lead.sessionId !== sessionId ||
         !(await authority.present(answer.lead))) throw denied();
@@ -418,7 +423,7 @@ export class SessionDirectoryService {
     if ((await authority.projects(projectId)).scope !== scope) {
       if (!page) throw denied();
       if (attempt === 2) throw busy();
-      return this.group(authority, projectId, sessionId, page, attempt + 1);
+      return this.group(authority, projectId, sessionId, use, attempt + 1);
     }
     authority.assertCurrent();
     return { teamId, conversation, registered: answer.registered, run };
@@ -444,8 +449,14 @@ export class SessionDirectoryService {
     const { projectId, hostId } = input;
     if (projectId === unassignedSessionProject || hostId !== await this.deps.hostId()) throw denied();
     if (input.kind === "group") {
-      const { teamId, conversation, registered } = await this.group(authority, projectId, input.sessionId);
       const target = input.relayFor;
+      const { requestId } = target ?? {};
+      // The Host's own copy of the waiting request names its run, never the caller.
+      const runId = target && requestId && this.deps.waitingRun?.(target.sessionId, requestId);
+      if (requestId && !runId) throw denied();
+      const { teamId, conversation, registered } = await this.group(
+        authority, projectId, input.sessionId,
+        target && runId ? { relay: { sessionId: target.sessionId, runId } } : {});
       if (target && (
         teamId !== target.teamId || !conversation?.group.leadOnly ||
         !registered?.some((row) => row.sessionId === target.sessionId && row.projectId === projectId) ||
@@ -460,7 +471,7 @@ export class SessionDirectoryService {
     if (input.kind === "run") {
       const { sessionId, before } = input;
       const { teamId, run } = await this.group(authority, projectId, sessionId, {
-        ...(before !== undefined && { before }),
+        page: before === undefined ? {} : { before },
       });
       return { kind: "run", hostId, projectId, sessionId, teamId, run };
     }

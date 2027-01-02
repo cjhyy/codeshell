@@ -22,12 +22,14 @@ export type TeamScope = {
   run: KnownTeamRun;
 };
 
-/** `finished`: the member is done and the lead does not have its report yet. */
+/** `awaitingLead`: still working, and waits for the lead's answer to a question.
+ * `finished`: the member is done and the lead does not have its report yet. */
 export type DispatchStatus =
   | "sending"
   | "sent"
   | "queued"
   | "running"
+  | "awaitingLead"
   | "finished"
   | "responded"
   | "failed"
@@ -44,8 +46,10 @@ const statuses: Record<WorkOrderStatus, DispatchStatus> = {
   cancelled: "cancelled",
   refused: "denied",
 };
-export const dispatchStatus = ({ status, reportedAt }: TeamOrder): DispatchStatus =>
-  status === "completed" && reportedAt !== undefined ? "responded" : statuses[status];
+export const dispatchStatus = ({ status, askedAt, reportedAt }: TeamOrder): DispatchStatus => {
+  if (status === "completed" && reportedAt !== undefined) return "responded";
+  return status === "started" && askedAt !== undefined ? "awaitingLead" : statuses[status];
+};
 
 /** One sentence each. A client has the words. */
 export type TeamDetail =
@@ -61,6 +65,7 @@ export type TeamDetail =
   | "noReplyDetail"
   | "lostDetail"
   | "stoppedDetail"
+  | "withdrawnDetail"
   | "sourceDetail";
 /** Complete by type: a new reason does not compile until it has a sentence. */
 export const teamReasonDetail: Record<WorkOrderReason, TeamDetail> = {
@@ -80,6 +85,7 @@ export const teamReasonDetail: Record<WorkOrderReason, TeamDetail> = {
   no_reply: "noReplyDetail",
   worker_lost: "lostDetail",
   stopped: "stoppedDetail",
+  withdrawn: "withdrawnDetail",
   source_cancelled: "sourceDetail",
 };
 
@@ -89,7 +95,7 @@ export type TeamDispatch = {
   /** Absent when the lead named a Session outside its team. */
   target?: TeamActor;
   /** Absent without an order: the card then only shows what was written. */
-  status?: DispatchStatus;
+  status?: DispatchStatus | "leadAnswer" | "taskEdit" | "taskAppend";
   detail?: TeamDetail;
   messageId?: string;
   body: string;
@@ -103,7 +109,7 @@ export type TeamDispatch = {
 export type TeamReport = {
   kind: "report";
   sender: TeamActor;
-  status: ReportStatus;
+  status: ReportStatus | "memberQuestion" | "progressNote";
   messageId: string;
   body: string;
   item: SessionItemOf<"subAgent">;
@@ -118,15 +124,42 @@ function dispatchArguments(item: SessionItem) {
   if (item.type !== "toolCall" || item.parentItemId || item.source.channel !== "native") return;
   if (item.withheld || !item.args || !("value" in item.args)) return;
   const { value } = item.args;
-  const args =
-    item.toolName === "SendMessageToSession"
-      ? value
-      : item.toolName === "CallTool" && value.name === "SendMessageToSession"
-        ? value.args
-        : undefined;
+  const name = item.toolName === "CallTool" ? value.name : item.toolName;
+  if (name !== "SendMessageToSession" && name !== "TeamControl") return;
+  const args = item.toolName === "CallTool" ? value.args : value;
   if (!args || typeof args !== "object" || Array.isArray(args)) return;
-  const { message, handoff, target_session_id: target } = args as Record<string, unknown>;
-  return typeof message === "string" ? { message, handoff, target } : undefined;
+  const {
+    message,
+    handoff,
+    target_session_id: target,
+    action,
+    request_id,
+    message_id,
+  } = args as Record<string, unknown>;
+  if (typeof message !== "string") return;
+  if (name === "TeamControl" && action !== "invite") {
+    if (item.isError || item.error || item.status !== "completed") return;
+    const status =
+      action === "reply"
+        ? ("leadAnswer" as const)
+        : action === "edit"
+          ? ("taskEdit" as const)
+          : action === "append"
+            ? ("taskAppend" as const)
+            : undefined;
+    const id = action === "reply" ? noteOrder(request_id)?.[2] : message_id;
+    if (status && typeof id === "string") return { message, status, id };
+    return;
+  }
+  return { message, handoff, target };
+}
+
+// A note's worker-issued correlation id points at the original work order.
+// Its text and the model's tool arguments cannot settle or create an order.
+function noteOrder(id: unknown) {
+  return typeof id === "string"
+    ? /^team-(ask|report)-[a-f0-9-]{36}\.(session-message-[\w-]+)$/.exec(id)
+    : undefined;
 }
 
 const place = (turnId?: string, itemId?: string) => JSON.stringify([turnId, itemId]);
@@ -158,25 +191,47 @@ export function teamEntries(
   const reports = new Map<string, TeamReport[]>();
   for (const item of items) {
     if (item.type === "subAgent") {
-      const order =
-        !item.parentItemId && item.background && item.source.channel === "native" && item.agentId
-          ? messages.get(item.agentId)
-          : undefined;
+      if (
+        item.parentItemId ||
+        !item.background ||
+        item.source.channel !== "native" ||
+        !item.agentId
+      )
+        continue;
+      const note = noteOrder(item.agentId);
+      const order = messages.get(note?.[2] ?? item.agentId);
       if (!order?.member || item.status === "inProgress") continue;
       const entry: TeamReport = {
         kind: "report",
         sender: named(order.member),
-        status: reportStatus(order, item),
-        messageId: order.messageId,
+        status: note
+          ? note[1] === "ask"
+            ? "memberQuestion"
+            : "progressNote"
+          : reportStatus(order, item),
+        messageId: item.agentId,
         body: (item.error ?? item.result)?.text ?? "",
         item,
       };
       entries.set(item, entry);
-      reports.set(order.messageId, [...(reports.get(order.messageId) ?? []), entry]);
+      if (!note) reports.set(order.messageId, [...(reports.get(order.messageId) ?? []), entry]);
       continue;
     }
     const args = sender && dispatchArguments(item);
     if (!args || item.type !== "toolCall") continue;
+    if (args.status) {
+      const member = messages.get(args.id)?.member;
+      if (member)
+        entries.set(item, {
+          kind: "dispatch",
+          sender,
+          target: named(member),
+          status: args.status,
+          body: args.message,
+          item,
+        });
+      continue;
+    }
     const order = calls.get(place(item.turnId, item.itemId));
     const handoff = typeof args.handoff === "string" ? args.handoff.trim() : "";
     const target = order
@@ -258,6 +313,7 @@ export function teamProgress(
   const orders = run.orders.filter(
     (order) =>
       order.round === round &&
+      order.reason !== "withdrawn" &&
       !(order.status === "refused" && order.reason && refusals.includes(order.reason)),
   );
   const count = (...states: DispatchStatus[]) =>
@@ -280,7 +336,7 @@ export function teamProgress(
     total: planned ? size(plan!) : orders.length,
     reports,
     queued: count("sent", "queued"),
-    running: count("running"),
+    running: count("running", "awaitingLead"),
     failed: count("failed", "denied"),
     cancelled: count("cancelled"),
   };

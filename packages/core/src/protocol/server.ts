@@ -981,6 +981,7 @@ export class AgentServer {
         input.sessionId,
         input.agentId,
         session.activeRunId,
+        session.assignmentOf(session.activeRunId),
         () => {
           if (input.signal?.aborted) return cancelled;
           if (this.chatManager?.get(sid) !== session) return PARENT_SESSION_CLOSED;
@@ -3441,6 +3442,7 @@ export class AgentServer {
       const sessionId = effectiveRoute.sessionId;
       const session = this.chatManager && sessionId ? this.chatManager.get(sessionId) : undefined;
       const runId = scope ? scope.runId : (options?.origin?.runId ?? session?.activeRunId);
+      const assignment = scope ? scope.assignment : session?.assignmentOf(runId);
       // Keep only this assignment's counters. A detached tool, child or a
       // different turn on the same Session cannot speak for this member.
       const team = !scope && !options?.origin?.detached && runId && runId === session?.activeRunId
@@ -3552,6 +3554,7 @@ export class AgentServer {
         request,
         ...(options?.requireExplicitApproval && { requireExplicitApproval: true }),
         ...(recorded ? { recorded: true, runId, toolCallId: options?.origin?.toolCallId } : {}),
+        ...(recorded && assignment && { assignment }),
         ...(scope && { sourceSessionId: scope.sourceSessionId, agentId: scope.agentId }),
         ...(item ? { item } : {}),
       });
@@ -3625,6 +3628,7 @@ export class AgentServer {
     const continuation = continuedTurnOpts(session, captured, this.admitBackground);
     const requestingRun = session.settled;
     const askingRunId = session.activeRunId;
+    const assignment = session.assignmentOf(askingRunId);
     let answerActive = true;
     session.lastActivityAt = Date.now();
     this.userDecisions.hooks.describe(requestId, { question, header: opts?.header });
@@ -3695,6 +3699,7 @@ export class AgentServer {
       this.notify(Methods.ApprovalRequest, {
         ...routeEnvelope,
         ...(askingRunId && { runId: askingRunId }),
+        ...(assignment && { assignment }),
         request: {
           toolName: "__ask_user__",
           args: { question, ...questionOptions, asynchronous: true, skippable: true },
@@ -3732,6 +3737,7 @@ export class AgentServer {
       scope?.sourceSessionId,
       scope?.agentId,
       scope ? scope.runId : session.activeRunId,
+      scope ? scope.assignment : session.assignmentOf(session.activeRunId),
     );
   }
 

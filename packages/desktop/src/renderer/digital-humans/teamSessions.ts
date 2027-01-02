@@ -54,12 +54,25 @@ export function resolveTeamView(
   const lead = leads[0]!;
   if (snapshot?.launchId === launchId) {
     if (snapshot.leadSessionId !== lead.id) return;
-    const display = teamDisplayNames(snapshot);
-    const roster = display.roster.filter((actor) => rows.some((s) => s.id === actor.sessionId));
-    if (!roster.some((actor) => actor.sessionId === active.id)) return;
-    return roster.length === snapshot.roster.length
+    const roster = [...snapshot.roster];
+    // The launch snapshot predates invitations. Only append registered
+    // peers from the current authorized directory, never a tool argument.
+    if (snapshot.leadOnly && !snapshot.steps && lead.directory) {
+      for (const row of rows) {
+        const name = row.workspaceProfile;
+        if (!name || row.directory?.team?.role !== "member" || row.directory.team.id !== launchId ||
+            row.directory.hostId !== lead.directory.hostId || row.directory.projectId !== lead.directory.projectId ||
+            roster.some(m => m.sessionId === row.id || m.profileName === name)) continue;
+        const label = profiles.find(p => p.name === name)?.label ?? name;
+        roster.push({ profileName: name, label, sessionId: row.id });
+      }
+    }
+    const display = teamDisplayNames(roster.length === snapshot.roster.length ? snapshot : { ...snapshot, roster });
+    const visible = display.roster.filter((actor) => rows.some((s) => s.id === actor.sessionId));
+    if (!visible.some((actor) => actor.sessionId === active.id)) return;
+    return visible.length === roster.length
       ? display
-      : { ...snapshot, roster, unavailable: snapshot.roster.length - roster.length };
+      : { ...display, roster: visible, unavailable: roster.length - visible.length };
   }
 
   // On another window there is no trustworthy copy of the original instructions.

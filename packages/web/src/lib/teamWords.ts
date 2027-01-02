@@ -1,7 +1,6 @@
 import {
   type KnownTeamRun,
   teamProgress,
-  type DispatchStatus,
   type TeamDetail,
   type TeamEntry,
 } from "../session/client.js";
@@ -10,16 +9,22 @@ type Copy = (zh: string, en: string) => string;
 type Words = readonly [zh: string, en: string];
 
 // The browser and the phone say the same. Both tables are complete by type.
-const statusWords: Record<DispatchStatus | "reply", Words> = {
+const statusWords: Record<NonNullable<TeamEntry["status"]>, Words> = {
   sending: ["派发中", "Sending"],
   sent: ["已派发", "Sent"],
   queued: ["已排队", "Queued"],
   running: ["执行中", "Running"],
+  awaitingLead: ["等团长答复", "Waiting for the lead"],
   finished: ["已完成，待团长接收", "Done, lead not updated yet"],
   responded: ["已回报", "Reported"],
   failed: ["失败", "Failed"],
   cancelled: ["已取消", "Cancelled"],
   denied: ["未派发", "Not sent"],
+  memberQuestion: ["向团长提问", "Question for lead"],
+  progressNote: ["同步进展", "Progress update"],
+  leadAnswer: ["团长答复", "Lead’s answer"],
+  taskEdit: ["修改任务", "Task edit"],
+  taskAppend: ["补充要求", "Additional instructions"],
   reply: ["回报", "Report"],
 };
 const detailWords: Record<TeamDetail, Words> = {
@@ -68,6 +73,7 @@ const detailWords: Record<TeamDetail, Words> = {
     "This member’s run was interrupted and its result is unknown. The task was not sent again.",
   ],
   stoppedDetail: ["这位成员的任务已被停止。", "This member’s task was stopped."],
+  withdrawnDetail: ["团长已在成员开始前撤回派单。", "The lead withdrew this assignment before it started."],
   sourceDetail: [
     "团长的任务已停止，这次派单随之取消。",
     "The lead’s task was stopped, which cancelled this assignment.",
@@ -80,7 +86,7 @@ export function teamEntryWords(entry: TeamEntry, t: Copy) {
   return {
     status: entry.status && t(...statusWords[entry.status]),
     detail: detail && t(...detailWords[detail]),
-    unfinished: entry.kind === "report" && entry.status !== "reply",
+    unfinished: entry.kind === "report" && (entry.status === "failed" || entry.status === "cancelled"),
   };
 }
 

@@ -1,5 +1,5 @@
 import { createContext, useContext, type MutableRefObject } from "react";
-import type { TeamPresentation } from "./teamPresentation";
+import type { MemberRequest, TeamPresentation } from "./teamPresentation";
 import type { KnownTeamRun, TeamProgress } from "@cjhyy/code-shell-session-client";
 
 export type TeamFilter = "waiting" | "running" | "unread" | "failed";
@@ -23,6 +23,8 @@ export interface TeamChat extends TeamPresentation {
   run?: KnownTeamRun;
   progress?: TeamProgress;
   models?: readonly { key: string; label: string }[];
+  /** The live approvals and questions this window holds. */
+  held: readonly MemberRequest[];
   composer: MutableRefObject<TeamComposer | null>;
   insert: TeamComposer;
   mention(id: string): void;

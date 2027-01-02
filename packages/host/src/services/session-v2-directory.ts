@@ -151,6 +151,7 @@ export class SessionV2Directory {
     this.hostId = ledger.hostId;
     this.cleanup = new SessionCleanup(db, directory, root, (id) => this.draftChoices.delete(id));
     this.workOrders = new SessionWorkOrders(db, now, (id) => this.cleanup.pending(id), {
+      botGroupInTransaction: (command) => this.directory.botGroupInTransaction(command),
       run: (command) => this.directory.run(command),
     });
     if (!offline) {
