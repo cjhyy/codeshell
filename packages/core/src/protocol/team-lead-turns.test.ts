@@ -26,6 +26,7 @@ afterEach(async () => {
 
 type Turn = {
   control?: TeamControl;
+  wake: EngineRunOptions["teamWake"];
   messages: RunSessionMessages;
   send(targetSessionId: string): Promise<unknown>;
   reply(): Promise<string>;
@@ -113,6 +114,7 @@ async function team(steps?: string[][]) {
           await act({
             messages,
             control,
+            wake: options.teamWake,
             runYield,
             send: (targetSessionId) => service!.send({ targetSessionId, message: "draft" }),
             reply: () => {
@@ -149,6 +151,7 @@ async function team(steps?: string[][]) {
   return {
     lead,
     host,
+    mailbox,
     member: (id: string) => assigned.get(id)!,
     engines: () => engines,
     /** From now on members finish inside the dispatch, unless `run` throws. */
@@ -328,3 +331,60 @@ test.each(["before", "after"] as const)(
     await answer;
   },
 );
+
+test("a reply lets the lead go on waiting when the wake also brought one report of an open step", async () => {
+  const t = await team([["web", "api"]]);
+  await t.user(async (turn) => {
+    await turn.send("web");
+    await turn.send("api");
+  });
+  const answer = t.member("web").ask("ask", "which?");
+  t.member("api").finish();
+  await t.wake(async (turn) => {
+    expect(turn.wake).toMatchObject({ wait: true });
+    await turn.reply();
+    expect(turn.parked()).toBe(true);
+  });
+  await answer;
+  // The Host counts the report as received, and the last one of the step wakes the lead for both.
+  const api = t.host.orders.find(({ targetSessionId }) => targetSessionId === "api");
+  expect(api).toMatchObject({ status: "completed", reported: true });
+  t.member("web").finish();
+  await t.wake((turn) => {
+    expect(turn.wake?.wait).toBeUndefined();
+    expect(turn.wake?.progress).toMatchObject({ finished: 1, total: 1, pending: [] });
+    expect(turn.parked()).toBe(false);
+  });
+});
+
+test("a result that is neither a note nor a report still needs the lead after its reply", async () => {
+  const t = await team([["web", "api"]]);
+  await t.user(async (turn) => {
+    await turn.send("web");
+    await turn.send("api");
+  });
+  const answer = t.member("web").ask("ask", "which?");
+  t.member("api").finish();
+  t.mailbox.enqueue({
+    kind: "result",
+    delivery: "idle-drain",
+    correlationId: "shell-1",
+    from: { sessionId: "lead", authority: "system" },
+    to: { sessionId: "lead", authority: "system" },
+    payload: {
+      workId: "shell-1",
+      workKind: "shell",
+      name: "build",
+      description: "build",
+      status: "completed",
+      finishedAt: Date.now(),
+      finalText: "ok",
+    },
+  });
+  await t.wake(async (turn) => {
+    expect(turn.wake).toMatchObject({ wait: true });
+    await turn.reply();
+    expect(turn.parked()).toBe(false);
+  });
+  await answer;
+});

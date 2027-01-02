@@ -19,7 +19,8 @@ export interface SessionMessageTurn {
   waitForReports?: () => void;
   /** Takes that back while the turn still runs. */
   keepGoing?: () => void;
-  /** This wake delivered members' private notes and nothing else. */
+  /** Nothing this wake delivered needs the lead now, apart from members' private notes:
+   * at most reports of a step that the Host says to go on waiting for. */
   notesOnly?: boolean;
 }
 

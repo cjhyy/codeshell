@@ -146,6 +146,8 @@ export class RunSessionMessages {
         delivery!.whenAccepted(() =>
           internal.forEach((item) => channel?.consume(item, sourceSessionId)),
         );
+      // This turn hands the lead those reports, and the last one of the step wakes it.
+      const waiting = options?.teamWake?.wait ? received.length : 0;
       if (wake) {
         rawTargets = options.teamWake?.targets ?? (internal?.length ? channel?.targets : undefined);
         if (!rawTargets?.length) return;
@@ -157,7 +159,8 @@ export class RunSessionMessages {
           runId,
           trigger: wake ? "wake" : "user",
           received,
-          notesOnly: wake && !!internal?.length && internal.length === delivery?.results.length,
+          notesOnly:
+            wake && !!internal?.length && internal.length + waiting === delivery?.results.length,
           ...(state.sessionMessagePlan.group?.leadOnly && {
             waitForReports: () => runYield?.request("background_notification"),
             keepGoing: () => runYield?.consume("background_notification"),
