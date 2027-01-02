@@ -137,16 +137,27 @@ test("only a confirmed, reserved member of the current free team can take the ne
   expect(f.decide(f.request(slot, fields))).toMatchObject({ status: "refused" });
   expect(f.count("team_run_members")).toBe(4);
   const lead = f.manager.readSessionState("lead")!;
-  expect(f.manager.saveStateOrUpdateFields(lead, { sessionMessagePlan: {
-    ...f.plan, inviteSlots: [], members: fields.allowed,
-    group: { ...f.plan.group, roster: [...f.plan.group.roster, { profileName: "audit", label: "Audit" }] },
-  } })).toBe(true);
-  expect(f.decide(f.request(slot, { ...fields, invitedProfile: "ops" }))).toMatchObject({status:"refused"});
+  expect(
+    f.manager.saveStateOrUpdateFields(lead, {
+      sessionMessagePlan: {
+        ...f.plan,
+        inviteSlots: [],
+        members: fields.allowed,
+        group: {
+          ...f.plan.group,
+          roster: [...f.plan.group.roster, { profileName: "audit", label: "Audit" }],
+        },
+      },
+    }),
+  ).toBe(true);
+  expect(f.decide(f.request(slot, { ...fields, invitedProfile: "ops" }))).toMatchObject({
+    status: "refused",
+  });
   const asked = f.request(slot, { ...fields, trigger: "wake" });
-  expect(f.decide(asked)).toMatchObject({status: "accepted"});
+  expect(f.decide(asked)).toMatchObject({ status: "accepted" });
   expect(f.count("team_run_members")).toBe(5);
   f.reopen();
-  expect(f.decide(asked)).toMatchObject({status: "accepted"});
+  expect(f.decide(asked)).toMatchObject({ status: "accepted" });
   expect(f.count("team_run_members")).toBe(5);
 });
 

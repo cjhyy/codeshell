@@ -8,8 +8,24 @@ export const teamControlDef: ToolDefinition = {
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["ask", "report", "reply", "pending", "edit", "append", "withdraw", "candidates", "invite"] },
-      message: { type: "string", description: "Internal question, progress, reply or entire task including needed context." },
+      action: {
+        type: "string",
+        enum: [
+          "ask",
+          "report",
+          "reply",
+          "pending",
+          "edit",
+          "append",
+          "withdraw",
+          "candidates",
+          "invite",
+        ],
+      },
+      message: {
+        type: "string",
+        description: "Internal question, progress, reply or entire task including needed context.",
+      },
       request_id: { type: "string", description: "The exact internal question id for reply." },
       message_id: { type: "string", description: "Queued assignment id returned by pending." },
       revision: { type: "string", description: "Revision returned by pending." },
@@ -20,7 +36,10 @@ export const teamControlDef: ToolDefinition = {
   },
 };
 
-export function rewriteTeamControl(def: ToolDefinition, ctx: ToolVisibilityContext): ToolDefinition {
+export function rewriteTeamControl(
+  def: ToolDefinition,
+  ctx: ToolVisibilityContext,
+): ToolDefinition {
   const member = ctx.teamRole === "member";
   const props = def.inputSchema.properties as Record<string, unknown>;
   return {
@@ -32,7 +51,12 @@ export function rewriteTeamControl(def: ToolDefinition, ctx: ToolVisibilityConte
       ...def.inputSchema,
       properties: {
         ...(member ? { message: props.message } : props),
-        action: { type: "string", enum: member ? ["ask", "report"] : ["reply", "pending", "edit", "append", "withdraw", "candidates", "invite"] },
+        action: {
+          type: "string",
+          enum: member
+            ? ["ask", "report"]
+            : ["reply", "pending", "edit", "append", "withdraw", "candidates", "invite"],
+        },
       },
       required: member ? ["action", "message"] : ["action"],
     },
@@ -41,7 +65,7 @@ export function rewriteTeamControl(def: ToolDefinition, ctx: ToolVisibilityConte
 
 export async function teamControlTool(args: Record<string, unknown>, ctx?: ToolContext) {
   const control = ctx?.teamControl;
-  const field = (key: string) => typeof args[key] === "string" ? args[key].trim() : "";
+  const field = (key: string) => (typeof args[key] === "string" ? args[key].trim() : "");
   const action = args.action;
   const message = field("message");
   try {
@@ -56,16 +80,31 @@ export async function teamControlTool(args: Record<string, unknown>, ctx?: ToolC
           control.afterReply?.();
           return response;
         }
-        case "pending": return JSON.stringify(channel.pending());
-        case "append": return channel.append(field("message_id"), field("revision"), message);
+        case "pending":
+          return JSON.stringify(channel.pending());
+        case "append":
+          return channel.append(field("message_id"), field("revision"), message);
         case "edit":
-        case "withdraw": return channel.change(field("message_id"), field("revision"), action === "edit" ? message : undefined);
-        case "candidates": return JSON.stringify(invite?.candidates().slice(0, 100) ?? []);
+        case "withdraw":
+          return channel.change(
+            field("message_id"),
+            field("revision"),
+            action === "edit" ? message : undefined,
+          );
+        case "candidates":
+          return JSON.stringify(invite?.candidates().slice(0, 100) ?? []);
         case "invite": {
           if (!invite) throw Error("No available invitation slot in this team.");
-          const { sender, target } = await invite.invite(field("profile"), message, ctx?.askUser, ctx?.signal);
-          return sendMessageToSessionTool({ target_session_id: target.sessionId, message },
-            { ...ctx!, sessionMessages: sender });
+          const { sender, target } = await invite.invite(
+            field("profile"),
+            message,
+            ctx?.askUser,
+            ctx?.signal,
+          );
+          return sendMessageToSessionTool(
+            { target_session_id: target.sessionId, message },
+            { ...ctx!, sessionMessages: sender },
+          );
         }
       }
     }

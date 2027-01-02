@@ -971,8 +971,8 @@ export function BotBubble({
             <span className="bc-lead-badge">{t("团长", "Lead")}</span>
           )}
           {target ? " → " + target.label : ""}
-          {dispatch && words?.status && (
-            <span data-team-status={dispatch.status}>{" · " + words.status}</span>
+          {(dispatch || entry?.status === "memberQuestion" || entry?.status === "progressNote") && words?.status && (
+            <span data-team-status={entry?.status}>{" · " + words.status}</span>
           )}
           {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
         </small>

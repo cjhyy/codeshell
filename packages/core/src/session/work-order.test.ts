@@ -169,11 +169,24 @@ test("what the model reads about a refusal", () => {
 });
 
 test("a deliberate withdrawal reopens just the unstarted assignment", () => {
-  const pull = { kind: "finished", status: "cancelled", reason: "withdrawn", reported: true } as const;
-  expect(advanceWorkOrder({status: "started"}, pull)).toBeUndefined();
-  expect(advanceWorkOrder({status: "queued"}, pull)?.reason).toBe("withdrawn");
-  const team = fixed(done("qa"), order("web", {status: "cancelled", reason: "withdrawn", reported: true}));
-  expect(roundProgress(team)).toMatchObject({blocked: false, finished: 0, unassigned: 1, pending: []});
+  const pull = {
+    kind: "finished",
+    status: "cancelled",
+    reason: "withdrawn",
+    reported: true,
+  } as const;
+  expect(advanceWorkOrder({ status: "started" }, pull)).toBeUndefined();
+  expect(advanceWorkOrder({ status: "queued" }, pull)?.reason).toBe("withdrawn");
+  const team = fixed(
+    done("qa"),
+    order("web", { status: "cancelled", reason: "withdrawn", reported: true }),
+  );
+  expect(roundProgress(team)).toMatchObject({
+    blocked: false,
+    finished: 0,
+    unassigned: 1,
+    pending: [],
+  });
   expect(arbitrateDispatch(team, request("web")).status).toBe("accepted");
   expect(arbitrateDispatch(team, request("ops")).status).toBe("refused");
   expect(roundMemberState(team, "web")).toBe("idle");

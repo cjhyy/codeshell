@@ -179,3 +179,34 @@ test("a blocked round counts what failed and starts nothing later", () => {
   expect(stopped).toMatchObject({ failed: 0, cancelled: 1 });
   expect(memberDelivery(stopped, "web", 1)).toBe("notStarted");
 });
+
+test("private questions and replies join a real order without settling it or taking its jump link", () => {
+  const job = order("send", "web", { messageId: "session-message-123" });
+  const note = "team-ask-00000000-0000-4000-8000-000000000001." + job.messageId;
+  const items = [
+    call("send", "web"),
+    report(note),
+    report(note.replace("-ask-", "-report-")),
+    call("reply", "web", {
+      toolName: "CallTool",
+      args: {
+        value: {
+          name: "TeamControl",
+          args: { action: "reply", request_id: note, message: "Edition 4" },
+        },
+      },
+    }),
+  ];
+  const view = run([job]);
+  const cards = entries(items, view);
+  expect(cards.map((card) => card?.status)).toEqual([
+    "running",
+    "memberQuestion",
+    "progressNote",
+    "leadAnswer",
+  ]);
+  expect(cards.some((card) => card?.paired)).toBe(false);
+  expect(teamProgress(view)?.reports).toBe(0);
+  expect(entries(items.slice(1), run([]))).toEqual([undefined, undefined, undefined]);
+  expect(entries([report(note, { source: { channel: "external" } })], view)).toEqual([undefined]);
+});

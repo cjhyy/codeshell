@@ -28,6 +28,7 @@ const isolated = await makeIsolatedElectronHome("codeshell-team-flow-");
 const project = join(isolated.home, "release");
 const scenario = process.argv[3] ?? "sequential";
 if (process.argv[4] === "restart") assert(["parallel", "quick"].includes(scenario));
+const invitation = scenario === "invite" || scenario === "decline";
 const parallel = scenario === "parallel";
 const revision = scenario === "revision";
 const early = scenario === "early";
@@ -100,6 +101,12 @@ const directResult = "上一个版本只更新了颜色和图标。";
 const qaGate = Promise.withResolvers();
 const assignments = team.workflow.flatMap((step) => step.members);
 if (targeted) delete team.workflow;
+if (invitation) {
+  assert(leadOnly);
+  delete team.workflow;
+  // Installed, but deliberately absent from the launch roster.
+  roles.audit = "合规复核员";
+}
 const scopedReply = "前端已反馈按钮问题，本轮点名已完成。";
 const secondGoal = "现在请按需安排一次独立复测。";
 const scopeQuestion = "这轮要一起检查弱网重试吗？";
@@ -164,7 +171,8 @@ async function seed() {
 function scriptResponse(body) {
   if (!body.stream || !body.tools?.length) return { text: "注册体验" };
   const messages = JSON.stringify(body.messages);
-  const role = Object.keys(roles).find((id) => messages.includes("role-fixture-" + id));
+  // A later handoff can quote a different role's name.
+  const role = messages.match(/role-fixture-([a-z]+)/)?.[1];
   const event = {
     ms: Date.now() - fixtureStart,
     role,
@@ -174,6 +182,24 @@ function scriptResponse(body) {
     qa: messages.includes(qaReport),
   };
   timeline.push(event);
+  if (invitation) {
+    const step = timeline.filter((e) => e.role === role).length;
+    const tool = (toolName, args) => ({ toolCall: { id: role + step, toolName, args } });
+    const control = (args) => tool("CallTool", { name: "TeamControl", args });
+    if (step === 1) return tool("ToolSearch", { query: "select:TeamControl" });
+    if (role === "audit") {
+      if (step === 2) return control({ action: "ask", message: "使用哪个验收编号？" });
+      return { text: messages.includes("T-65") ? "已复核 T-65" : "缺少答复" };
+    }
+    if (step === 2) return control({ action: "candidates" });
+    if (step === 3 && messages.includes("audit"))
+      return control({ action: "invite", profile: "audit", message: "复核验收编号" });
+    if (messages.includes("Invitation declined")) return { text: "已保留原团队" };
+    if (messages.includes("已复核 T-65")) return { text: "已收齐复核结果" };
+    const id = messages.match(/team-ask-[a-f0-9-]+\.session-message-[\w-]+/)?.[0];
+    if (id && step < 8) return control({ action: "reply", request_id: id, message: "用 T-65" });
+    return { text: "等待复核" };
+  }
   if (pairedLead && pairedQuestion && role === "lead" && event.web) {
     event.questionReceipt = messages.includes("User questions answered: 1, unanswered: 0");
     event.rawAnswer = messages.includes(scopeAnswer);
@@ -655,6 +681,34 @@ async function busyMember({ group, fixture }) {
   await group.locator('[data-team-count="running"]').waitFor();
 }
 
+async function checkInvitation(group) {
+  const accept = scenario === "invite";
+  const card = group.locator("[data-question-request]");
+  await card.getByText(accept ? "邀请并派单" : "不邀请", { exact: true }).first().click({ timeout: 45000 });
+  await card.getByText(/^(发送|Send)$/).first().click();
+  const answer = group.getByText(accept ? "已收齐复核结果" : "已保留原团队", { exact: true }).last();
+  await answer.waitFor({ timeout: 45000 });
+  assert.equal(timeline.some((event) => event.role === "audit"), accept);
+  assert.equal(await group.getByText("使用哪个验收编号？", { exact: true }).count(), 0);
+  assert.equal(await group.locator("[data-team-exchange]").count(), 0);
+  if (accept) {
+    await group.locator("[data-team-activity]").click();
+    const note = group.locator('[data-team-exchange="memberQuestion"]');
+    await note.waitFor();
+    assert((await note.innerText()).includes("使用哪个验收编号"));
+    await group.locator('[data-team-exchange="leadAnswer"]').waitFor();
+    await note.scrollIntoViewIfNeeded();
+    await shot("coordination");
+  }
+  await win.reload();
+  await answer.waitFor({ timeout: 25000 });
+  await group.locator("[data-team-members]").click();
+  const member = win.locator("[data-team-member]").filter({ hasText: roles.audit });
+  if (accept) await member.first().waitFor({ timeout: 9000 });
+  else assert.equal(await member.count(), 0);
+  await shot("roster");
+}
+
 async function checkLeadRequest(group, composer) {
   const card = group.locator("[data-lead-request]");
   await card.waitFor({ timeout: 45_000 });
@@ -714,6 +768,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   await composer.fill(goal);
   await composer.press("Enter");
   if (!queued) await fixture.assertWorker(app);
+  if (invitation) return checkInvitation(group);
   if (leadOnly) return checkLeadRequest(group, composer);
   const delivered = queued ? "queued" : "running";
   await group.locator(`[data-team-exchange="${delivered}"]`).first().waitFor({ timeout: 45_000 });

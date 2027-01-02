@@ -100,7 +100,9 @@ export class SessionMessagePlan {
       let refused = false;
       this.routing++;
       try {
-        const allowed = (this.coordination?.targets ?? input.catalog).map(({ sessionId }) => sessionId);
+        const allowed = (this.coordination?.targets ?? input.catalog).map(
+          ({ sessionId }) => sessionId,
+        );
         const decision = await untilAborted(
           orders.decide(this.state.sessionId, this.request(order, allowed)),
           input.signal,

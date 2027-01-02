@@ -1,7 +1,6 @@
 import {
   type KnownTeamRun,
   teamProgress,
-  type DispatchStatus,
   type TeamDetail,
   type TeamEntry,
 } from "../session/client.js";
@@ -10,7 +9,7 @@ type Copy = (zh: string, en: string) => string;
 type Words = readonly [zh: string, en: string];
 
 // The browser and the phone say the same. Both tables are complete by type.
-const statusWords: Record<DispatchStatus | "reply", Words> = {
+const statusWords: Record<NonNullable<TeamEntry["status"]>, Words> = {
   sending: ["派发中", "Sending"],
   sent: ["已派发", "Sent"],
   queued: ["已排队", "Queued"],
@@ -20,6 +19,11 @@ const statusWords: Record<DispatchStatus | "reply", Words> = {
   failed: ["失败", "Failed"],
   cancelled: ["已取消", "Cancelled"],
   denied: ["未派发", "Not sent"],
+  memberQuestion: ["向团长提问", "Question for lead"],
+  progressNote: ["同步进展", "Progress update"],
+  leadAnswer: ["团长答复", "Lead’s answer"],
+  taskEdit: ["修改任务", "Task edit"],
+  taskAppend: ["补充要求", "Additional instructions"],
   reply: ["回报", "Report"],
 };
 const detailWords: Record<TeamDetail, Words> = {
@@ -81,7 +85,7 @@ export function teamEntryWords(entry: TeamEntry, t: Copy) {
   return {
     status: entry.status && t(...statusWords[entry.status]),
     detail: detail && t(...detailWords[detail]),
-    unfinished: entry.kind === "report" && entry.status !== "reply",
+    unfinished: entry.kind === "report" && (entry.status === "failed" || entry.status === "cancelled"),
   };
 }
 

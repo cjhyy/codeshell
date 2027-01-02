@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { TeamWithdrawal } from "../session/team-coordination.js";
+import { WorkOrderDispatch } from "../session/work-order-dispatch.js";
 import type { EngineResult } from "../engine/types.js";
 import type { RouteSessionMessageInput } from "../session/session-message.js";
 import {
@@ -108,6 +110,35 @@ describe("sessionMessageOutcome", () => {
 });
 
 describe("sessionMessageResultNotification", () => {
+  test("a queued withdrawal is recorded once without waking or reporting an execution error", async () => {
+    const events: unknown[] = [];
+    const turn = Promise.withResolvers<EngineResult>();
+    const workOrder = new WorkOrderDispatch(
+      {
+        messageId: "job",
+        sourceSessionId: "source-session",
+        targetSessionId: "target-session",
+        sourceRunId: "run",
+      },
+      (event) => events.push(event),
+    );
+    const track = trackSessionMessage(messageInput({ teamId: "team", workOrder }), "job", {
+      start: () => events.push("started"),
+      end: () => events.push("ended"),
+      notify: () => events.push("error"),
+      enqueueResult: () => events.push("result"),
+      wake: () => events.push("wake"),
+    });
+    workOrder.queued();
+    expect((await track.acknowledge(turn.promise)).status).toBe("queued");
+    turn.reject(new TeamWithdrawal("withdrawn"));
+    await turn.promise.catch(() => {});
+    expect(events).toMatchObject([
+      { kind: "queued", messageId: "job" },
+      { kind: "finished", status: "cancelled", reason: "withdrawn", reported: true },
+    ]);
+    expect(events).toHaveLength(2);
+  });
   test.each(["launch", undefined])(
     "scopes question outcomes to the assigned team (%s)",
     async (teamId) => {

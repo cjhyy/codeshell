@@ -120,9 +120,11 @@ test.each(["flexible", "ordered", "lead", "parallel", "internal"] as const)(
             await release.promise;
             return tool("find-contact", "ToolSearch", { query: "select:TeamControl" });
           }
-          if (turn === 1) return tool("ask", "CallTool", {
-            name: "TeamControl", args: { action: "ask", message: "Which reference edition?" },
-          });
+          if (turn === 1)
+            return tool("ask", "CallTool", {
+              name: "TeamControl",
+              args: { action: "ask", message: "Which reference edition?" },
+            });
           answered = messages.includes("edition-482");
           return stop(answered ? "draft-is-ready" : "missing lead reply");
         }
@@ -138,12 +140,15 @@ test.each(["flexible", "ordered", "lead", "parallel", "internal"] as const)(
         if (request.systemPrompt.includes("所有步骤均已收到回报")) stepNotices.push("summary");
         if (internal) {
           if (turn === 2) return tool("find-reply", "ToolSearch", { query: "select:TeamControl" });
-          if (turn === 3) return tool("reply", "CallTool", {
-            name: "TeamControl", args: {
-              action: "reply", request_id: messages.match(/team-ask-[a-f0-9-]+/)?.[0],
-              message: "Use edition-482",
-            },
-          });
+          if (turn === 3)
+            return tool("reply", "CallTool", {
+              name: "TeamControl",
+              args: {
+                action: "reply",
+                request_id: messages.match(/team-ask-[a-f0-9-]+\.session-message-[\w-]+/)?.[0],
+                message: "Use edition-482",
+              },
+            });
         }
         const next = internal ? 4 : parallel ? 1 : leadOnly ? 2 : 3;
         if (turn === 0 || (!parallel && turn === next))

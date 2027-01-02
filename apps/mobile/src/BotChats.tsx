@@ -1022,7 +1022,7 @@ export function BotItem({
         <Text style={ui.muted}>
           {person.label}
           {target ? " → " + target.label : ""}
-          {dispatch && words?.status ? " · " + words.status : ""}
+          {(dispatch || entry?.status === "memberQuestion" || entry?.status === "progressNote") && words?.status ? " · " + words.status : ""}
           {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
         </Text>
         <View style={styles.bubble}>

@@ -41,18 +41,30 @@ export class RunSessionMessages {
       return;
     const root = manager.readSessionMainRoot(state.sessionId);
     const targets = plan.coordination.targets;
-    const invite = root && state.sessionMessagePlan.inviteSlots?.length
-      ? teamInvitation(state, plan, root,
-        id => this.messagePlan === plan && !manager.exists(id), persist,
-        target => createAuthorizedSessionMessageService({
-          sessionManager: manager, sourceSessionId: state.sessionId,
-          router: plan.wrap(router), rawTargets: [...targets, target],
-        }))
-      : undefined;
-    return { role: "lead", channel: plan.coordination, invite, afterReply: () => plan.afterReply() };
+    const invite =
+      root && state.sessionMessagePlan.inviteSlots?.length
+        ? teamInvitation(
+            state,
+            plan,
+            root,
+            (id) => this.messagePlan === plan && !manager.exists(id),
+            persist,
+            (target) =>
+              createAuthorizedSessionMessageService({
+                sessionManager: manager,
+                sourceSessionId: state.sessionId,
+                router: plan.wrap(router),
+                rawTargets: [...targets, target],
+              }),
+          )
+        : undefined;
+    return {
+      role: "lead",
+      channel: plan.coordination,
+      invite,
+      afterReply: () => plan.afterReply(),
+    };
   }
-
-
 
   setOrders(orders: WorkOrderPort | undefined) {
     this.orders = orders;
@@ -61,12 +73,15 @@ export class RunSessionMessages {
   /** Direct turns, assignments and wakes can share a Session. Never persist
    * this turn's role or workflow cursor as a standing instruction. */
   briefForTurn(state: SessionState, options: EngineRunOptions | undefined, routed: boolean) {
-    const notice = [
-      routed && state.sessionMessagePlan?.group?.leadOnly
-        ? "你是唯一对接用户的团长。内部问题和阶段进展都不是最终交付。TeamControl 的 ask 是成员在等你答复，先核实群内已知事实，必要时找其他成员补充，用 reply 带原 request_id 和 message 回复。优先解决内部问题，不要把它原样转问用户。仅需用户决策的事项使用 AskUserQuestion，绝不代批操作。不要向用户播报内部沟通。pending 可查内部问题和未开始的派单，edit、append 或 withdraw 只针对自己未开始的派单。新成员仅通过 candidates 和 invite 邀请，邀请需确认，已经派单不要重复发送。"
-        : undefined,
-      this.turnNotice(options, routed),
-    ].filter(Boolean).join("\n") || undefined;
+    const notice =
+      [
+        routed && state.sessionMessagePlan?.group?.leadOnly
+          ? "你是唯一对接用户的团长。内部问题和阶段进展都不是最终交付。TeamControl 的 ask 是成员在等你答复，先核实群内已知事实，必要时找其他成员补充，用 reply 带原 request_id 和 message 回复。优先解决内部问题，不要把它原样转问用户。仅需用户决策的事项使用 AskUserQuestion，绝不代批操作。不要向用户播报内部沟通。pending 可查内部问题和未开始的派单，edit、append 或 withdraw 只针对自己未开始的派单。新成员仅通过 candidates 和 invite 邀请，邀请需确认，已经派单不要重复发送。"
+          : undefined,
+        this.turnNotice(options, routed),
+      ]
+        .filter(Boolean)
+        .join("\n") || undefined;
     return notice && state.sessionBrief
       ? state.sessionBrief + "\n\n" + notice
       : (notice ?? state.sessionBrief);
@@ -125,20 +140,28 @@ export class RunSessionMessages {
       if (!router || !validSessionMessagePlan(state.sessionMessagePlan, sourceSessionId)) return;
       const wake = options?.trigger === "background_wake";
       const channel = state.sessionMessagePlan.group?.leadOnly
-        ? (this.channel ??= new TeamCoordination()) : undefined;
-      const internal = delivery?.results.filter(item => channel?.matches(item, sourceSessionId));
+        ? (this.channel ??= new TeamCoordination())
+        : undefined;
+      const internal = delivery?.results.filter((item) => channel?.matches(item, sourceSessionId));
       if (internal?.length)
-        delivery!.whenAccepted(() => internal.forEach(item => channel?.consume(item, sourceSessionId)));
+        delivery!.whenAccepted(() =>
+          internal.forEach((item) => channel?.consume(item, sourceSessionId)),
+        );
       if (wake) {
         rawTargets = options.teamWake?.targets ?? (internal?.length ? channel?.targets : undefined);
         if (!rawTargets?.length) return;
       } else if (options?.injected || options?.trigger === "host_message") return;
-      plan = new SessionMessagePlan(state, orders, {
-        runId,
-        trigger: wake ? "wake" : "user",
-        received,
-        waitForReports: state.sessionMessagePlan.group?.leadOnly ? waitForReports : undefined,
-      }, channel);
+      plan = new SessionMessagePlan(
+        state,
+        orders,
+        {
+          runId,
+          trigger: wake ? "wake" : "user",
+          received,
+          waitForReports: state.sessionMessagePlan.group?.leadOnly ? waitForReports : undefined,
+        },
+        channel,
+      );
       if (!wake) {
         const allowed = Array.isArray(rawTargets) ? plan.select(rawTargets) : undefined;
         // This input may leave out a member. A later wake must not bring that

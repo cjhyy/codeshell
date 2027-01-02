@@ -268,8 +268,11 @@ export class SessionWorkOrders {
 
       this.receive(sourceSessionId, request.received);
       let current = this.team(row);
-      if (request.invitedProfile && request.allowed.includes(targetSessionId) &&
-          this.admitInvitation(current, targetSessionId, request.invitedProfile)) {
+      if (
+        request.invitedProfile &&
+        request.allowed.includes(targetSessionId) &&
+        this.admitInvitation(current, targetSessionId, request.invitedProfile)
+      ) {
         const updated = this.teamRow(row.teamId)!;
         current = this.team(updated);
       }
@@ -326,10 +329,18 @@ export class SessionWorkOrders {
    * restoring a transcript. The directory must prove the reserved next slot. */
   private admitInvitation(team: Team, id: string, name: string) {
     const { row, roster, members } = team;
-    if (!team.leadOnly || team.steps || members.length >= 7 || members.includes(id) ||
-        !botProfileExists(name)) return false;
+    if (
+      !team.leadOnly ||
+      team.steps ||
+      members.length >= 7 ||
+      members.includes(id) ||
+      !botProfileExists(name)
+    )
+      return false;
     const result = this.directory.botGroupInTransaction({
-      kind: "botGroup", projectId: row.projectId, sessionId: row.sessionId,
+      kind: "botGroup",
+      projectId: row.projectId,
+      sessionId: row.sessionId,
     });
     if (result.kind !== "botGroup" || !result.conversation || result.teamId !== row.teamId)
       return false;
@@ -337,16 +348,26 @@ export class SessionWorkOrders {
     const position = members.length + 1;
     const peer = peers[position - 1];
     const previous = JSON.parse(row.groupJson);
-    if (!group.leadOnly || group.steps || peers.length !== position ||
-        peer?.id !== id || !peer.available || group.roster[position]?.profileName !== name ||
-        group.roster[0]?.profileName !== previous.roster[0]?.profileName ||
-        roster.some(({ profileName, memberId }, i) => peers[i]?.id !== memberId ||
-          group.roster[i + 1]?.profileName !== profileName)) return false;
+    if (
+      !group.leadOnly ||
+      group.steps ||
+      peers.length !== position ||
+      peer?.id !== id ||
+      !peer.available ||
+      group.roster[position]?.profileName !== name ||
+      group.roster[0]?.profileName !== previous.roster[0]?.profileName ||
+      roster.some(
+        ({ profileName, memberId }, i) =>
+          peers[i]?.id !== memberId || group.roster[i + 1]?.profileName !== profileName,
+      )
+    )
+      return false;
     const prior = allowedMembers(team) ?? members;
-    const allowed = members.flatMap((member, i) => prior.includes(member) ? [i + 1] : []);
+    const allowed = members.flatMap((member, i) => (prior.includes(member) ? [i + 1] : []));
     this.db.run("INSERT INTO team_run_members VALUES (?,?,?,?)", [row.teamId, position, id, name]);
     this.touch(row.teamId, "groupJson=?, allowedJson=?,", [
-      JSON.stringify(group), JSON.stringify([...allowed, position]),
+      JSON.stringify(group),
+      JSON.stringify([...allowed, position]),
     ]);
     return true;
   }

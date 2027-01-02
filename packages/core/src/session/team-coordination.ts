@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { ResultEnvelope, ResultEnvelopeDraft } from "../tool-system/builtin/agent-notifications.js";
+import type {
+  ResultEnvelope,
+  ResultEnvelopeDraft,
+} from "../tool-system/builtin/agent-notifications.js";
 import type { RouteSessionMessageInput, SessionMessageTarget } from "./session-message.js";
 
 /** The originating lead removed its own unstarted assignment. No result will be due. */
@@ -8,7 +11,11 @@ export class TeamWithdrawal extends Error {
 }
 
 /** Only in process. Never reconstruct these capabilities from a transcript or tool arguments. */
-export type MemberContact = (action: "ask" | "report", text: string, signal?: AbortSignal) => Promise<string>;
+export type MemberContact = (
+  action: "ask" | "report",
+  text: string,
+  signal?: AbortSignal,
+) => Promise<string>;
 export interface TeamQueueHandle {
   snapshot(): { message: string; revision: string } | undefined;
   change(revision: string, message?: string): boolean;
@@ -42,7 +49,10 @@ export class TeamCoordination {
     return ({ messageId, queue, publish, current }) => {
       const peer = input.target.sessionId;
       const entry: Entry = {
-        peer, name: input.target.title, queue, current,
+        peer,
+        name: input.target.title,
+        queue,
+        current,
         close: () => {
           this.entries.delete(messageId);
           for (const q of this.questions.values()) {
@@ -56,23 +66,32 @@ export class TeamCoordination {
         signal?.throwIfAborted();
         if (!current() || this.entries.get(messageId) !== entry) throw Error("Assignment closed.");
         if (!body.trim() || body.length > 4000) throw Error("Expected 1–4000 characters.");
-        if (sent >= 6 || this.notices.size >= 64) throw Error("Coordination limit reached. Report remaining blockers.");
-        if ([...this.questions.values()].some(q => q.entry === entry))
+        if (sent >= 6 || this.notices.size >= 64)
+          throw Error("Coordination limit reached. Report remaining blockers.");
+        if ([...this.questions.values()].some((q) => q.entry === entry))
           throw Error("A question is already pending.");
-        const id = "team-" + action + "-" + randomUUID();
+        // The suffix joins a private note to an existing Host order in views.
+        // It does not give authority to answer or mutate the order.
+        const id = "team-" + action + "-" + randomUUID() + "." + messageId;
         const send = () => {
           this.notices.set(id, peer);
           try {
             publish({
-              kind: "result", delivery: "idle-drain", correlationId: id,
+              kind: "result",
+              delivery: "idle-drain",
+              correlationId: id,
               from: { sessionId: peer, authority: "agent" },
               to: { sessionId: input.sourceSessionId, authority: "system" },
               payload: {
-                workId: id, workKind: "agent", name: entry.name, finishedAt: Date.now(),
+                workId: id,
+                workKind: "agent",
+                name: entry.name,
+                finishedAt: Date.now(),
                 status: "completed",
-                description: "Team note from Session " + peer + ": " + (action === "ask"
-                  ? "Internal question for the lead. Task NOT finished. Use TeamControl reply with request_id=" + id
-                  : "Internal progress report only. The assignment is still running."),
+                description:
+                  action === "ask"
+                    ? "成员向团长提问，任务尚未完成。请用 TeamControl reply 答复，request_id=" + id
+                    : "成员同步进展，任务尚未完成。",
                 finalText: body,
               },
             });
@@ -96,11 +115,18 @@ export class TeamCoordination {
           };
           const abort = () => done(undefined, signal?.reason ?? Error("Cancelled"));
           // Bound the lifetime of a blocked tool if the lead never answers.
-          const timer = setTimeout(() => done("No reply. Report the blocker without guessing."), 10 * 60_000);
+          const timer = setTimeout(
+            () => done("No reply. Report the blocker without guessing."),
+            10 * 60_000,
+          );
           timer.unref?.();
           this.questions.set(id, { entry, resolve: done });
           signal?.addEventListener("abort", abort, { once: true });
-          try { send(); } catch (error) { done(undefined, error); }
+          try {
+            send();
+          } catch (error) {
+            done(undefined, error);
+          }
         });
       };
       return { contact, close: entry.close };
@@ -109,8 +135,14 @@ export class TeamCoordination {
 
   matches(result: ResultEnvelope, lead: string) {
     const { correlationId: id, from, to, payload } = result;
-    if (!id || payload.workId !== id || from.authority !== "agent" ||
-        to.sessionId !== lead || to.authority !== "system" || this.notices.get(id) !== from.sessionId)
+    if (
+      !id ||
+      payload.workId !== id ||
+      from.authority !== "agent" ||
+      to.sessionId !== lead ||
+      to.authority !== "system" ||
+      this.notices.get(id) !== from.sessionId
+    )
       return false;
     return true;
   }
@@ -129,7 +161,8 @@ export class TeamCoordination {
 
   pending() {
     return {
-      questions: [...this.questions].filter(([, q]) => q.entry.current())
+      questions: [...this.questions]
+        .filter(([, q]) => q.entry.current())
         .map(([request_id, q]) => ({ request_id, member: q.entry.name })),
       queued: [...this.entries].flatMap(([message_id, entry]) => {
         const item = entry.current() && entry.queue.snapshot();
@@ -151,7 +184,11 @@ export class TeamCoordination {
     const entry = this.entries.get(id);
     if (!entry?.current() || !revision || !entry.queue.change(revision, replacement))
       throw Error("Assignment unavailable, already started, or changed. Check pending again.");
-    return (replacement === undefined ? "Withdrawn from Session " : "Replaced for Session ") + entry.peer + ".";
+    return (
+      (replacement === undefined ? "Withdrawn from Session " : "Replaced for Session ") +
+      entry.peer +
+      "."
+    );
   }
 
   close() {
@@ -163,6 +200,8 @@ export class TeamCoordination {
 export type TeamControl =
   | { role: "member"; contact: MemberContact }
   | {
-      role: "lead"; channel: TeamCoordination; afterReply?(): void;
+      role: "lead";
+      channel: TeamCoordination;
+      afterReply?(): void;
       invite?: import("./team-invitation.js").TeamInvitation;
     };
