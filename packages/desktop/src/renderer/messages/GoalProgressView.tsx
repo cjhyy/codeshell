@@ -1,4 +1,4 @@
-import React, { lazy, memo, Suspense, useEffect, useState } from "react";
+import React, { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import {
   CircleDot,
   CheckCircle2,
@@ -82,7 +82,7 @@ function GoalProgressViewImpl({
   // no persistent "already extended" state is needed.
   const [extension, setExtension] = useState<"sending" | "extended">();
   // Clicking again after a failure asks for the same extension, never a second one.
-  const [operationId] = useState(() => crypto.randomUUID());
+  const operationId = useRef<string>(undefined);
   const [selectedTask, setSelectedTask] = useState<{
     sessionId: string;
     task: WaitingTask & { id: string };
@@ -233,7 +233,7 @@ function GoalProgressViewImpl({
               disabled={extension === "sending"}
               onClick={() => {
                 setExtension("sending");
-                void Promise.resolve(onExtend({ ...opts, operationId })).then(
+                void Promise.resolve(onExtend({ ...opts, operationId: (operationId.current ??= crypto.randomUUID()) })).then(
                   () => setExtension("extended"),
                   () => setExtension(undefined),
                 );

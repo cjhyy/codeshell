@@ -1152,7 +1152,8 @@ describe("App quick-chat integration", () => {
       await flushMicrotasks();
     });
 
-    expect(externalRuntimeStopCalls).toEqual(["session-a"]);
+    // The Host retires the external runtime once the new model is stored.
+    expect(externalRuntimeStopCalls).toEqual([]);
     expect(configureCalls).toEqual([]);
     expect(chatProps.activeModelKey).toBe("native-model");
     const index = structuredClone(directoryProject("repoA")) as {

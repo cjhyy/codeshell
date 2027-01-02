@@ -489,15 +489,24 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
   // This isolated Hub has no account service. Supply its chooser state only.
   // e2e-cloud-workbench covers the account login and policy refresh.
   const features = await win.evaluate(() => window.codeshell.accountFeatures.snapshot());
-  await app.evaluate(
-    ({ BrowserWindow }, snapshot) =>
-      BrowserWindow.getAllWindows()[0].webContents.send("accountFeatures:changed", snapshot),
-    { ...features, "cloud.projects": { id: "cloud.projects", state: "ready" } },
-  );
-  await chooser.getByRole("button", { name: "云端", exact: true }).click();
-  await chooser
-    .getByRole("button", { name: "打开云端项目：Existing remote project", exact: true })
-    .click();
+  const remoteProject = chooser.getByRole("button", {
+    name: "打开云端项目：Existing remote project",
+    exact: true,
+  });
+  // The application's own refresh can replace the supplied state before the click.
+  for (let attempt = 0; attempt < 10 && !(await remoteProject.count()); attempt++) {
+    await app.evaluate(
+      ({ BrowserWindow }, snapshot) =>
+        BrowserWindow.getAllWindows()[0].webContents.send("accountFeatures:changed", snapshot),
+      { ...features, "cloud.projects": { id: "cloud.projects", state: "ready" } },
+    );
+    await chooser
+      .getByRole("button", { name: "云端", exact: true })
+      .click({ timeout: 2_000 })
+      .catch(() => {});
+    await remoteProject.waitFor({ timeout: 2_000 }).catch(() => {});
+  }
+  await remoteProject.click();
   await chooser.waitFor({ state: "hidden" });
   await win.locator('[data-runtime="cloud"]').waitFor();
   await expandExistingProject();
