@@ -1065,16 +1065,25 @@ export class SessionClient {
   }
   /** The Session's row as the Host has it now, past anything still on its way here. */
   async readRow(sessionId: string): Promise<SessionDirectoryEntry> {
+    return (await this.readOpened(sessionId, 1)).session;
+  }
+  /** The Session's newest turns as the Host has them now, in order and without items.
+   * Shows how a run ended that no view or event reported here. */
+  async readNewestTurns(sessionId: string): Promise<SessionTurn[]> {
+    return (await this.readOpened(sessionId, 20)).turns.reverse();
+  }
+  private async readOpened(sessionId: string, turns: number) {
     const c = this.connection();
     check(!this.isRevoked(sessionId));
-    const { session } = await readSessionRow(c, sessionId);
+    const opened = await readSessionRow(c, sessionId, turns);
+    const { session } = opened;
     check(
       c === this.link &&
         !this.isRevoked(sessionId) &&
         session.hostId === c.hostId &&
         session.sessionId === sessionId,
     );
-    return session;
+    return opened;
   }
   updateSettings(
     p: SessionV3Params<"session-v2/sessions/updateSettings">,

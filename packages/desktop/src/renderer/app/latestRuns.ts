@@ -1,7 +1,17 @@
 import type { SessionClient } from "@cjhyy/code-shell-session-client";
+import type { SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import type { StreamEventEnvelope } from "../../preload/types";
 import { isQuickChatSessionId } from "../quickChatSession";
+import { bucketKey, NO_REPO_KEY } from "../transcripts";
+import type { WorkbenchDirectory } from "../workbenchDirectory";
 import { acceptedTurn } from "./acceptedTurns";
+import { parsePanelBucket } from "./appUtils";
+
+export type RunState = {
+  started(bucket: string): void;
+  /** `missed`: neither a stream event nor a view here showed how it ended. */
+  ended(bucket: string, missed: boolean): void;
+};
 
 /**
  * The latest top-level run of each Session that this window's stream started,
@@ -11,15 +21,25 @@ import { acceptedTurn } from "./acceptedTurns";
  * While the window watches a Session, and from the moment it asks to, the Host
  * reports its runs through that view and withholds its stream events. `follow`
  * takes the same boundaries from the view, or a run that ends meanwhile would
- * stay busy for good.
+ * stay busy for good. A view that closes before it loaded reports nothing:
+ * `reconcile` then learns of the end from the Host's directory.
  */
 export class LatestRuns {
   private readonly runs = new Map<string, { runId: string; ended?: true }>();
+  /** Sessions marked busy because the directory had them running, by no known run. */
+  private readonly unnamed = new Set<string>();
 
   private started(sessionId: string, runId: string) {
+    this.unnamed.delete(sessionId);
     this.runs.delete(sessionId);
     this.runs.set(sessionId, { runId });
     if (this.runs.size > 256) this.runs.delete(this.runs.keys().next().value!);
+  }
+
+  /** The directory shows this Session running, and the caller marks it busy. */
+  announced(sessionId: string) {
+    const run = this.runs.get(sessionId);
+    if (!run || run.ended) this.unnamed.add(sessionId);
   }
 
   /** Whether this event is not from an earlier run. */
@@ -30,19 +50,57 @@ export class LatestRuns {
       return true;
     }
     const latest = this.runs.get(sessionId);
-    if (!latest) return true;
-    if (latest.runId !== event.runId) return false;
-    // Its end is known. A view must not end whatever is busy here next.
-    if (event.type === "turn_complete" || event.type === "error") latest.ended = true;
+    if (latest && latest.runId !== event.runId) return false;
+    if (event.type === "turn_complete" || event.type === "error") {
+      // Its end is known. Nothing may end whatever is busy here next for it.
+      if (latest) latest.ended = true;
+      this.unnamed.delete(sessionId);
+    }
     return true;
   }
 
-  /** The selected chat's own feed follows its turns from the first one it shows
-   * running. It cannot tell that a run known here ended before that. */
+  /** Takes the run boundaries that `turns`, the newest ones in order, show. The
+   * selected chat's own feed follows its turns from the first one it shows
+   * running. It cannot tell that a run known here ended before that.
+   * False when a message on its way here leaves that open until it is answered. */
+  private settle(
+    client: SessionClient,
+    sessionId: string,
+    bucket: string,
+    turns: readonly SessionTurn[],
+    state: RunState,
+    missed: boolean,
+  ): boolean {
+    const last = turns.at(-1);
+    const current = last?.status === "inProgress" ? last.turnId : undefined;
+    const ended = (id: string) =>
+      turns.some(({ turnId, status }) => turnId === id && status !== "inProgress");
+    const run = this.runs.get(sessionId);
+    const accepted = acceptedTurn(bucket);
+    const beside = client.selectedSessionId !== sessionId;
+    const runOver = !!run && !run.ended && ended(run.runId);
+    if (runOver && !accepted && sending(client, sessionId, bucket)) return false;
+    // An accepted input is the newer one. Until it is over, nothing else ends this state.
+    const over = accepted ? beside && ended(accepted) : runOver && (beside || !current);
+    if (over) state.ended(bucket, missed);
+    if (!run) {
+      // This turn is shown as busy, also after its chat or panel is left.
+      if (current && (!beside || this.unnamed.has(sessionId))) this.started(sessionId, current);
+      return true;
+    }
+    if (!ended(run.runId)) return true;
+    run.ended = true;
+    // A view can lag behind the stream. Only a turn after the known one is its successor.
+    if (!current) return true;
+    this.started(sessionId, current);
+    state.started(bucket);
+    return true;
+  }
+
   follow(
     client: SessionClient,
     bucketOf: (sessionId: string) => string | null,
-    setBusy: (bucket: string, busy: boolean) => void,
+    state: RunState,
   ): () => void {
     return client.observe(() => {
       // Called for every text delta of every watched Session.
@@ -52,31 +110,75 @@ export class LatestRuns {
         const bucket = bucketOf(sessionId);
         if (!bucket) continue;
         const turns = view.newestTurns;
-        if (!turns) continue;
-        const last = turns.at(-1);
-        const current = last?.status === "inProgress" ? last.turnId : undefined;
-        const ended = (id: string) =>
-          turns.some(({ turnId, status }) => turnId === id && status !== "inProgress");
-        const run = this.runs.get(sessionId);
-        const accepted = acceptedTurn(bucket);
-        const beside = client.selectedSessionId !== sessionId;
-        // An accepted input is the newer one. Until it is over, nothing else ends this state.
-        const over = accepted
-          ? beside && ended(accepted)
-          : !!run && !run.ended && ended(run.runId) && (beside || !current);
-        if (over) setBusy(bucket, false);
-        if (!run) {
-          // The selected chat shows this turn as busy, also after it is left.
-          if (!beside && current) this.started(sessionId, current);
-          continue;
-        }
-        if (!ended(run.runId)) continue;
-        run.ended = true;
-        // A view can lag behind the stream. Only a turn after the known one is its successor.
-        if (!current) continue;
-        this.started(sessionId, current);
-        setBusy(bucket, true);
+        if (turns) this.settle(client, sessionId, bucket, turns, state, false);
       }
     });
   }
+
+  /**
+   * Ends runs whose end reached this window only as an idle directory row. The
+   * row names no run and can be older than what the stream or a send's answer
+   * already said, so it only starts a check: a known run is over when its own
+   * turn is. An unnamed one was marked from this directory, which also ends it.
+   */
+  reconcile(client: SessionClient, directory: WorkbenchDirectory, state: RunState): () => void {
+    let active = true;
+    const watched = (sessionId: string) => [...client.watched].some(({ id }) => id === sessionId);
+    /** Sessions being read, and whether their row changed again since. */
+    const reading = new Map<string, boolean>();
+    /** The row that last caused a read, and for which run: once is enough. */
+    const checked = new Map<string, { row: object; runId: string }>();
+    const check = async (sessionId: string, bucket: string): Promise<void> => {
+      if (reading.has(sessionId)) return void reading.set(sessionId, true);
+      do {
+        reading.set(sessionId, false);
+        // Without an answer, the next directory update asks again.
+        const turns = await client.readNewestTurns(sessionId).catch(() => undefined);
+        if (!active) return;
+        if (!turns) {
+          checked.delete(sessionId);
+          break;
+        }
+        if (!this.settle(client, sessionId, bucket, turns, state, !watched(sessionId)))
+          checked.delete(sessionId);
+      } while (reading.get(sessionId));
+      reading.delete(sessionId);
+    };
+    const update = () => {
+      for (const [project, { sessions }] of Object.entries(directory.snapshot()))
+        for (const { id, directory: row } of sessions) {
+          if (row?.runState !== "idle" && row?.runState !== "failed") continue;
+          const bucket = bucketKey(project === NO_REPO_KEY ? null : project, id);
+          const run = this.runs.get(id);
+          const runId = acceptedTurn(bucket) ?? (run?.ended ? undefined : run?.runId);
+          if (runId) {
+            this.unnamed.delete(id);
+            const before = checked.get(id);
+            if (before?.row === row && before.runId === runId) continue;
+            checked.set(id, { row, runId });
+            void check(id, bucket);
+          } else {
+            checked.delete(id);
+            if (!this.unnamed.has(id) || sending(client, id, bucket)) continue;
+            this.unnamed.delete(id);
+            state.ended(bucket, !watched(id));
+          }
+        }
+    };
+    const stop = directory.subscribe(update);
+    return () => {
+      active = false;
+      stop();
+    };
+  }
+}
+
+/** Whether a message from this window is on its way, which the Host may not show yet. */
+function sending(client: SessionClient, sessionId: string, bucket: string): boolean {
+  const projectId =
+    parsePanelBucket(bucket).projectId ?? window.codeshell.sessionV3?.unassignedProject;
+  return (
+    !!projectId &&
+    client.localInputs(sessionId, projectId).some(({ status }) => status === "sending")
+  );
 }

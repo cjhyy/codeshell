@@ -81,11 +81,11 @@ export type SessionView = Pick<
   | "readRange"
 >;
 
-export function readSessionRow(c: Connection, sessionId: string): Promise<Opened> {
+export function readSessionRow(c: Connection, sessionId: string, limit = 1): Promise<Opened> {
   return c.rpc("session-v2/sessions/open", {
     hostId: c.hostId,
     sessionId,
-    initialTurnsPage: { itemsView: "notLoaded", limit: 1 },
+    initialTurnsPage: { itemsView: "notLoaded", limit },
   });
 }
 

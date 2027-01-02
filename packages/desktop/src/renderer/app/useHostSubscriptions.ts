@@ -19,7 +19,7 @@ import {
   type QuickChatSessionRef,
 } from "../quickChatSession";
 import { browserPartitionForBucket } from "./appUtils";
-import { LatestRuns } from "./latestRuns";
+import { LatestRuns, type RunState } from "./latestRuns";
 import { workbenchClient } from "../session-connection";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { findNotificationSession } from "./notificationSessionNavigation";
@@ -174,6 +174,15 @@ export function useHostSubscriptions({
     // identity. An announcement that arrives after its run ended stays idle.
     const finishedRuns = new Set<string>();
     const latestRuns = new LatestRuns();
+    const markUnread = (bucket: string): void => {
+      if (bucket === activeBucketRef.current) return;
+      setUnreadBuckets((prev) => {
+        if (prev.has(bucket)) return prev;
+        const next = new Set(prev);
+        next.add(bucket);
+        return next;
+      });
+    };
     const handleStreamEvent = (env: StreamEventEnvelope): void => {
       const event = env.event;
       if (
@@ -354,14 +363,7 @@ export function useHostSubscriptions({
         // so the sidebar shows a dot. Read the active bucket from the ref (not
         // a captured `activeBucket`): this onStreamEvent callback is registered
         // once and would otherwise close over a stale value.
-        if (target !== activeBucketRef.current) {
-          setUnreadBuckets((prev) => {
-            if (prev.has(target)) return prev;
-            const next = new Set(prev);
-            next.add(target);
-            return next;
-          });
-        }
+        markUnread(target);
         // Don't null runningBucketRef here — another concurrent send may
         // still be using it as a fallback. The ref is only a soft hint;
         // engineToBucketRef is the authoritative routing for in-flight runs.
@@ -372,7 +374,15 @@ export function useHostSubscriptions({
     // A Session opened after a reload can have no stream event here yet.
     const viewBucket = (id: string) =>
       resolveBucket(id, engineToBucketRef.current, sessionIndicesRef.current, null);
-    const offViews = client && latestRuns.follow(client, viewBucket, setBusyForKey);
+    const runState: RunState = {
+      started: (bucket) => setBusyForKey(bucket, true),
+      ended(bucket, missed) {
+        setBusyForKey(bucket, false);
+        if (missed) markUnread(bucket);
+      },
+    };
+    const offViews = client && latestRuns.follow(client, viewBucket, runState);
+    const offDirectory = client && latestRuns.reconcile(client, workbenchDirectory, runState);
     const offAutomationSession = window.codeshell.onAutomationSession((meta) => {
       void announceHostSession(meta, "automation");
     });
@@ -401,8 +411,10 @@ export function useHostSubscriptions({
         bucket,
         partition: browserPartitionForBucket(bucket),
       });
-      if (session.runStatus === "running" || session.runStatus === "waiting")
+      if (session.runStatus === "running" || session.runStatus === "waiting") {
+        latestRuns.announced(meta.sessionId);
         setBusyForKey(bucket, true);
+      }
       const projectKey = projectBucketSegmentFor(projectId);
       sessionIndicesRef.current = workbenchDirectory.snapshot();
       if (
@@ -911,6 +923,7 @@ export function useHostSubscriptions({
       approvalDeadlines.clear();
       offStream();
       offViews?.();
+      offDirectory?.();
       offAutomationSession();
       offMobileSession();
       offPetDelegationSession();

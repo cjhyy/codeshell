@@ -2,9 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { delta, done, user, type Frame } from "../../../scripts/session-items-fixture";
 import { desktopSessions } from "../test-utils/desktopSessions.fixture";
+import { directoryRow } from "../test-utils/directory.fixture";
 import { renderHook } from "../test-utils/renderHook";
 import { cleanup, exchange, turnOf } from "../test-utils/v3Host.fixture";
 import { bucketKey } from "../transcripts";
+import { workbenchDirectory } from "../workbenchDirectory";
+import { endAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
 import { useHostSubscriptions } from "./useHostSubscriptions";
 import { useWorkbenchFeed } from "./useWorkbenchFeed";
 
@@ -13,12 +16,16 @@ import { useWorkbenchFeed } from "./useWorkbenchFeed";
 const hooks: { unmount(): unknown }[] = [];
 afterEach(async () => {
   for (const hook of hooks.splice(0)) await act(async () => void (await hook.unmount()));
+  endAcceptedTurn(bucket("web"));
 });
 
 const begin = (runId: string, text: string): Frame[] =>
   turnOf([user(text, runId), delta("working")], runId);
 const end = (runId: string): Frame[] => turnOf([done("done")], runId);
 const bucket = (sessionId: string) => bucketKey("p", sessionId);
+
+const announcements = ["onMobileSession", "onPetDelegationSession", "onAutomationSession"] as const;
+const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 /** `reloaded`: this page had no stream event yet, so only the directory names a Session's bucket. */
 async function workbench(sessions: Record<string, Frame[]>, reloaded = false) {
@@ -48,7 +55,19 @@ async function workbench(sessions: Record<string, Frame[]>, reloaded = false) {
     getPendingApprovals: async () => [],
     registerBrowserSessionBucket() {},
   });
+  // What the Host's directory says of every Session, in all windows alike.
+  const states = new Map<string, "idle" | "running">();
+  const publish = () =>
+    workbenchDirectory.publish(
+      Object.keys(sessions).map((id) => ({
+        ...directoryRow(id),
+        runState: states.get(id) ?? "idle",
+      })),
+    );
+  publish();
+  cleanup.push(() => workbenchDirectory.disconnect());
   const busy = new Set<string>();
+  let unread = new Set<string>();
   const ignore = () => {};
   const params = {
     services: { toast: ignore, t: (key: string) => key, dispatchQuestion: ignore },
@@ -73,7 +92,9 @@ async function workbench(sessions: Record<string, Frame[]>, reloaded = false) {
     },
     sessions: {
       setQueuedInputs: ignore,
-      setUnreadBuckets: ignore,
+      setUnreadBuckets: (update: (before: Set<string>) => Set<string>) => {
+        unread = update(unread);
+      },
       setCollapsedProjects: ignore,
       setRevealedSessionIds: ignore,
     },
@@ -81,7 +102,10 @@ async function workbench(sessions: Record<string, Frame[]>, reloaded = false) {
       setLifecycle: ignore,
       setBusyForKey(key: string, value: boolean) {
         if (value) busy.add(key);
-        else busy.delete(key);
+        else {
+          busy.delete(key);
+          endAcceptedTurn(key);
+        }
       },
     },
   } as unknown as Parameters<typeof useHostSubscriptions>[0];
@@ -119,6 +143,29 @@ async function workbench(sessions: Record<string, Frame[]>, reloaded = false) {
     ...s,
     select,
     stream,
+    /** A run that another client, Mimi or an automation started, as Main announces it. */
+    announce: (sessionId: string, channel: (typeof announcements)[number] = "onMobileSession") =>
+      act(async () => {
+        listeners.get(channel)!({ sessionId });
+        await settled();
+      }),
+    /** The Host's directory reaches every window, whatever it watches. */
+    directory: (sessionId: string, state: "idle" | "running") =>
+      act(async () => {
+        states.set(sessionId, state);
+        publish();
+        await settled();
+      }),
+    /** The window asks to watch a Session, and its end passes before the Host answers. */
+    async missEnd(sessionId: string, runId: string) {
+      const release = s.hold("session-v2/sessions/subscribe");
+      const watch = s.client.watch(sessionId).catch(() => {});
+      s.h.streams[sessionId]!.frames.push(...end(runId));
+      await act(async () => s.client.close(sessionId));
+      release();
+      await act(async () => void (await watch));
+    },
+    unread: (sessionId: string) => unread.has(bucket(sessionId)),
     busy: (sessionId: string) => busy.has(bucket(sessionId)),
     setBusy: (sessionId: string, value: boolean) =>
       params.activity.setBusyForKey(bucket(sessionId), value),
@@ -269,5 +316,131 @@ test("text arriving in a watched Session does not build its whole history here",
   await w.append("web", turnOf([delta("more")], "private"));
   expect(reads).toBe(0);
   await w.append("web", end("private"));
+  expect(w.busy("web")).toBe(false);
+});
+
+test.each(announcements)("a run announced by %s ends in the view beside the chat", async (from) => {
+  const w = await workbench({ lead: [], web: begin("phone", "draft") });
+  await w.act(() => w.client.open("lead"));
+  await w.act(() => w.client.watch("web"));
+  await w.directory("web", "running");
+  // Its start was withheld, so this is all that marks it here.
+  await w.announce("web", from);
+  expect(w.busy("web")).toBe(true);
+  await w.append("web", turnOf([delta("more")], "phone"));
+  await w.append("web", end("phone"));
+  expect(w.busy("web")).toBe(false);
+});
+
+test("an announced run that ended before its view was there is over once the directory says so", async () => {
+  const w = await workbench({ lead: [], web: begin("phone", "draft") });
+  await w.act(() => w.client.open("lead"));
+  await w.directory("web", "running");
+  await w.announce("web");
+  w.h.streams.web!.frames.push(...end("phone"));
+  await w.act(() => w.client.watch("web"));
+  expect(w.busy("web")).toBe(true);
+  await w.directory("web", "idle");
+  expect(w.busy("web")).toBe(false);
+});
+
+test("an announced run that ended while its own chat was opening is over", async () => {
+  const w = await workbench({ lead: [], web: begin("phone", "draft") });
+  await w.select("lead");
+  await w.directory("web", "running");
+  await w.announce("web");
+  w.h.streams.web!.frames.push(...end("phone"));
+  await w.select("web");
+  await w.directory("web", "idle");
+  expect(w.busy("web")).toBe(false);
+});
+
+test("a run whose end passed while a panel was only opening is over, and its reply is new", async () => {
+  const w = await workbench({ lead: [], web: begin("private", "draft") });
+  await w.act(() => w.client.open("lead"));
+  await w.stream("web", "session_started", "private");
+  await w.directory("web", "running");
+  await w.missEnd("web", "private");
+  expect(w.busy("web")).toBe(true);
+  await w.directory("web", "idle");
+  expect(w.busy("web")).toBe(false);
+  expect(w.unread("web")).toBe(true);
+});
+
+test("an accepted send whose end passed while a panel was only opening is over", async () => {
+  const w = await workbench({ lead: [], web: begin("sent", "draft") });
+  await w.act(() => w.client.open("lead"));
+  w.setBusy("web", true);
+  void untilTurnEnds(bucket("web"), "sent");
+  await w.directory("web", "running");
+  await w.missEnd("web", "sent");
+  await w.directory("web", "idle");
+  expect(w.busy("web")).toBe(false);
+});
+
+test("an idle row from before a run started does not end it", async () => {
+  const w = await workbench({ lead: [], web: exchange("earlier", "hi", "hello") });
+  await w.act(() => w.client.open("lead"));
+  await w.directory("web", "running");
+  // The stream outran the directory, whose row still is the one between the runs.
+  w.h.streams.web!.frames.push(...begin("next", "task"));
+  await w.stream("web", "session_started", "next");
+  await w.directory("web", "idle");
+  expect(w.busy("web")).toBe(true);
+  await w.directory("web", "running");
+  await w.stream("web", "turn_complete", "next");
+  expect(w.busy("web")).toBe(false);
+});
+
+test("an idle row does not end a send that the Host has just accepted", async () => {
+  const w = await workbench({ lead: [], web: exchange("earlier", "hi", "hello") });
+  await w.act(() => w.client.open("lead"));
+  await w.stream("web", "session_started", "earlier");
+  w.setBusy("web", true);
+  void untilTurnEnds(bucket("web"), "accepted");
+  // Nothing of the accepted turn is in the history or the directory yet.
+  await w.directory("lead", "running");
+  await w.directory("web", "idle");
+  expect(w.busy("web")).toBe(true);
+});
+
+test.each(["announced", "started"])(
+  "an idle row does not end a send still on its way after a run %s here",
+  async (known) => {
+    const w = await workbench({ lead: [], web: begin("earlier", "draft") });
+    await w.act(() => w.client.open("lead"));
+    await w.directory("web", "running");
+    if (known === "announced") await w.announce("web");
+    else await w.stream("web", "session_started", "earlier");
+    await w.missEnd("web", "earlier");
+    // Something else ended that state, as Stop does, and the next message goes out.
+    w.setBusy("web", false);
+    const id = { inputId: "next", operationId: "next" };
+    const send = w.client.stageInput({
+      ...{ hostId: "host", projectId: "p", sessionId: "web", ...id },
+      ...{ channel: "work", input: { text: "next" } },
+    });
+    w.setBusy("web", true);
+    await w.directory("web", "idle");
+    expect(w.busy("web")).toBe(true);
+    void untilTurnEnds(bucket("web"), "next-turn");
+    send.accepted();
+    await w.directory("web", "running");
+    await w.directory("web", "idle");
+    expect(w.busy("web")).toBe(true);
+  },
+);
+
+test("a reply on its way into a run that ends does not keep it busy once it is answered", async () => {
+  const w = await workbench({ lead: [], web: begin("private", "draft") });
+  await w.act(() => w.client.open("lead"));
+  await w.stream("web", "session_started", "private");
+  await w.act(() => w.client.watch("web"));
+  const reply = w.client.stageInput({
+    ...{ hostId: "host", projectId: "p", sessionId: "web", inputId: "reply", operationId: "reply" },
+    ...{ channel: "work", input: { text: "yes" } },
+  });
+  await w.append("web", end("private"));
+  await w.act(() => reply.unsent());
   expect(w.busy("web")).toBe(false);
 });
