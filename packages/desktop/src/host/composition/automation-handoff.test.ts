@@ -70,7 +70,32 @@ test("closed and unrelated handbacks cannot resume the scheduled model", async (
       ),
     ).toEqual({ cancelled: true });
     expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ status: "cancelled" });
+    // Another receipt says nothing about this one: it is gone, and nobody cancelled it.
+    expect(events[0]).toMatchObject({ status: receipt.id === waiting.id ? "cancelled" : "failed" });
+  }
+});
+
+test("a stopped task or a lost browser still ends its wait", async () => {
+  for (const stopped of [true, false]) {
+    const handoff = new AutomationHandoff();
+    handoff.observe({ takeover: waiting });
+    const stop = new AbortController();
+    const events: unknown[] = [];
+    const wait = handoff.pending(
+      async () => {
+        if (!stopped) throw Error("browser gone");
+        stop.abort();
+        return { ok: true, takeover: waiting };
+      },
+      (e) => events.push(e),
+      stop.signal,
+    );
+    await expect(wait!).rejects.toThrow();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      browserWork: { kind: "handoff", id: "scheduled" },
+      status: stopped ? "cancelled" : "failed",
+    });
   }
 });
 

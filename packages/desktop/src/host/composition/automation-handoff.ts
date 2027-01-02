@@ -26,25 +26,37 @@ export class AutomationHandoff {
   ) {
     if (!this.receipt) return;
     const { id } = this.receipt;
+    const ended = (status: "completed" | "cancelled" | "failed", description: string) =>
+      publish({
+        type: "background_agent_completed",
+        agentId: "browser-handoff-" + id,
+        browserWork: { kind: "handoff", id },
+        name: "browser handoff",
+        status,
+        description,
+      });
     return (async () => {
       for (;;) {
-        signal.throwIfAborted();
-        const reply = await read(id);
-        signal.throwIfAborted();
+        let reply: BrowserResult;
+        try {
+          signal.throwIfAborted();
+          reply = await read(id);
+          signal.throwIfAborted();
+        } catch (error) {
+          // The wait is over either way; its card must not stay open.
+          this.receipt = undefined;
+          if (signal.aborted) ended("cancelled", "The scheduled task was stopped.");
+          else ended("failed", "The scheduled browser handoff was lost.");
+          throw error;
+        }
         if (reply.ok && reply.takeover?.id === id && reply.takeover.state === "waiting") continue;
         this.receipt = undefined;
         const snapshot =
           reply.takeover?.id === id && reply.takeover.state === "returned" && reply.resumedSnapshot;
-        publish({
-          type: "background_agent_completed",
-          agentId: "browser-handoff-" + id,
-          browserWork: { kind: "handoff", id },
-          name: "browser handoff",
-          status: snapshot ? "completed" : "cancelled",
-          description: snapshot
-            ? "Browser returned to the scheduled task."
-            : "The scheduled browser handoff was cancelled.",
-        });
+        if (snapshot) ended("completed", "Browser returned to the scheduled task.");
+        else if (reply.takeover?.id === id)
+          ended("cancelled", "The scheduled browser handoff was cancelled.");
+        else ended("failed", "The scheduled browser handoff is no longer available.");
         if (!snapshot) return { cancelled: true as const };
         const observed =
           snapshot.detail ||

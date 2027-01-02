@@ -223,12 +223,12 @@ describe("browser activity card", () => {
     });
   }
 
-  test("a replayed waiting receipt the Host no longer knows settles as cancelled", async () => {
+  test("a replayed waiting receipt the Host no longer knows is lost, not cancelled", async () => {
     browserTakeover.mockImplementation(async () => null);
     const group = buildStreamItems([navigate, takeover])[0] as ToolGroup;
     await render(<ToolGroupCard group={group} sessionId="s-1" />);
-    expect(attr(card(), "data-browser-handoff")).toBe("cancelled");
-    expect(buttons()).toEqual(["Fixture sign up已取消"]);
+    expect(attr(card(), "data-browser-handoff")).toBe("lost");
+    expect(buttons()).toEqual(["Fixture sign up已失效"]);
   });
 
   test("appending later steps keeps the same card, its disclosure and its position", async () => {

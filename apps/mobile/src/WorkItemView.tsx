@@ -3,7 +3,7 @@ import { memo, useContext, useEffect, useState, type ReactNode } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
-import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import { browserHandoff, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
 import { usePhoneLanguage } from "./phone-language";
 import type { PhoneTranslate } from "./phone-messages";
 import type { OpenFile } from "./WorkspaceFilePreview";
@@ -441,6 +441,15 @@ function Generic({ item, read }: WorkItemProps) {
   const { full, state, load } = useFullItem(read, item);
   const text = full ? itemText(full) : undefined;
   const request = item.type === "approval" || item.type === "question";
+  const handoff = browserHandoff(item);
+  // Only the computer shows the page, so this is where it stands and nothing to press.
+  if (handoff)
+    return (
+      <View style={[styles.row, styles.request]} accessibilityRole="text">
+        <Text style={ui.text}>{t(`handoff_${handoff.reason}`)}</Text>
+        <Text style={ui.muted}>{t(`handoff_${handoff.state}`)}</Text>
+      </View>
+    );
   return (
     <View style={[styles.row, request && styles.request]}>
       <Header

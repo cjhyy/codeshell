@@ -105,6 +105,8 @@ export class History {
   private costs = new Map<string, number>();
   private size = 0;
   evicted = false;
+  /** Unfinished steps of finished turns already asked for, found or not. */
+  readonly openRead = new Set<string>();
   anchor?: { turnId: string; itemId?: string };
   // When eviction discards a revision fence, outstanding older pages retire with it.
   revision = 0;

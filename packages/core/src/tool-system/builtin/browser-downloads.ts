@@ -35,6 +35,7 @@ export async function followDownload(
     backgroundJobRegistry.start(key, sessionId, `Download ${JSON.stringify(receipt.filename)}`, {
       kind: "job",
       hostHeld: true,
+      browserWork: { kind: "download", id },
       abort: async () => {
         const reply = await status(id, 3_000, true);
         const transfer = reply.download;
@@ -77,7 +78,11 @@ export async function followDownload(
     } else if (end.reply.code === "TARGET_CLOSED") {
       // No transfer, or the owner released it: nothing to report unless one was tracked.
       if (registered && backgroundJobRegistry.get(key)?.status === "running")
-        backgroundJobRegistry.finish(key, { status: "cancelled", finalText: end.reply.detail });
+        backgroundJobRegistry.finish(
+          key,
+          { status: "cancelled", finalText: end.reply.detail },
+          true,
+        );
       return;
     } else {
       finalText =

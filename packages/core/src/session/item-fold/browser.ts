@@ -125,3 +125,19 @@ export function journalActivity(name: string, raw: BrowserActivity | undefined, 
   const op = raw.operation;
   if (browserOperation(name, { mode: op, action: op }) === op) return activity(op, raw, failure);
 }
+
+export type BrowserHandoff = {
+  reason: (typeof takeoverReasons)[number];
+  /** `lost`: nobody gave it up, but its page or computer is gone. */
+  state: (typeof takeoverStates)[number] | "lost";
+};
+/** The handoff a history item records, as any client may show it. */
+export function browserHandoff(item: {
+  type: string;
+  browser?: BrowserActivity;
+}): BrowserHandoff | undefined {
+  const hand = item.type === "toolCall" ? item.browser?.takeover : undefined;
+  if (!hand) return;
+  const lost = hand.state === "cancelled" && item.browser!.failed;
+  return { reason: hand.reason, state: lost ? "lost" : hand.state };
+}

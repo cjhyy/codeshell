@@ -1,4 +1,5 @@
 import {
+  browserHandoff,
   stepFact,
   stepGroups,
   stepRole,
@@ -47,7 +48,7 @@ const lines = new WeakSet<SessionItem>();
 /** A step as a folded turn needs it: its place, kind and state. What it ran and
  * returned is read when its group opens. */
 export function stepLine(item: SessionItem): SessionItem {
-  if (!stepItem(item)) return item;
+  if (!stepItem(item) || browserHandoff(item)) return item;
   const { turnId, itemId, ordinal, ordinalInFrame, updatedOrdinal, status, source } = item;
   const { startedAt, completedAt } = item;
   const line = {
@@ -104,7 +105,9 @@ export function turnParts(
       todoAt = parts.length;
       continue;
     }
-    if ((role?.(item) ?? stepRole(row(item))) !== "entry") {
+    // Someone has to act on a browser handoff, so it is never folded away.
+    const shown = role?.(item) ?? (browserHandoff(item) ? "entry" : stepRole(row(item)));
+    if (shown !== "entry") {
       members.push(item);
       continue;
     }

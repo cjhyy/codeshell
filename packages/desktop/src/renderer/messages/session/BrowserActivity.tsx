@@ -1,5 +1,6 @@
 import React, { useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight, Globe } from "lucide-react";
+import { browserHandoff } from "@cjhyy/code-shell-core/browser/session";
 import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
 import { useT } from "../../i18n/I18nProvider";
 import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
@@ -161,7 +162,8 @@ function useHandoff(step: Step | undefined, heading: React.RefObject<HTMLButtonE
     };
   }, [peer, sessionId, key]);
   if (!receipt) return;
-  const state = receipt.state === "waiting" ? verified?.state : receipt.state;
+  const recorded = browserHandoff(step!)!.state;
+  const state = recorded === "waiting" ? verified?.state : recorded;
   const waiting = state === "waiting" && !!peer;
   const open =
     receipt.reason === "login"
@@ -172,7 +174,7 @@ function useHandoff(step: Step | undefined, heading: React.RefObject<HTMLButtonE
   const labels = { open, return: "finish", cancel: "cancel" } as const;
   return {
     title: verified?.title,
-    settled: state === "returned" || state === "cancelled",
+    settled: state !== undefined && state !== "waiting",
     status: (
       <span
         role="status"

@@ -454,6 +454,7 @@ export class Session {
         this.busy = false;
         this.held = undefined;
         this.owner.changed();
+        this.readOpenSteps();
       }
     } catch (err) {
       if (this.current(gen)) this.fail(err);
@@ -812,6 +813,7 @@ export class Session {
         this.observeInputs(items);
         this.owner.resumeRow(h, true);
         if (!this.busy) this.restarts = 0;
+        this.readOpenSteps();
         break;
       }
       default:
@@ -956,6 +958,7 @@ export class Session {
         );
         this.observeInputs(page.data.flatMap((t) => t.items ?? []));
         this.owner.changed();
+        this.readOpenSteps();
         return {
           ...page,
           data: data.filter((t) => h.turns.has(t.turnId)),
@@ -1068,6 +1071,29 @@ export class Session {
     this.observeInputs(page.data);
     this.owner.changed();
     return page;
+  }
+  /**
+   * A turn can finish while one of its steps still waits for somebody, such as
+   * a browser handed over. A summary only names that step, so it is read here
+   * and shown in its place instead of staying folded.
+   */
+  private readOpenSteps() {
+    const h = this.history;
+    if (!this.mobile || !h || !this.owner.connection().has("session-v2/items/read")) return;
+    for (const { turnId, status, itemsView, steps } of h.turns.values()) {
+      if (status === "inProgress" || itemsView === "full") continue;
+      const itemIds = (steps?.groups ?? [])
+        .flatMap((group) => group.open ?? [])
+        .filter((itemId) => {
+          const key = address({ turnId, itemId });
+          return !h.items.has(key) && !h.openRead.has(key);
+        })
+        .slice(0, 50);
+      if (!itemIds.length) continue;
+      for (const itemId of itemIds) h.openRead.add(address({ turnId, itemId }));
+      // The group still counts the step when this fails.
+      this.readItems({ turnId, itemIds }).catch(() => {});
+    }
   }
   readItems(options: Read): Promise<Detail> {
     return this.page(undefined, async (c, h, guard) => {

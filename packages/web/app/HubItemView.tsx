@@ -1,6 +1,6 @@
 import React from "react";
 import { stripSystemReminders } from "../src/lib/toolOutput.js";
-import { removesHistory } from "@cjhyy/code-shell-core/session-v2";
+import { browserHandoff, removesHistory } from "@cjhyy/code-shell-core/session-v2";
 import type { LargeText, SessionItem, SessionItemOf } from "@cjhyy/code-shell-core/session-v2";
 import { getApiProject } from "./api-context.js";
 import {
@@ -323,6 +323,7 @@ function ToolCard({ item, context }: { item: ToolItem; context: HubItemContext }
   }>({});
   const shown = detail.item ?? item;
   const failed = shown.status === "failed" || shown.isError === true;
+  const handoff = browserHandoff(item);
   const read = feed.readItems;
   const loadDetail = () => {
     if (!read) return;
@@ -339,6 +340,18 @@ function ToolCard({ item, context }: { item: ToolItem; context: HubItemContext }
       () => alive.current && setDetail({ status: "failed" }),
     );
   };
+  // Only the computer shows the page, so this is where it stands and nothing to press.
+  if (handoff)
+    return (
+      <section
+        className="msg tool message-tool-card"
+        aria-label={t("handoff")}
+        data-browser-handoff={handoff.state}
+        data-turn={item.turnId}
+      >
+        <strong>{t(`handoff-${handoff.reason}`)}</strong> · {t(`handoff-${handoff.state}`)}
+      </section>
+    );
   return (
     <div className={`msg tool${failed ? " tool-error" : ""}`} data-turn={item.turnId}>
       <details
