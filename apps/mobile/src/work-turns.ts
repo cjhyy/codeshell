@@ -1,5 +1,4 @@
-import type { BotChat } from "@codeshell/web/lib/botChats";
-import { teamExchange, removesHistory } from "@cjhyy/code-shell-core/session-v2";
+import { removesHistory } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import type { PhoneMessageKey, PhoneTranslate } from "./phone-messages";
 import type { WorkSelection } from "./work-session-state";
@@ -7,11 +6,14 @@ import {
   missingReplies,
   shortDuration,
   stepsLine,
+  teamEntries,
   turnLine,
   turnParts,
   turnState,
   unplacedSteps,
   type StepsPart,
+  type TeamEntries,
+  type TeamScope,
   type TurnPart,
 } from "@cjhyy/code-shell-session-client";
 import { roomDiffLines } from "@codeshell/web/lib/itemDiff";
@@ -25,6 +27,8 @@ export type WorkTurnView = {
   first?: SessionItem;
   /** The rest as it reads: each text in place, the steps between two of them folded. */
   parts: TurnPart[];
+  /** What the Host's team record makes of some of them. */
+  team?: TeamEntries;
   /** The diffs of the whole turn, once they were read. */
   changes?: Of<"fileChange">;
   expanded: boolean;
@@ -38,7 +42,8 @@ export type WorkTurnView = {
  * Turns newest first, each with its texts, requests and errors in place and the
  * steps between them as groups. The shared client decides what a group is.
  */
-export function workTurns(state: State, receipts?: BotChat["receipts"]): WorkTurnView[] {
+export function workTurns(state: State, team?: TeamScope): WorkTurnView[] {
+  const entries = team && teamEntries(state.visibleItems, team);
   const byTurn = new Map<string, SessionItem[]>();
   for (const item of state.visibleItems) {
     if (item.parentItemId) continue;
@@ -60,11 +65,21 @@ export function workTurns(state: State, receipts?: BotChat["receipts"]): WorkTur
       const parts = turnParts(
         turn,
         items.filter((item) => item !== first && item !== changes),
-        receipts ? (item) => (teamExchange(item, receipts) ? "entry" : undefined) : undefined,
+        entries && ((item) => (entries.has(item) ? "entry" : undefined)),
       );
       const missing = missingReplies(turn, items);
       const unplaced = !missing && unplacedSteps(turn, parts);
-      return { turn, items, first, parts, changes, expanded: open, missing, unplaced };
+      return {
+        turn,
+        items,
+        first,
+        parts,
+        team: entries,
+        changes,
+        expanded: open,
+        missing,
+        unplaced,
+      };
     })
     .reverse();
 }

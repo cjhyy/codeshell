@@ -24,10 +24,18 @@ import {
 import {
   type DirectoryAnswer,
   type DirectoryCandidate,
+  type DirectoryChanged,
   type DirectoryCommand,
   type DirectorySnapshot,
   type DirectoryView,
 } from "./services/session-directory-query.js";
+import { TeamWorkOrders } from "./services/team-work-orders.js";
+import type {
+  DirectOrder,
+  DirectOrderCommand,
+  WorkOrderApplied,
+  WorkOrderCommand,
+} from "./services/session-work-orders.js";
 import type { RestoreProgress } from "./services/session-directory-restore.js";
 import { directoryFileId } from "./services/session-directory-schema.js";
 import {
@@ -188,6 +196,7 @@ export {
   type DirectoryNotice,
   type DirectoryAnswer,
   type DirectoryCandidate,
+  type DirectoryChanged,
   type DirectoryCommand,
   type DirectorySnapshot,
   type DirectoryView,
@@ -245,4 +254,9 @@ export {
   type SessionHistoryReadCommand,
   type SessionHistoryReadReply,
   type SessionV2Registration,
+  TeamWorkOrders,
+  type DirectOrder,
+  type DirectOrderCommand,
+  type WorkOrderApplied,
+  type WorkOrderCommand,
 };

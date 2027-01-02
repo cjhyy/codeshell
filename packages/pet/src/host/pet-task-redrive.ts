@@ -58,13 +58,17 @@ export class PetTaskRedrive {
           code: "invalid-state",
           message: "The previous attempt changed. Check its status first.",
         };
-      const withdrawn = await this.options.store.transition(task.id, {
-        ...runFence(task),
-        kind: "interrupted",
-        refused: true,
-        at: this.now(),
-        reason: "Previous input withdrawn for an explicit retry",
-      });
+      const withdrawn = await this.options.store.transition(
+        task.id,
+        {
+          ...runFence(task),
+          kind: "interrupted",
+          refused: true,
+          at: this.now(),
+          reason: "Previous input withdrawn for an explicit retry",
+        },
+        { status: "cancelled", reason: "source_cancelled" },
+      );
       if (withdrawn.status !== "interrupted" || withdrawn.clientMessageId !== task.clientMessageId)
         return { ok: false, code: "invalid-state", message: "Work attempt changed" };
       return await this.retry(withdrawn);

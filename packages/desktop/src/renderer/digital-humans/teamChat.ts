@@ -1,6 +1,6 @@
 import { createContext, useContext, type MutableRefObject } from "react";
 import type { TeamPresentation } from "./teamPresentation";
-import type { TeamProgress } from "../messages/session/teamReceipts";
+import type { KnownTeamRun, TeamProgress } from "@cjhyy/code-shell-session-client";
 
 export type TeamFilter = "waiting" | "running" | "unread" | "failed";
 export type TeamPanelPage =
@@ -19,8 +19,9 @@ export interface TeamChat extends TeamPresentation {
   activityHidden?: boolean;
   toggleActivity?(): void;
   page?: TeamPanelPage;
+  /** The Host's record of this team. Null: it has none that can be verified. */
+  run?: KnownTeamRun;
   progress?: TeamProgress;
-  reportProgress(value: TeamProgress | undefined): void;
   models?: readonly { key: string; label: string }[];
   composer: MutableRefObject<TeamComposer | null>;
   insert: TeamComposer;

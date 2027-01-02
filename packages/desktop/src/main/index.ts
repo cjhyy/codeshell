@@ -640,9 +640,14 @@ async function createWindow(): Promise<BrowserWindow> {
 
     bridge.setHostActionHandler(
       "session.backgroundRun",
-      backgroundHostAction(admitRunThroughHost(desktopHost.callBusiness), (id) =>
-        externalBridge.foreignRunRefusal(id),
+      backgroundHostAction(
+        admitRunThroughHost(desktopHost.callBusiness),
+        (id) => externalBridge.foreignRunRefusal(id),
+        (sessionId, args) => desktopHost.callBusiness("session/teamWake", { sessionId, args }),
       ),
+    );
+    bridge.setHostActionHandler("session.workOrder", (sessionId, request) =>
+      desktopHost.callBusiness("session/workOrder", { sessionId, request }),
     );
     bridge.mobileOutput.setMobileSink((output, viewers) => {
       if (output.type === "raw") {

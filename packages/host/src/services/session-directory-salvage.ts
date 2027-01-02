@@ -41,9 +41,7 @@ export function salvageLedger(
   to: StorageDatabase,
   recoverPermission: (id: string) => string,
 ): { hostId?: string; lost: string[] } {
-  copyFileSync(damaged, copy);
-  repairFirstPage(copy);
-  const from = open(copy);
+  const from = openReadable(open, damaged, copy);
   try {
     let hostId: string | undefined;
     try {
@@ -60,6 +58,10 @@ export function salvageLedger(
     const drafts = ["mobile_session_drafts", "draft_creations", "desktop_draft_proofs"];
     if (["session_inputs", ...drafts].some((name) => lost.includes(name)))
       for (const name of drafts) to.run(`DELETE FROM ${name}`);
+    // A round that misses an order would let a lead send the same work again.
+    const teams = ["team_runs", "team_run_members", "work_orders"];
+    if (teams.some((name) => lost.includes(name)))
+      for (const name of teams) to.run(`DELETE FROM ${name}`);
     dropUnusable(to);
     return { ...(hostId && UUID.test(hostId) && { hostId }), lost };
   } finally {
@@ -67,14 +69,37 @@ export function salvageLedger(
   }
 }
 
+/** A list of tables that is complete itself can still name a table whose page
+ * is gone. SQLite then reads none at all, so the list ends before that part. */
+function openReadable(
+  open: NonNullable<ReturnType<typeof sqliteDriver>>,
+  damaged: string,
+  copy: string,
+): StorageDatabase {
+  for (let cut = 0; ; cut++) {
+    copyFileSync(damaged, copy);
+    const more = repairFirstPage(copy, cut);
+    const from = open(copy);
+    try {
+      from.get("SELECT 1 FROM sqlite_master");
+      return from;
+    } catch {
+      if (!more) return from;
+      from.close();
+    }
+  }
+}
+
 const PAGE = 4096;
 /** The first page says how the file is laid out and where its tables are,
- * nothing about their rows. SQLite reads no table at all while it is wrong. */
-function repairFirstPage(copy: string) {
+ * nothing about their rows. SQLite reads no table at all while it is wrong.
+ * `cut` more parts are taken off the list; false once only one is left. */
+function repairFirstPage(copy: string, cut: number): boolean {
   const fd = openSync(copy, "r+");
   try {
     const page = Buffer.alloc(PAGE);
-    if (readSync(fd, page, 0, PAGE, 0) < PAGE) return;
+    if (readSync(fd, page, 0, PAGE, 0) < PAGE) return false;
+    let parts = 1;
     // The payload fractions are the same in every database.
     if (page.readUIntBE(21, 3) !== 0x402020) {
       page.fill(0, 0, 100);
@@ -101,13 +126,17 @@ function repairFirstPage(copy: string) {
         const at = page.readUInt16BE(112 + 2 * cell);
         pages.push(at > PAGE - 4 ? 0 : page.readUInt32BE(at));
       }
-      const gone = [...pages, page.readUInt32BE(108)].findIndex((child) => !listed(child));
-      if (gone > 0) {
-        page.writeUInt16BE(gone - 1, 103);
-        page.writeUInt32BE(pages[gone - 1], 108);
+      const all = [...pages, page.readUInt32BE(108)];
+      const gone = all.findIndex((child) => !listed(child));
+      const whole = gone < 0 ? all.length : gone;
+      parts = Math.max(whole - cut, Math.min(whole, 1));
+      if (parts > 0 && parts < all.length) {
+        page.writeUInt16BE(parts - 1, 103);
+        page.writeUInt32BE(pages[parts - 1]!, 108);
       }
     }
     writeSync(fd, page, 0, PAGE, 0);
+    return parts > 1;
   } finally {
     closeSync(fd);
   }
@@ -136,10 +165,11 @@ function copyRows(
     let past: number | undefined;
     for (let limit = 256; ; ) {
       const rest = past === undefined ? "" : ` AND rowid ${order === "ASC" ? ">" : "<"} ${past}`;
-      let rows: ({ position: number } & Record<string, SqlValue>)[];
+      // The name is one that no table has as a column.
+      let rows: ({ salvage_rowid: number } & Record<string, SqlValue>)[];
       try {
         rows = from.all(
-          `SELECT rowid AS position,${names} FROM ${table} WHERE ${typed}${rest} ORDER BY rowid ${order} LIMIT ${limit}`,
+          `SELECT rowid AS salvage_rowid,${names} FROM ${table} WHERE ${typed}${rest} ORDER BY rowid ${order} LIMIT ${limit}`,
         );
       } catch {
         if (limit === 1) return false;
@@ -147,10 +177,10 @@ function copyRows(
         continue;
       }
       let end = past;
-      for (const { position, ...row } of rows) {
+      for (const { salvage_rowid, ...row } of rows) {
         if (settings) salvageSettings(row, recoverPermission);
         to.run(insert, Object.values(row));
-        end = position;
+        end = salvage_rowid;
       }
       if (rows.length < limit) return true;
       // Rows can be out of order on a damaged page. Never read the same ones again.

@@ -12,6 +12,8 @@ import {
   type BotTemplate,
   type SessionDirectoryEntry,
 } from "@cjhyy/code-shell-core/session-v2";
+import type { KnownTeamRun, TeamScope } from "../session/client.js";
+import { teamRunLine } from "./teamWords.js";
 
 export type BotPerson = { name: string; label: string; tone?: number };
 export type BotTask = BotPerson & {
@@ -34,6 +36,8 @@ export type BotChat = {
     leadSessionId: string;
     roster: { sessionId: string; profileName: string; label: string }[];
   };
+  /** The Host's record of the open group. Null: none that can be verified. */
+  run?: KnownTeamRun;
   description?: string;
   row?: SessionDirectoryEntry;
   history: SessionDirectoryEntry[];
@@ -54,7 +58,18 @@ export type BotChat = {
 
 /** Only presentation data for already held messages. No directory rows,
  * drafts, member controls or implicit permission to open a conversation. */
-export type BotTranscript = Pick<BotChat, "people" | "receipts" | "activityHidden">;
+export type BotTranscript = Pick<BotChat, "people" | "receipts" | "run" | "activityHidden">;
+
+/** What places the team's cards in this transcript. A member that has no
+ * Session here yet is only named by the public roster. */
+export function botTeam(
+  chat?: Pick<BotTranscript, "people" | "receipts" | "run">,
+): TeamScope | undefined {
+  if (!chat?.receipts) return;
+  const { leadSessionId, roster } = chat.receipts;
+  const people = chat.people.map(({ name, label }) => ({ profileName: name, label }));
+  return { leadSessionId, roster: [...roster, ...people], run: chat.run };
+}
 export type BotFilter = "all" | "direct" | "group";
 export type BotDraft = {
   sessionId: string;
@@ -222,7 +237,8 @@ export function groupInfo(
               : t("查看记录", "View history");
     return [{ person, label, row, status, waiting: !!botPending(row) }];
   });
-  return { members, steps, tasks };
+  const finished = (chat.run && chat.run.steps?.finished) || 0;
+  return { members, steps, tasks, finished, progress: teamRunLine(chat.run, chat.steps, t) };
 }
 
 /** A template is usable only while the exact reviewed version exists. */

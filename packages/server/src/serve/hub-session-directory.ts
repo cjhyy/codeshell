@@ -94,6 +94,7 @@ export function hubDirectory(options: Options) {
     reconciled,
     /** After state.json commits: prove those Sessions so lists follow. */
     refresh: (ids: string[]) => service.refresh(ids),
+    follow: service.follow.bind(service),
     onRestore: service.onRestore.bind(service),
     heads: () => service.dispatchHeads(),
     queue: async (

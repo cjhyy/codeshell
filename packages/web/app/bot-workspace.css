@@ -1004,6 +1004,10 @@ button.bc-note {
   border-radius: 5px;
   font-size: 11px;
 }
+.bc-steps li[data-done] span {
+  color: var(--surface);
+  background: var(--bc-green);
+}
 .bc-steps {
   margin: 0 0 12px;
   padding: 0;

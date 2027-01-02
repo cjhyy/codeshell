@@ -51,7 +51,7 @@ export function BackgroundTasks({ state }: { state: SessionState }) {
   const anchor = useAnchoredLayoutChange();
   // A completed team reply has its own expandable row on the lead's turn.
   // Keep live work, unrecognized receipts and all other background tasks.
-  const items = backgroundTasks(state).filter((item) => !teamEntries?.get(item)?.report);
+  const items = backgroundTasks(state).filter((item) => teamEntries?.get(item)?.kind !== "report");
   const unlisted = active() ? unlistedTasks(state, items) : [];
   if (!items.length && !unlisted.length) return null;
   const extra = unlisted.reduce((sum, { count }) => sum + count, 0);

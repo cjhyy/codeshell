@@ -8,6 +8,7 @@ import {
   type PetLongTaskWorker,
 } from "./pet-long-task-coordinator.js";
 import { PetLongTaskStore } from "./pet-long-task-store.js";
+import { PetWorkOrders, type PetWorkOrderPort } from "./pet-work-orders.js";
 import type { MimiTaskCommand } from "./mimi-tasks-contract.js";
 import { dlog } from "./log.js";
 import { type BusinessGrant, type MimiPrivatePeer, type MimiPrivatePeers, type PrivatePort } from "./host-contracts.js";
@@ -20,6 +21,7 @@ export class HostedMimiTasks {
   }>();
   private readonly store: PetLongTaskStore;
   private readonly coordinator: PetLongTaskCoordinator;
+  private readonly orders?: PetWorkOrders;
   private peer?: MimiPrivatePeer;
   private notified = false;
   private startup?: Promise<void>;
@@ -31,7 +33,13 @@ export class HostedMimiTasks {
     externalWork?: PetLongTaskCoordinatorOptions["externalWork"],
     onChanged?: () => void,
     onResultUpdated?: PetLongTaskCoordinatorOptions["onResultUpdated"],
+    /** The Host's work-order record. Without one, delegations run unrecorded. */
+    workOrders?: PetWorkOrderPort,
   ) {
+    const onBackgroundError = (operation: string, error: unknown) =>
+      dlog("main", `pet.longTask.${operation}.failed`, { error: String(error) });
+    this.orders =
+      workOrders && new PetWorkOrders(workOrders, (error) => onBackgroundError("workOrder", error));
     this.store = new PetLongTaskStore(
       join(directory, "long-tasks.json"),
       Date.now,
@@ -41,6 +49,7 @@ export class HostedMimiTasks {
         renameSync(from, to);
         if (admission) admission.committed = true;
       },
+      (...change) => this.orders?.follow(...change),
     );
     this.store.subscribe(() => {
       onChanged?.();
@@ -54,28 +63,29 @@ export class HostedMimiTasks {
       ): NonNullable<PetLongTaskCoordinatorOptions["onTaskClosed"]> =>
       (task) =>
         this.native<void>(name, task, true);
+    const launcher: PetLongTaskCoordinatorOptions["launcher"] = {
+      resolveTarget: (input) => this.native("resolveTarget", input),
+      start: async (input) => {
+        try {
+          return await this.native<
+            import("./pet-work-delegation-host.js").PetWorkDelegationLaunch
+          >("launch", input, true);
+        } catch (error) {
+          if (!peers.replyLost(error)) throw error;
+          // Main may have handed the input to the worker before losing the port.
+          return {
+            sessionId: input.targetSessionId ?? petDelegationSessionId(input.clientMessageId),
+            cwd: input.workspacePath ?? "",
+            uncertain: true,
+          };
+        }
+      },
+    };
     this.coordinator = new PetLongTaskCoordinator({
       store: this.store,
       projection,
       externalWork,
-      launcher: {
-        resolveTarget: (input) => this.native("resolveTarget", input),
-        start: async (input) => {
-          try {
-            return await this.native<
-              import("./pet-work-delegation-host.js").PetWorkDelegationLaunch
-            >("launch", input, true);
-          } catch (error) {
-            if (!peers.replyLost(error)) throw error;
-            // Main may have handed the input to the worker before losing the port.
-            return {
-              sessionId: input.targetSessionId ?? petDelegationSessionId(input.clientMessageId),
-              cwd: input.workspacePath ?? "",
-              uncertain: true,
-            };
-          }
-        },
-      },
+      launcher: this.orders?.recording(launcher) ?? launcher,
       worker: {
         hasLiveWorker: (id) => this.native<boolean>("liveWorker", id),
         requestWorker: (...args) =>
@@ -90,8 +100,7 @@ export class HostedMimiTasks {
       onTaskInterrupted: callback("interrupted"),
       onTaskWorkMemory: callback("workMemory"),
       ...(onResultUpdated && { onResultUpdated }),
-      onBackgroundError: (operation, error) =>
-        dlog("main", `pet.longTask.${operation}.failed`, { error: String(error) }),
+      onBackgroundError,
     });
   }
   private admission() {
@@ -165,6 +174,7 @@ export class HostedMimiTasks {
           throw error;
         });
         await this.startup;
+        this.orders?.recover(() => this.store.getSnapshot().tasks);
         return;
       }
       if (!this.startup) throw Error("Mimi tasks not initialized");
@@ -203,5 +213,6 @@ export class HostedMimiTasks {
     this.peer?.close();
     this.peer = undefined;
     await this.store.flush();
+    await this.orders?.flush();
   }
 }

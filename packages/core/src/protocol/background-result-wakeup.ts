@@ -13,6 +13,9 @@ import {
 import type { ApprovalRouter } from "../tool-system/permission.js";
 import type { ChatSession, TurnOpts } from "./chat-session.js";
 import type { ChatSessionManager } from "./chat-session-manager.js";
+import { deliveredReports } from "../session/work-order-dispatch.js";
+import type { TeamWake, WorkOrderReport } from "../session/work-order.js";
+import { repliedTeamWake } from "./work-order-host.js";
 import type { WorkspaceContext } from "../workspace/workspace-context.js";
 import {
   BackgroundContinuationController,
@@ -31,12 +34,16 @@ export interface BackgroundRunAdmission {
   permissionMode: PermissionMode;
   model?: string;
   effort?: string;
+  /** Only for a team lead whose current round got a result. */
+  team?: TeamWake;
 }
 
-/** Asks the Host for that decision. `run` is the permission of the turn this one goes on from. */
+/** Asks the Host for that decision. `run` is the permission of the turn this one goes on from,
+ * `received` the member results it hands to a team lead. */
 export type AdmitBackgroundRun = (
   session: ChatSession,
   run: PermissionMode,
+  received?: WorkOrderReport[],
 ) => Promise<BackgroundRunAdmission>;
 
 /** The Host's reply as such a decision. It may narrow `run`, never widen it. */
@@ -53,7 +60,8 @@ export function backgroundRunAdmission(
     (effort !== undefined && typeof effort !== "string")
   )
     throw Error("Background turn refused");
-  return { permissionMode, model, effort };
+  const team = repliedTeamWake(reply);
+  return { permissionMode, model, effort, ...(team && { team }) };
 }
 
 export function admittedTurnOpts({
@@ -297,6 +305,7 @@ export async function wakeSessionForBackgroundResults({
   // A woken turn may itself wait again. Re-parking while delivering a parked
   // result is chained and bounded by the ledger, so it cannot loop forever.
   const parkOrigin = parkClaim?.origin ?? delivery.origin ?? `background-wake:${randomUUID()}`;
+  const received = deliveredReports(sessionId, delivery);
   let dispatchStarted = false;
   try {
     let admitted: BackgroundRunAdmission | undefined;
@@ -305,6 +314,7 @@ export async function wakeSessionForBackgroundResults({
         admitted = await admitBackground(
           session,
           parkClaim?.permissionMode ?? lastRunPermission(session, sessionId),
+          received,
         );
       } catch {
         logger.warn("bg_wakeup.admission_refused", { sessionId });
@@ -314,10 +324,28 @@ export async function wakeSessionForBackgroundResults({
     // The Host round trip can race Stop, eviction or an intervening user turn.
     if (admitBackground && !continuation.canContinue()) return false;
     delivery.assertCurrent();
+    // The Host only judged the members' replies. Any other result wakes as usual.
+    if (admitted?.team?.wait && received.length === delivery.results.length) {
+      const held = new Set(delivery.ids);
+      delivery.finish();
+      // A result that arrived meanwhile found this wake in flight. Look again
+      // once it is over, or the last reply of the step would wake nobody.
+      setImmediate(() => {
+        const rows = notificationMailbox.getSnapshot(sessionId);
+        if (
+          rows.some(
+            (row) => row.kind === "result" && row.delivery === "idle-drain" && !held.has(row.id),
+          )
+        )
+          wakeRemaining?.();
+      });
+      return false;
+    }
     const result = await session.enqueueTurn(task, {
       injected: true,
       ...(parkClaim && { permissionMode: parkClaim.permissionMode }),
       ...(admitted && admittedTurnOpts(admitted)),
+      ...(admitted?.team && { teamWake: admitted.team }),
       trigger: "background_wake",
       ...(delivery.ids.length && { backgroundDelivery: delivery }),
       backgroundParkOrigin: parkOrigin,

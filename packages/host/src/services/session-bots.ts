@@ -124,7 +124,8 @@ export type BotParticipants = {
   teamId: string;
   group: BotGroup;
   sessionId: string;
-  peers: { id: string; available: boolean }[];
+  /** `starting`: launched, but not registered yet, so it cannot be selected. */
+  peers: { id: string; available: boolean; starting?: true }[];
 };
 
 export class BotSelectionError extends Error {}
@@ -141,6 +142,14 @@ function profileFor(name: string) {
     // Do not put the Host's path or profile contents into a remote receipt.
   }
   return noLongerAvailable();
+}
+
+export function botProfileExists(name: string): boolean {
+  try {
+    return !!profileFor(name);
+  } catch {
+    return false;
+  }
 }
 
 export function botRecipients(

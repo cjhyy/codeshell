@@ -542,3 +542,66 @@ test("withdrawal during Host admission releases a mixed claim and schedules only
   expect(f.runs[0]!.task).toContain("Facts already collected");
   expect(f.runs[0]!.task).not.toContain("never inject this");
 });
+
+const teamReply = (id: string) => ({
+  kind: "result" as const,
+  from: { sessionId: id, agentId: id, authority: "agent" as const },
+  to: { sessionId: "source", authority: "system" as const },
+  correlationId: "order-" + id,
+  delivery: "idle-drain" as const,
+  payload: {
+    workId: "order-" + id,
+    workKind: "agent" as const,
+    status: "completed" as const,
+    description: id,
+    finalText: id + " is done",
+    enqueuedAt: 1,
+  },
+});
+const waiting = {
+  progress: { blocked: false, finished: 0, total: 1, unassigned: 0, pending: ["order-b"] },
+  targets: [],
+  wait: true as const,
+};
+
+test("a wake the Host holds back keeps its reply, and a reply that arrived meanwhile wakes again", async () => {
+  const f = await fixture();
+  f.notificationMailbox.drainAll("source");
+  f.notificationMailbox.enqueue(teamReply("a") as never);
+  let again = 0;
+  let late = false;
+  const opts = {
+    ...f.options,
+    resolveWorkspace: async () => ({}),
+    wakeRemaining: () => void again++,
+    admitBackground: async (_session: unknown, _run: unknown, received?: unknown[]) => {
+      expect(received).toHaveLength(1);
+      if (late) f.notificationMailbox.enqueue(teamReply("b") as never);
+      return { permissionMode: "default" as const, team: waiting };
+    },
+  };
+  expect(await wakeSessionForBackgroundResults(opts)).toBe(false);
+  await new Promise((done) => setImmediate(done));
+  expect(again).toBe(0);
+  expect(f.runs).toHaveLength(0);
+  expect(f.notificationMailbox.getSnapshot("source")).toHaveLength(1);
+  late = true;
+  expect(await wakeSessionForBackgroundResults(opts)).toBe(false);
+  await new Promise((done) => setImmediate(done));
+  expect(again).toBe(1);
+  expect(f.notificationMailbox.getSnapshot("source")).toHaveLength(2);
+});
+
+test("a team reply beside any other result wakes at once", async () => {
+  const f = await fixture();
+  f.notificationMailbox.enqueue(teamReply("a") as never);
+  expect(
+    await wakeSessionForBackgroundResults({
+      ...f.options,
+      resolveWorkspace: async () => ({}),
+      admitBackground: async () => ({ permissionMode: "default", team: waiting }),
+    }),
+  ).toBe(true);
+  expect(f.runs[0]!.task).toContain("a is done");
+  expect(f.runs[0]!.task).toContain("Facts already collected");
+});

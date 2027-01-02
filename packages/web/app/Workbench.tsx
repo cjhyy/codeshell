@@ -43,11 +43,7 @@ import { hubSessionRows, type HubSessionRow } from "./hub-session/rows.js";
 import type { ChatItem } from "../src/lib/streamReducer.js";
 import { TurnQueueList } from "./TurnQueueList.js";
 import { ProjectSessionNavigation } from "./ProjectSessionNavigation.js";
-import {
-  ConnectionBanner,
-  useComposerFileTransfer,
-  useComposerHistory,
-} from "./composer-input.js";
+import { ConnectionBanner, useComposerFileTransfer, useComposerHistory } from "./composer-input.js";
 import type { SessionSummary } from "./protocol.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
 import { ThemeToggle } from "./ThemeToggle.js";
@@ -66,14 +62,8 @@ import { WebSessionBrowser, ConversationOutline } from "./WebSessionBrowser.js";
 import "./web-workspace.css";
 import "./cloud-workspace.css";
 import "./workspace-tools.css";
-import {
-  BotList,
-  BotModeSwitch,
-  BotTaskBar,
-  BotTitle,
-  BotGreeting,
-} from "./BotWorkspace.js";
-import { botWaiting, relayMember } from "../src/lib/botChats.js";
+import { BotList, BotModeSwitch, BotTaskBar, BotTitle, BotGreeting } from "./BotWorkspace.js";
+import { botTeam, botWaiting, relayMember } from "../src/lib/botChats.js";
 import "./bot-workspace.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
@@ -135,8 +125,11 @@ export function Workbench({
   const botChat = botMode && bots.current;
   const chooseBot = botMode && !botChat && !bots.awaiting;
   const feed = controller.sessionFeed;
-  const receipts = bots?.transcript?.receipts;
-  const feedRows = React.useMemo(() => feed && hubSessionRows(feed, receipts), [feed, receipts]);
+  const { receipts, run, people } = bots?.transcript ?? {};
+  const feedRows = React.useMemo(
+    () => feed && hubSessionRows(feed, botTeam(bots?.transcript)),
+    [feed, receipts, run, people],
+  );
   const composerHistory = useComposerHistory(
     JSON.stringify([controller.workspaceKey, activeId]),
     controller.loading
@@ -705,7 +698,9 @@ export function Workbench({
       if (operation === bindingOperation.current) setBindingPending("");
     }
   };
-  const approvals = controller.approvals.filter((a) => !a.sessionId || a.sessionId === activeId || relayMember(bots?.current, a.sessionId));
+  const approvals = controller.approvals.filter(
+    (a) => !a.sessionId || a.sessionId === activeId || relayMember(bots?.current, a.sessionId),
+  );
   const blockingApprovals = approvals.filter((approval) => !approval.asynchronous);
   const waitingMembers = botChat ? botWaiting(botChat) : [];
   const otherApprovals = controller.approvals.filter(

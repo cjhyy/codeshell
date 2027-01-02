@@ -129,6 +129,7 @@ describe("Engine SendMessageToSession wiring", () => {
       signal: expect.any(AbortSignal),
       target: catalog[1],
       message: "  Read docs/prd.md and design the UI.  ",
+      toolCallId: "send-ui-work",
       catalog,
     });
   }, 15_000);

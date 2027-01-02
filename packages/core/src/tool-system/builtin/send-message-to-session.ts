@@ -85,6 +85,7 @@ export async function sendMessageToSessionTool(
     const target = await service.send({
       targetSessionId,
       message,
+      ...(ctx?.toolCallId ? { toolCallId: ctx.toolCallId } : {}),
       ...(ctx?.signal ? { signal: ctx.signal } : {}),
     });
     const receipt = target.receipt;

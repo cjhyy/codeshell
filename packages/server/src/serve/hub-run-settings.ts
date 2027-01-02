@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { WorkerBridgeCore } from "../worker-bridge-core.js";
 import { SettingsManager } from "@cjhyy/code-shell-core";
-import { isPermissionMode, newSessionPermission } from "@cjhyy/code-shell-core/session-v2";
+import {
+  isPermissionMode,
+  newSessionPermission,
+  WORK_ORDER_ACTION,
+} from "@cjhyy/code-shell-core/session-v2";
 import { classifyHostRequest } from "@cjhyy/code-shell-host";
 import {
   admitRunSettings,
@@ -13,6 +17,7 @@ import {
   type SessionSettingDefaults,
   type SessionV2Directory,
   type SettingDefaultsLayer,
+  type TeamWorkOrders,
 } from "@cjhyy/code-shell-host/session-v2";
 
 type Raw = Record<string, unknown>;
@@ -148,7 +153,8 @@ export type HubHostRun = (
 };
 
 /**
- * Answer the worker when it asks what a turn that no client sent runs with.
+ * Answer the worker when it asks what a turn that no client sent runs with, or
+ * whether a team lead may dispatch.
  * False for any other message. A refused turn does not run, and its Session is
  * told why; the results it was to deliver stay for the next one.
  */
@@ -156,48 +162,57 @@ export function answerHubBackground(
   bridge: Pick<WorkerBridgeCore, "request">,
   message: unknown,
   hostRun: HubHostRun,
+  teams?: Pick<TeamWorkOrders, "decide" | "wake">,
 ): boolean {
   const approval = classifyHostRequest(message, "")?.approval;
   const { toolName, args } = approval?.request ?? {};
   if (
     !approval ||
     toolName !== "__host_action__" ||
-    args?.action !== "session.backgroundRun" ||
+    (args?.action !== "session.backgroundRun" && (!teams || args?.action !== WORK_ORDER_ACTION)) ||
     // Its settings are its main chat's, which this request does not name.
     isHostQuickChatId(approval.sessionId)
   )
     return false;
   const { sessionId, requestId, connectionId, generation } = approval;
-  const mode = (args.args as Raw | undefined)?.permissionMode;
-  let answer: unknown;
+  const reply = (answer: object) =>
+    void bridge
+      .request(
+        "agent/approve",
+        {
+          sessionId,
+          requestId,
+          connectionId,
+          generation,
+          decision: { approved: true, answer: JSON.stringify(answer) },
+        },
+        {
+          id: "background-" + randomUUID(),
+          consume: true,
+          settleOnExit: true,
+          failFast: true,
+          timeoutMs: 5000,
+          meta: { origin: "host", producer: "hub-background" },
+        },
+      )
+      .catch(() => {});
+  if (args.action === WORK_ORDER_ACTION) {
+    void teams!.decide(sessionId, args.args).then(reply);
+    return true;
+  }
+  const { permissionMode: mode, received } = (args.args ?? {}) as Raw;
   try {
     if (mode !== undefined && !isPermissionMode(mode)) throw Error("Invalid permission");
     const prepared = hostRun(sessionId, mode, true);
     prepared.assertCurrent();
     const { permissionMode, model, effort } = prepared.admission;
-    answer = { ok: true, permissionMode, model, effort };
+    const answer = { ok: true, permissionMode, model, effort };
+    // A lead also learns what its team's record says about the results it is about to read.
+    if (received && teams)
+      void teams.wake(sessionId, { received }).then((team) => reply({ ...answer, ...team }));
+    else reply(answer);
   } catch (error) {
-    answer = { ok: false, error: error instanceof Error ? error.message : String(error) };
+    reply({ ok: false, error: error instanceof Error ? error.message : String(error) });
   }
-  void bridge
-    .request(
-      "agent/approve",
-      {
-        sessionId,
-        requestId,
-        connectionId,
-        generation,
-        decision: { approved: true, answer: JSON.stringify(answer) },
-      },
-      {
-        id: "background-" + randomUUID(),
-        consume: true,
-        settleOnExit: true,
-        failFast: true,
-        timeoutMs: 5000,
-        meta: { origin: "host", producer: "hub-background" },
-      },
-    )
-    .catch(() => {});
   return true;
 }

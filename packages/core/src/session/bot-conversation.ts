@@ -6,6 +6,7 @@ import {
   DIGITAL_HUMAN_TEAM_NAME_LIMIT,
   TEAM_WORKFLOW_STEP_LIMIT,
 } from "./digital-human-team.js";
+import { teamMemberStates, teamPhases, workOrderReasons, workOrderStatuses } from "./work-order.js";
 
 const profile = z.string().regex(DIGITAL_HUMAN_ID_RE);
 const label = z.string().trim().min(1).max(120);
@@ -88,6 +89,47 @@ export const botInput = z.union([
 ]);
 export type BotInput = z.infer<typeof botInput>;
 
+export const teamRunPageSize = 200;
+const orderId = z.string().min(1).max(256);
+const count = z.number().int().min(0);
+const member = z.strictObject({
+  profileName: profile,
+  /** `unavailable`: this reader may not see the member, so nothing else is said about it. */
+  state: z.enum([...teamMemberStates, "unavailable"]),
+});
+const order = z.strictObject({
+  messageId: orderId,
+  /** The dispatch in the lead's own history: that turn's item with the tool call's id. */
+  turnId: orderId.optional(),
+  toolCallId: orderId.optional(),
+  /** Absent when the lead named a Session outside its team. */
+  member: profile.optional(),
+  round: count,
+  /** Counted from 0. */
+  step: count.optional(),
+  status: z.enum(workOrderStatuses),
+  reason: z.enum(workOrderReasons).optional(),
+  createdAt: count,
+  startedAt: count.optional(),
+  finishedAt: count.optional(),
+  /** When the lead received the result. */
+  reportedAt: count.optional(),
+});
+/** The Host's record of a team, under the same public rule as `botGroup`.
+ * Members follow the roster without the lead. Orders are newest first, so the
+ * current round comes before older ones, and leave out members the reader may
+ * not see. `before` continues with older orders. */
+export const teamRunView = z.strictObject({
+  version: count,
+  round: count,
+  phase: z.enum(teamPhases),
+  steps: z.strictObject({ total: count, finished: count }).optional(),
+  members: z.array(member).max(DIGITAL_HUMAN_TEAM_MEMBER_MAX - 1),
+  orders: z.array(order).max(teamRunPageSize),
+  before: orderId.optional(),
+});
+export type TeamRunView = z.infer<typeof teamRunView>;
+
 export const botPageSize = 32;
 const offset = z.number().int().min(0).max(100_000);
 export function botDirectoryMethod(id: z.ZodString, sessionId: z.ZodString) {
@@ -108,6 +150,12 @@ export function botDirectoryMethod(id: z.ZodString, sessionId: z.ZodString) {
         // pending cards without making that peer its selected Session.
         relayFor: z.strictObject({ teamId: id, sessionId }).optional(),
       }),
+      z.strictObject({
+        ...scope,
+        kind: z.literal("run"),
+        sessionId,
+        before: orderId.optional(),
+      }),
     ]),
     result: z.discriminatedUnion("kind", [
       z.strictObject({
@@ -125,6 +173,14 @@ export function botDirectoryMethod(id: z.ZodString, sessionId: z.ZodString) {
         teamId: z.string().min(1).max(128),
         group: botGroup.nullable(),
         unavailable: z.array(profile).max(DIGITAL_HUMAN_TEAM_MEMBER_MAX - 1),
+      }),
+      z.strictObject({
+        ...scope,
+        kind: z.literal("run"),
+        sessionId,
+        teamId: z.string().min(1).max(128),
+        /** null: no verifiable record, as for a team from before it existed. */
+        run: teamRunView.nullable(),
       }),
     ]),
   };
