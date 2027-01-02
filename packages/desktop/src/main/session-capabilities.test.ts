@@ -49,7 +49,11 @@ test("no runtime answers for an unknown key, and a bound one keeps only the basi
   expect(await readModelCapabilities({}, undefined)).toEqual({
     ...nativeSessionCapabilities(),
     append: false,
-    goal: false,
+    // Its Goal owner proves the tools before every operation.
+    goal: true,
+    quickChat: false,
+    effort: false,
+    compact: false,
   });
   expect(boundCapabilities(externalSessionCapabilities(codex), false).goal).toBe(false);
 });
