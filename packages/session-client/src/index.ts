@@ -165,6 +165,10 @@ export class SessionClient {
   get current(): SessionView | undefined {
     return this.selected ? this.sessions.get(this.selected) : undefined;
   }
+  /** Every Session with a live view: the selected one and those shown beside it. */
+  get watched(): Iterable<SessionView> {
+    return this.sessions.values();
+  }
   /** Opaque identity for local UI state. Survives transport loss, never
    * a new Host, access binding or explicit unbind. It grants no access. */
   get authorityEpoch(): symbol {
@@ -1115,16 +1119,25 @@ export class SessionClient {
   }
   /** The Session's row as the Host has it now, past anything still on its way here. */
   async readRow(sessionId: string): Promise<SessionDirectoryEntry> {
+    return (await this.readOpened(sessionId, 1)).session;
+  }
+  /** The Session's newest turns as the Host has them now, in order and without items.
+   * Shows how a run ended that no view or event reported here. */
+  async readNewestTurns(sessionId: string): Promise<SessionTurn[]> {
+    return (await this.readOpened(sessionId, 20)).turns.reverse();
+  }
+  private async readOpened(sessionId: string, turns: number) {
     const c = this.connection();
     check(!this.isRevoked(sessionId));
-    const { session } = await readSessionRow(c, sessionId);
+    const opened = await readSessionRow(c, sessionId, turns);
+    const { session } = opened;
     check(
       c === this.link &&
         !this.isRevoked(sessionId) &&
         session.hostId === c.hostId &&
         session.sessionId === sessionId,
     );
-    return session;
+    return opened;
   }
   updateSettings(
     p: SessionV3Params<"session-v2/sessions/updateSettings">,

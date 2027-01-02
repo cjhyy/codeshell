@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|namesakes|question|approval|cancel|queued|queued-mention] [repeat|restart|bot|lead|paired|paired-question|paired-lead|paired-approval|paired-reject]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|namesakes|question|approval|cancel|queued|queued-mention|private-first] [repeat|restart|bot|lead|paired|paired-question|paired-lead|paired-approval|paired-reject]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -28,6 +28,7 @@ const isolated = await makeIsolatedElectronHome("codeshell-team-flow-");
 const project = join(isolated.home, "release");
 const scenario = process.argv[3] ?? "sequential";
 if (process.argv[4] === "restart") assert(["parallel", "quick"].includes(scenario));
+const invitation = scenario === "invite" || scenario === "decline";
 const parallel = scenario === "parallel";
 const revision = scenario === "revision";
 const early = scenario === "early";
@@ -35,7 +36,16 @@ const rejectApproval = process.argv[4] === "paired-reject";
 const pairedLead = rejectApproval || ["paired-lead", "paired-approval"].includes(process.argv[4]);
 const pairedQuestion = ["paired-question", "paired-lead"].includes(process.argv[4]);
 const question = scenario === "question" || pairedQuestion;
-const approval = rejectApproval || scenario === "approval" || process.argv[4] === "paired-approval";
+// The user opens a member privately before the lead ever gives it an order.
+const privateFirst = scenario === "private-first";
+if (privateFirst) assert(["bot", "lead"].includes(process.argv[4]));
+// Its own turn still waits for an approval when the lead's order arrives.
+const privateApproval = privateFirst && process.argv[4] === "lead";
+const approval =
+  rejectApproval ||
+  privateApproval ||
+  scenario === "approval" ||
+  process.argv[4] === "paired-approval";
 const cancel = scenario === "cancel";
 const queued = scenario === "queued";
 const paired = process.argv[4] === "paired" || pairedQuestion || pairedLead;
@@ -45,7 +55,8 @@ const namesakes = scenario === "namesakes";
 if (namesakes) assert.equal(process.argv[4], "bot");
 const queuedMention = scenario === "queued-mention";
 if (queuedMention) assert.equal(process.argv[4], "bot");
-const quick = scenario === "quick" || namesakes || queuedMention;
+const quick =
+  scenario === "quick" || namesakes || queuedMention || (privateFirst && !privateApproval);
 const privatePrompt = "用户输错验证码时，界面上如何提示？";
 const privateAnswer =
   "保留已填写的手机号，在验证码输入框下方提示「验证码不正确，请重新输入」。同时恢复提交按钮，方便用户重试。";
@@ -100,12 +111,19 @@ const directResult = "上一个版本只更新了颜色和图标。";
 const qaGate = Promise.withResolvers();
 const assignments = team.workflow.flatMap((step) => step.members);
 if (targeted) delete team.workflow;
+if (invitation) {
+  assert(leadOnly);
+  delete team.workflow;
+  // Installed, but deliberately absent from the launch roster.
+  roles.audit = "合规复核员";
+}
 const scopedReply = "前端已反馈按钮问题，本轮点名已完成。";
 const secondGoal = "现在请按需安排一次独立复测。";
 const scopeQuestion = "这轮要一起检查弱网重试吗？";
 const scopeAnswer = "先检查验证码输入错误的情况。";
 const marker = "registration-check-accepted.txt";
 const approvedCommand = "touch " + marker;
+const privateMarker = "previous-version-summary.txt";
 const timeline = [];
 const fixtureStart = Date.now();
 const rendererErrors = [];
@@ -164,7 +182,8 @@ async function seed() {
 function scriptResponse(body) {
   if (!body.stream || !body.tools?.length) return { text: "注册体验" };
   const messages = JSON.stringify(body.messages);
-  const role = Object.keys(roles).find((id) => messages.includes("role-fixture-" + id));
+  // A later handoff can quote a different role's name.
+  const role = messages.match(/role-fixture-([a-z]+)/)?.[1];
   const event = {
     ms: Date.now() - fixtureStart,
     role,
@@ -174,6 +193,24 @@ function scriptResponse(body) {
     qa: messages.includes(qaReport),
   };
   timeline.push(event);
+  if (invitation) {
+    const step = timeline.filter((e) => e.role === role).length;
+    const tool = (toolName, args) => ({ toolCall: { id: role + step, toolName, args } });
+    const control = (args) => tool("CallTool", { name: "TeamControl", args });
+    if (step === 1) return tool("ToolSearch", { query: "select:TeamControl" });
+    if (role === "audit") {
+      if (step === 2) return control({ action: "ask", message: "使用哪个验收编号？" });
+      return { text: messages.includes("T-65") ? "已复核 T-65" : "缺少答复" };
+    }
+    if (step === 2) return control({ action: "candidates" });
+    if (step === 3 && messages.includes("audit"))
+      return control({ action: "invite", profile: "audit", message: "复核验收编号" });
+    if (messages.includes("Invitation declined")) return { text: "已保留原团队" };
+    if (messages.includes("已复核 T-65")) return { text: "已收齐复核结果" };
+    const id = messages.match(/team-ask-[a-f0-9-]+\.session-message-[\w-]+/)?.[0];
+    if (id && step < 8) return control({ action: "reply", request_id: id, message: "用 T-65" });
+    return { text: "等待复核" };
+  }
   if (pairedLead && pairedQuestion && role === "lead" && event.web) {
     event.questionReceipt = messages.includes("User questions answered: 1, unanswered: 0");
     event.rawAnswer = messages.includes(scopeAnswer);
@@ -206,9 +243,21 @@ function scriptResponse(body) {
         afterChunk: (i) => (i === 0 ? directGate.promise : undefined),
       };
     }
+    const response = (id) => body.messages.find((m) => m.role === "tool" && m.tool_call_id === id);
+    if (privateApproval && !event.assigned) {
+      event.direct = true;
+      if (response("private-call")) return { text: directResult };
+      const command = "touch " + privateMarker;
+      return {
+        toolCall: discoveredFixtureCall(
+          body.tools.map((tool) => tool.function.name),
+          response("private-tools"),
+          { id: "private-call", toolName: "Bash", args: { command } },
+          "private-tools",
+        ),
+      };
+    }
     if (question || approval) {
-      const response = (id) =>
-        body.messages.find((m) => m.role === "tool" && m.tool_call_id === id);
       if (!response("scope-question"))
         return {
           toolCall: discoveredFixtureCall(
@@ -235,6 +284,10 @@ function scriptResponse(body) {
       textChunks: ["正在检查提交按钮。", webReport],
       afterChunk: (i) => (i === 0 ? gate.promise : undefined),
     };
+  }
+  if (privateFirst && role === "qa" && !messages.includes(qaTask)) {
+    event.direct = true;
+    return { text: directResult };
   }
   if (role === "qa") {
     event.handoff = messages.includes("【交接背景】") && messages.includes(webReport);
@@ -539,13 +592,15 @@ async function checkTargeted({ group, composer, fixture }) {
   await win.keyboard.press("Escape");
   await picker.waitFor({ state: "hidden" });
   assert.equal(await composer.inputValue(), "");
+  if (privateFirst) await openMemberFirst(group);
   // A new, untargeted user input can use the original authorized team.
   await group.getByRole("button", { name: /^(发送|Send)$/ }).waitFor();
   await composer.fill(secondGoal);
   await composer.press("Enter");
   await group.getByText(decision).first().waitFor({ timeout: 45_000 });
+  assert.equal(await group.getByText(/已拒绝，未执行/).count(), 0);
   assert.deepEqual(
-    timeline.filter((e) => e.role !== "lead").map((e) => [e.role, e.assigned]),
+    timeline.filter((e) => e.role !== "lead" && !e.direct).map((e) => [e.role, e.assigned]),
     [
       ["web", true],
       ["qa", true],
@@ -554,6 +609,8 @@ async function checkTargeted({ group, composer, fixture }) {
   assert.equal(await group.locator('[data-team-exchange="reply"]').count(), 2);
   await group.locator('[data-team-progress="1/1"]').waitFor();
   await shot("followup");
+  // A member opened before shows its new reply as unread, not as idle.
+  if (privateFirst) return;
   await group.locator("[data-team-members]").click();
   await win.locator('[data-team-member] [data-member-activity="idle"]').nth(2).waitFor();
   await win.locator('[data-team-lead-replied="true"]').waitFor();
@@ -638,6 +695,25 @@ async function answerMember({ group, composer, draft }) {
   await shot("resolved");
 }
 
+/** The lead's one order for this member was refused, so nothing ever bound it. */
+async function openMemberFirst(group) {
+  await group.locator("[data-team-members]").click();
+  await win
+    .locator("[data-team-member]")
+    .filter({ hasText: roles.qa })
+    .getByRole("button", { name: /打开.*单聊|Open direct chat/i })
+    .click();
+  const direct = win.locator('[data-team-conversation="private"]');
+  const box = direct.locator('[data-theme-surface="composer"] textarea:visible').first();
+  await box.fill(directRequest);
+  // Waits until the chat that just opened can send.
+  await direct.locator(".cs-bot-send").click();
+  await direct.getByText(directResult).first().waitFor({ timeout: 35_000 });
+  assert.equal(timeline.filter((e) => e.direct).length, 1);
+  await shot("private-first");
+  await direct.getByRole("button", { name: /返回群聊|Back to team chat/i }).click();
+}
+
 async function busyMember({ group, fixture }) {
   await group.locator("[data-team-members]").click();
   await win
@@ -655,7 +731,88 @@ async function busyMember({ group, fixture }) {
   await group.locator('[data-team-count="running"]').waitFor();
 }
 
+async function checkInvitation(group) {
+  const accept = scenario === "invite";
+  const card = group.locator("[data-question-request]");
+  await card
+    .getByText(accept ? "邀请并派单" : "不邀请", { exact: true })
+    .first()
+    .click({ timeout: 45000 });
+  await card
+    .getByText(/^(发送|Send)$/)
+    .first()
+    .click();
+  const answer = group
+    .getByText(accept ? "已收齐复核结果" : "已保留原团队", { exact: true })
+    .last();
+  await answer.waitFor({ timeout: 45000 });
+  assert.equal(
+    timeline.some((event) => event.role === "audit"),
+    accept,
+  );
+  assert.equal(await group.getByText("使用哪个验收编号？", { exact: true }).count(), 0);
+  assert.equal(await group.locator("[data-team-exchange]").count(), 0);
+  if (accept) {
+    await group.locator("[data-team-activity]").click();
+    const note = group.locator('[data-team-exchange="memberQuestion"]');
+    await note.waitFor();
+    assert((await note.innerText()).includes("使用哪个验收编号"));
+    await group.locator('[data-team-exchange="leadAnswer"]').waitFor();
+    await note.scrollIntoViewIfNeeded();
+    await shot("coordination");
+  }
+  await win.reload();
+  await answer.waitFor({ timeout: 25000 });
+  await group.locator("[data-team-members]").click();
+  const member = win.locator("[data-team-member]").filter({ hasText: roles.audit });
+  if (accept) await member.first().waitFor({ timeout: 9000 });
+  else assert.equal(await member.count(), 0);
+  await shot("roster");
+}
+
+const allowOnce = (scope) => scope.getByRole("button", { name: /^仅本次批准$|^Approve once$/ });
+
+/** The member's own turn asks first. The lead has no run yet, so nothing binds the member. */
+async function askPrivately(group, fixture) {
+  await group.locator("[data-team-members]").click();
+  await win
+    .locator("[data-team-member]")
+    .filter({ hasText: roles.web })
+    .getByRole("button", { name: /打开.*单聊|Open direct chat/i })
+    .click();
+  const direct = win.locator('[data-team-conversation="private"]');
+  const box = direct.locator('[data-theme-surface="composer"] textarea:visible').first();
+  await box.fill(directRequest);
+  await box.press("Enter");
+  await fixture.assertWorker(app);
+  await allowOnce(direct).waitFor({ timeout: 45_000 });
+  await direct.getByRole("button", { name: /返回群聊|Back to team chat/i }).click();
+}
+
+/** That request stays in the member's chat, and the lead's chat leads there. */
+async function answerPrivately(group) {
+  const chip = group.locator("[data-member-request]");
+  await chip.waitFor({ timeout: 45_000 });
+  // The order is sent, and waits for the member's own turn.
+  for (let i = 0; i < 300 && !timeline.some((e) => e.dispatch === "web"); i++)
+    await win.waitForTimeout(100);
+  assert.equal(await chip.getAttribute("data-member-request"), targets.get("web"));
+  assert.equal(await group.locator("[data-lead-request]").count(), 0);
+  assert.equal(await allowOnce(group).count(), 0);
+  await shot("private-request");
+  await chip.click();
+  const direct = win.locator('[data-team-conversation="private"]');
+  await allowOnce(direct).waitFor();
+  assert.equal((await readdir(project)).includes(privateMarker), false);
+  assert(!timeline.some((event) => event.assigned));
+  await allowOnce(direct).click();
+  await direct.getByText(directResult).first().waitFor({ timeout: 35_000 });
+  assert((await readdir(project)).includes(privateMarker));
+  await direct.getByRole("button", { name: /返回群聊|Back to team chat/i }).click();
+}
+
 async function checkLeadRequest(group, composer) {
+  if (privateApproval) await answerPrivately(group);
   const card = group.locator("[data-lead-request]");
   await card.waitFor({ timeout: 45_000 });
   await composer.fill("团长汇总后再发的追问");
@@ -709,11 +866,20 @@ async function checkLeadRequest(group, composer) {
 }
 
 async function checkWorkflow({ group, composer, fixture, showProject }) {
-  if (queued) await busyMember({ group, fixture });
+  if (queued) {
+    await busyMember({ group, fixture });
+    // The direct chat is still running. Wait for the group composer to
+    // rebind to its own Session before addressing it.
+    await group.getByRole("button", { name: /^(发送|Send)$/ }).waitFor();
+  }
   if (leadOnly) assert.match(await composer.getAttribute("placeholder"), /团长|lead/i);
   await composer.fill(goal);
-  await composer.press("Enter");
-  if (!queued) await fixture.assertWorker(app);
+  if (queued) await group.getByRole("button", { name: /^(发送|Send)$/ }).click();
+  else {
+    await composer.press("Enter");
+    await fixture.assertWorker(app);
+  }
+  if (invitation) return checkInvitation(group);
   if (leadOnly) return checkLeadRequest(group, composer);
   const delivered = queued ? "queued" : "running";
   await group.locator(`[data-team-exchange="${delivered}"]`).first().waitFor({ timeout: 45_000 });
@@ -843,6 +1009,8 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   assert.equal(await composer.inputValue(), draft);
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
   await progress(assignments.length).waitFor();
+  // The member's private run and its assignment both ended while it was on show.
+  if (queued) await running.waitFor({ state: "hidden" });
   await shot("completed");
   await verifyOther?.();
   await win
@@ -1104,7 +1272,10 @@ async function launch(fixture) {
 
 async function openRegisteredGroup(page) {
   const sidebar = page.locator("aside");
-  const project = sidebar.getByRole("button", { name: "注册体验", exact: true });
+  // A session can have the project's name. Only the project button expands the list.
+  const project = sidebar
+    .getByRole("button", { name: "注册体验", exact: true })
+    .and(sidebar.locator("button[aria-expanded]"));
   await project.waitFor();
   if ((await project.getAttribute("aria-expanded")) === "false") await project.click();
   await sidebar.locator('[data-sidebar-team="group"]').click({ timeout: 25_000 });
@@ -1369,6 +1540,7 @@ try {
       assert.equal(timeline.length, 0);
     }
     if (botMode && !quick && !parallel) {
+      if (privateApproval) await askPrivately(group, fixture);
       await win.locator('[data-navigation-mode="bot"]').click();
       await checkChatBar("group", targeted);
     }

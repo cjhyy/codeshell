@@ -46,8 +46,10 @@ test("the Host entry repairs through its directory, which asks what this Host ru
   expect(registration).toContain('if (action === "repair") return directory.refresh([sessionId]);');
   const wired = utility.slice(utility.indexOf("outputRecoveryRegistrations({"));
   expect(wired.slice(0, wired.indexOf("\n});"))).toContain("directory: directoryService,");
-  const directory = utility.slice(utility.indexOf("new SessionDirectoryService("));
-  expect(directory.slice(0, directory.indexOf("\n});"))).toContain(
+  const start = utility.indexOf("const directoryService = desktopDirectoryService({");
+  expect(start).toBeGreaterThanOrEqual(0);
+  const directory = utility.slice(start, utility.indexOf("\n});", start));
+  expect(directory).toContain(
     "idle: (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker })",
   );
 });

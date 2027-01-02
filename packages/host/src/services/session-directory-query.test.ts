@@ -2346,6 +2346,52 @@ test.each([true, false])("group projection is scoped to the lead and never reviv
   await expect(read()).rejects.toThrow();
 });
 
+test("a private-first member counts in its team for authorized readers", async () => {
+  const f = fixture();
+  const teamId = "team.private-first";
+  const peer = f.register("writer");
+  f.manager.saveStateOrUpdateFields(peer, { workspaceProfile: "writer" });
+  await f.refresh("writer");
+  await f.meta("writer", { team: { id: teamId, role: "member" } });
+  const lead = f.register("owner", "a", false);
+  f.manager.saveStateOrUpdateFields(lead, {
+    workspaceProfile: "manager",
+    sessionMessagePlan: {
+      teamId,
+      members: ["writer"],
+      group: {
+        name: "Review", leadOnly: true,
+        roster: [
+          { profileName: "manager", label: "Manager" },
+          { profileName: "writer", label: "Writer" },
+        ],
+      },
+    },
+  });
+  expect(f.store.register({
+    sessionId: "owner", projectId: "a", createdAt: lead.startedAt,
+    source: { origin: "desktop", runtime: "native" },
+  })).toBe(true);
+  await f.refresh("owner");
+  const base = { hostId: f.hostId, projectId: "a", sessionId: "owner" };
+  const read = () => f.service.read(methods.bots, { ...base, kind: "run" }, f.auth);
+  expect(await read()).toMatchObject({ run: { members: [{ state: "idle" }] } });
+  const group = (fields = {}) =>
+    f.service.read(methods.bots, { ...base, kind: "group", ...fields }, f.auth);
+  expect(sessionV3[methods.bots].result.parse(await group())).toMatchObject({ unavailable: [] });
+  // Its waiting requests may be asked for. Each one is then proven by its own run.
+  const relayFor = { sessionId: "writer", teamId };
+  expect(await group({ relayFor })).toMatchObject({ unavailable: [] });
+  await expect(group({ relayFor: { ...relayFor, requestId: "r" } })).rejects.toThrow();
+  f.hidden.add("writer");
+  expect(await read()).toMatchObject({ run: { members: [{ state: "unavailable" }] } });
+  expect(await group()).toMatchObject({ unavailable: ["writer"] });
+  f.hidden.clear();
+  await f.meta("writer", { team: null });
+  expect(await read()).toMatchObject({ run: { members: [{ state: "unavailable" }] } });
+  expect(await group()).toMatchObject({ unavailable: ["writer"] });
+});
+
 test("a refresh alone cannot issue new Bot addresses from a file", async () => {
   const f = fixture();
   const lead = f.register("previously-ordinary");

@@ -18,6 +18,8 @@ import {
   type QuickChatSessionRef,
 } from "../quickChatSession";
 import { browserPartitionForBucket } from "./appUtils";
+import { LatestRuns, type RunState } from "./latestRuns";
+import { workbenchClient } from "../session-connection";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { findNotificationSession } from "./notificationSessionNavigation";
 import {
@@ -170,20 +172,15 @@ export function useHostSubscriptions({
     // Top-level runs whose terminal already arrived, by Session and input
     // identity. An announcement that arrives after its run ended stays idle.
     const finishedRuns = new Set<string>();
-    // The latest top-level run each main-chat Session started. A late terminal
-    // of a stopped run must not end its successor.
-    const latestRuns = new Map<string, string>();
-    const ownsLatestRun = (env: StreamEventEnvelope): boolean => {
-      const event = env.event;
-      if (!env.sessionId || !event.runId || ("agentId" in event && event.agentId)) return true;
-      if (event.type === "session_started") {
-        latestRuns.delete(env.sessionId);
-        latestRuns.set(env.sessionId, event.runId);
-        if (latestRuns.size > 256) latestRuns.delete(latestRuns.keys().next().value!);
-        return true;
-      }
-      const latest = latestRuns.get(env.sessionId);
-      return !latest || latest === event.runId;
+    const latestRuns = new LatestRuns();
+    const markUnread = (bucket: string): void => {
+      if (bucket === activeBucketRef.current) return;
+      setUnreadBuckets((prev) => {
+        if (prev.has(bucket)) return prev;
+        const next = new Set(prev);
+        next.add(bucket);
+        return next;
+      });
     };
     const handleStreamEvent = (env: StreamEventEnvelope): void => {
       const event = env.event;
@@ -291,7 +288,7 @@ export function useHostSubscriptions({
       }
       // Every Session's history has one source, the Session client. The
       // stream only drives the command lifecycle and queue acknowledgments.
-      const ownsCurrentTurn = ownsLatestRun(env);
+      const ownsCurrentTurn = latestRuns.owns(env);
 
       if (
         (ownsCurrentTurn &&
@@ -361,20 +358,28 @@ export function useHostSubscriptions({
         // so the sidebar shows a dot. Read the active bucket from the ref (not
         // a captured `activeBucket`): this onStreamEvent callback is registered
         // once and would otherwise close over a stale value.
-        if (target !== activeBucketRef.current) {
-          setUnreadBuckets((prev) => {
-            if (prev.has(target)) return prev;
-            const next = new Set(prev);
-            next.add(target);
-            return next;
-          });
-        }
+        markUnread(target);
         // Don't null runningBucketRef here — another concurrent send may
         // still be using it as a fallback. The ref is only a soft hint;
         // engineToBucketRef is the authoritative routing for in-flight runs.
       }
     };
     const offStream = window.codeshell.onStreamEvent(handleStreamEvent);
+    const client = workbenchClient();
+    // A Session opened after a reload can have no stream event here yet.
+    const viewBucket = (id: string) =>
+      resolveBucket(id, engineToBucketRef.current, sessionIndicesRef.current, null);
+    const runState: RunState = {
+      started: (bucket) => setBusyForKey(bucket, true),
+      ended(bucket, by) {
+        setBusyForKey(bucket, false);
+        // As for a terminal event above. A reply in a view here is not unread.
+        if (by !== "feed") window.dispatchEvent(new CustomEvent("codeshell:files-changed"));
+        if (by === "missed") markUnread(bucket);
+      },
+    };
+    const offViews = client && latestRuns.follow(client, viewBucket, runState);
+    const offDirectory = client && latestRuns.reconcile(client, workbenchDirectory, runState);
     const offAutomationSession = window.codeshell.onAutomationSession((meta) => {
       void announceHostSession(meta, "automation");
     });
@@ -403,8 +408,10 @@ export function useHostSubscriptions({
         bucket,
         partition: browserPartitionForBucket(bucket),
       });
-      if (session.runStatus === "running" || session.runStatus === "waiting")
+      if (session.runStatus === "running" || session.runStatus === "waiting") {
+        latestRuns.announced(meta.sessionId);
         setBusyForKey(bucket, true);
+      }
       const projectKey = projectBucketSegmentFor(projectId);
       sessionIndicesRef.current = workbenchDirectory.snapshot();
       if (
@@ -617,6 +624,7 @@ export function useHostSubscriptions({
             : {}),
           engineSessionId: env.sessionId,
           source: env.source,
+          assignment: env.assignment,
           question,
           header,
           options,
@@ -912,6 +920,8 @@ export function useHostSubscriptions({
       for (const timer of approvalDeadlines.values()) clearTimeout(timer);
       approvalDeadlines.clear();
       offStream();
+      offViews?.();
+      offDirectory?.();
       offAutomationSession();
       offMobileSession();
       offPetDelegationSession();

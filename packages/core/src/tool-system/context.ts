@@ -278,6 +278,7 @@ export interface ToolVisibilityContext {
   /** Top-level Session this run belongs to: its own id, or the parent's for a sub-agent. */
   rootSessionId?: string;
   behaviorProfile?: string;
+  teamRole?: "lead" | "member";
   /** Host-authorized targets available to the cross-Session messaging builtin. */
   sessionMessageTargets?: readonly import("../session/session-message.js").SessionMessageTarget[];
   /**
@@ -591,6 +592,7 @@ export interface ToolContext {
   sessionId?: string;
   /** Top-level Session id: own id, or the spawner-provided parent for a sub-agent (unset if unknown). */
   rootSessionId?: string;
+  teamControl?: import("../session/team-coordination.js").TeamControl;
   /** Engine-owned, run-scoped cross-Session message sender. */
   sessionMessages?: import("../session/session-message.js").SessionMessageToolService;
   /** Stable id of the real user turn that owns async work launched here. */

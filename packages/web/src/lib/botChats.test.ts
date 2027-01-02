@@ -12,6 +12,8 @@ import {
   botMemberChat,
   botWaiting,
   relayMember,
+  relayRequest,
+  botOwnRequests,
   chatMentions,
   groupChoice,
   groupInfo,
@@ -97,6 +99,34 @@ test("only an active lead can relay a confirmed member, and never shows a mentio
   expect(groupChoice("小组", ["lead", "web"], "lead", catalog.contacts, true)).toMatchObject({
     leadOnly: true,
   });
+});
+
+test("the lead's chat shows a member's request only for this team's assignment", () => {
+  const waiting = { ...member, pendingApprovals: 1, pendingQuestions: 1 };
+  const chat = projectChats({
+    ...source,
+    rows: [lead, waiting],
+    activeId: "group",
+    group: { ...group, leadOnly: true },
+  }).find((entry) => entry.active)!;
+  const assigned = { sessionId: "member", assignment: { teamId: "team.one" } };
+  expect(relayRequest(chat, assigned)?.name).toBe("web");
+  // A turn of its own, as every request of an older Host, or another team's run.
+  expect(relayRequest(chat, { sessionId: "member" })).toBeUndefined();
+  for (const change of [{ sessionId: "other" }, { assignment: { teamId: "team.two" } }])
+    expect(relayRequest(chat, { ...assigned, ...change })).toBeUndefined();
+  for (const other of [undefined, { ...chat, leadOnly: undefined }, { ...chat, row: undefined }])
+    for (const request of [assigned, { sessionId: "member" }])
+      expect(relayRequest(other, request)).toBeUndefined();
+
+  // The chat leads to the member while it has a request that is not shown here.
+  const own = (...held: object[]) => botOwnRequests(chat, held).map((task) => task.row.sessionId);
+  expect(own()).toEqual(["member"]);
+  expect(own(assigned)).toEqual(["member"]);
+  expect(own(assigned, assigned)).toEqual([]);
+  // The Hub page also holds the one it does not show here.
+  expect(own(assigned, { sessionId: "member" })).toEqual(["member"]);
+  expect(own({ sessionId: "other" }, { sessionId: "other" })).toEqual(["member"]);
 });
 
 test("a private chat never opens a delegate, a child, a different host or another project", () => {

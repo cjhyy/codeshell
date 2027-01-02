@@ -69,6 +69,9 @@ export function persistRunState(args: {
   )
     return false;
   const previousAnchor = structuredClone(running.committedAnchor);
+  // A patch that does not name the anchor leaves it alone. Only a named `undefined` clears it.
+  const anchor =
+    "contextUsageAnchor" in fields ? fields.contextUsageAnchor : state.contextUsageAnchor;
   let committedFields: SessionStateFieldPatch | undefined;
   try {
     const stateRevision = manager.updateSessionRunState(state.sessionId, runId, (latest) => {
@@ -82,7 +85,7 @@ export function persistRunState(args: {
           cacheDelta,
         ),
         contextUsageAnchor: isDeepStrictEqual(latest.contextUsageAnchor, previousAnchor)
-          ? fields.contextUsageAnchor
+          ? anchor
           : latest.contextUsageAnchor,
         costState: costState(),
       };

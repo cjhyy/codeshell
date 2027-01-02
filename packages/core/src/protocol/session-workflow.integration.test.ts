@@ -67,11 +67,14 @@ function answerAsHost(
   });
 }
 
-test.each(["flexible", "ordered", "lead", "parallel"] as const)(
+test.each(["flexible", "ordered", "lead", "parallel", "internal"] as const)(
   "%s team: a delayed reply wakes the lead to delegate the next task once",
   async (mode) => {
     const parallel = mode === "parallel";
-    const leadOnly = mode === "lead" || parallel;
+    const internal = mode === "internal";
+    const leadOnly = mode === "lead" || parallel || internal;
+    let checks = 0;
+    let answered = false;
     const steps = parallel ? [["writer", "reviewer"]] : [["writer"], ["reviewer"]];
     const cwd = mkdtempSync(join(tmpdir(), "cs-workflow-"));
     const sessionStorageDir = join(cwd, "sessions");
@@ -109,6 +112,22 @@ test.each(["flexible", "ordered", "lead", "parallel"] as const)(
         });
         if (!request.tools?.length) return stop("auxiliary");
         const messages = JSON.stringify(request.messages);
+        if (internal && this.model === "writer") {
+          const turn = checks++;
+          if (turn === 0) {
+            calls.push("writer");
+            assignmentTurns.push(request.systemPrompt.includes("本轮是团长派单"));
+            await release.promise;
+            return tool("find-contact", "ToolSearch", { query: "select:TeamControl" });
+          }
+          if (turn === 1)
+            return tool("ask", "CallTool", {
+              name: "TeamControl",
+              args: { action: "ask", message: "Which reference edition?" },
+            });
+          answered = messages.includes("edition-482");
+          return stop(answered ? "draft-is-ready" : "missing lead reply");
+        }
         if (this.model !== "lead") {
           calls.push(this.model);
           assignmentTurns.push(request.systemPrompt.includes("本轮是团长派单"));
@@ -119,7 +138,19 @@ test.each(["flexible", "ordered", "lead", "parallel"] as const)(
         const turn = turns++;
         if (request.systemPrompt.includes("当前工作流第 2/2 步")) stepNotices.push("review");
         if (request.systemPrompt.includes("所有步骤均已收到回报")) stepNotices.push("summary");
-        const next = parallel ? 1 : leadOnly ? 2 : 3;
+        if (internal) {
+          if (turn === 2) return tool("find-reply", "ToolSearch", { query: "select:TeamControl" });
+          if (turn === 3)
+            return tool("reply", "CallTool", {
+              name: "TeamControl",
+              args: {
+                action: "reply",
+                request_id: messages.match(/team-ask-[a-f0-9-]+\.session-message-[\w-]+/)?.[0],
+                message: "Use edition-482",
+              },
+            });
+        }
+        const next = internal ? 4 : parallel ? 1 : leadOnly ? 2 : 3;
         if (turn === 0 || (!parallel && turn === next))
           return tool("find-" + turn, "ToolSearch", { query: "select:SendMessageToSession" });
         if (turn === 1 || turn === next + 1) {
@@ -274,18 +305,20 @@ test.each(["flexible", "ordered", "lead", "parallel"] as const)(
           sweep();
         }
         await manager.get("lead")!.settled;
-        expect(turns).toBe(parallel ? 3 : 4);
+        expect(turns).toBe(internal ? 6 : parallel ? 3 : 4);
         review.resolve();
       }
       await wait(() => JSON.stringify(sent).includes("workflow-finished"));
       await manager.get("lead")!.settled;
       expect(calls).toEqual(["writer", "reviewer"]);
-      if (leadOnly) expect(turns).toBe(parallel ? 4 : 5);
+      if (leadOnly) expect(turns).toBe(internal ? 7 : parallel ? 4 : 5);
+      if (internal) expect(answered).toBe(true);
       if (parallel) {
         expect(waits).toBe(1);
         expect(stepNotices).toEqual(["summary"]);
         expect(mailbox.hasWakeableResults("lead")).toBe(false);
-      } else if (mode === "lead") expect(stepNotices).toEqual(["review", "review", "summary"]);
+      } else if (internal) expect(stepNotices.at(-1)).toBe("summary");
+      else if (mode === "lead") expect(stepNotices).toEqual(["review", "review", "summary"]);
       else if (mode === "flexible") expect(stepNotices).toEqual([]);
       else expect(stepNotices.slice(0, 2)).toEqual(["review", "review"]);
       expect(host.orders).toMatchObject([
@@ -299,7 +332,11 @@ test.each(["flexible", "ordered", "lead", "parallel"] as const)(
             ? [[event.kind, event.toolCallId]]
             : [],
         ),
-      ).toEqual(["queued", "started", "finished"].map((kind) => [kind, "send-1"]));
+      ).toEqual(
+        ["queued", "started", ...(internal ? ["asked", "answered"] : []), "finished"].map(
+          (kind) => [kind, "send-1"],
+        ),
+      );
       expect(host.events.at(-1)).toEqual({ kind: "replied", sourceSessionId: "lead" });
       expect(sessions.readSessionState("lead")?.sessionBrief).toBe(
         "Coordinate using SendMessageToSession.",

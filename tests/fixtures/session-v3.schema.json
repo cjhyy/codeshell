@@ -159,6 +159,9 @@
                         },
                         "sessionId": {
                           "$ref": "#/$defs/__schema4"
+                        },
+                        "requestId": {
+                          "$ref": "#/$defs/__schema1"
                         }
                       },
                       "required": ["teamId", "sessionId"],
@@ -3081,6 +3084,7 @@
             "idle",
             "queued",
             "running",
+            "waiting",
             "finished",
             "reported",
             "failed",
@@ -3136,13 +3140,17 @@
             "no_reply",
             "worker_lost",
             "stopped",
-            "source_cancelled"
+            "source_cancelled",
+            "withdrawn"
           ]
         },
         "createdAt": {
           "$ref": "#/$defs/__schema13"
         },
         "startedAt": {
+          "$ref": "#/$defs/__schema13"
+        },
+        "askedAt": {
           "$ref": "#/$defs/__schema13"
         },
         "finishedAt": {

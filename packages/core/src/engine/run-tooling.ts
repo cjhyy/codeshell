@@ -39,6 +39,7 @@ import {
   snapshotMcpToolPolicies,
 } from "../tool-system/prepare-tool-policy.js";
 import { resolveToolPolicySnapshot } from "../tool-system/tool-policy-snapshot.js";
+import type { PreloadedToolTexts } from "./run-context-ledger.js";
 import type { PermissionController } from "./permission-controller.js";
 import type { EngineRunOptions, RunBehaviorProfile, RunToolRegistration } from "./run-types.js";
 import type { LifetimeScope } from "../composition/lifetime.js";
@@ -50,6 +51,11 @@ import { resolvePromptCachePolicy } from "../llm/prompt-cache.js";
 import { addShellWorkspaceOption } from "../tool-system/builtin/bash.js";
 import { callToolDef } from "../tool-system/builtin/call-tool.js";
 import { formatPreloadedToolSchemas } from "../tool-system/builtin/tool-search.js";
+import {
+  formatSessionMessageTargets,
+  sendMessageToSessionToolDef,
+} from "../tool-system/builtin/send-message-to-session.js";
+import type { SessionMessageTarget } from "../session/session-message.js";
 import {
   rebaseToolSelection,
   selectionForToolCacheCycle,
@@ -91,6 +97,49 @@ export function preloadRoutedTools(
   if (loaded.length === 0) return "";
   surface.select(loaded);
   return `Tools loaded for this task in addition to the tools field:\n\n${output}`;
+}
+
+/** What each team role's instructions tell it to call. */
+const TEAM_ROLE_TOOLS = {
+  member: ["TeamControl"],
+  lead: ["TeamControl", "SendMessageToSession"],
+} as const;
+
+/**
+ * Load the tools of the role the Host established for this turn. Unlike routed
+ * tools this happens on every turn with the role: the same Session can be a
+ * direct chat on one turn and an assigned member on the next. The frozen head
+ * stays as it is; the schemas ride a context section of their own, sent again
+ * only when they change and withdrawn on a turn without the role.
+ *
+ * The catalog's SendMessageToSession names this turn's targets, which change
+ * with every @. Here it is described without them, and they go in a small
+ * section of their own, so a new choice of targets does not repeat the schemas.
+ */
+export function preloadTeamTools(
+  surface: RunToolSurface,
+  role: keyof typeof TEAM_ROLE_TOOLS | undefined,
+  targets: readonly SessionMessageTarget[] = [],
+): Pick<PreloadedToolTexts, "teamTools" | "teamTargets"> {
+  // Without the discovery adapter every eligible tool is already in the head.
+  if (!role || !surface.isEligible("CallTool")) return {};
+  const names = TEAM_ROLE_TOOLS[role].filter((name) => surface.isEligible(name));
+  if (names.length === 0) return {};
+  const { name: messaging, description, inputSchema } = sendMessageToSessionToolDef;
+  const { output, loaded } = formatPreloadedToolSchemas(
+    surface
+      .getCatalog()
+      .map((tool) => (tool.name === messaging ? { ...tool, description, inputSchema } : tool)),
+    names,
+  );
+  if (loaded.length === 0) return {};
+  surface.select(loaded);
+  return {
+    teamTools: `Tools loaded for your role in the team, no ToolSearch needed:\n\n${output}`,
+    ...(loaded.includes(messaging) && {
+      teamTargets: `For ${messaging}, target_session_id must be one of these ids.\n${formatSessionMessageTargets(targets)}`,
+    }),
+  };
 }
 
 export function registerRunTools(
@@ -136,8 +185,11 @@ export function initializeRunToolSurface(
     injected?: boolean;
     selection?: unknown;
     onSelectionChanged?: (selection: SessionToolSelection) => void;
-    /** Context text carrying the routed tools' schemas; empty when none were loaded. */
-    onPreloadedTools?: (contextText: string) => void;
+    /**
+     * Context text carrying schemas loaded after the head, for the task or for
+     * this turn's team role; empty when none were loaded.
+     */
+    onPreloadedTools?: (contextText: string, kind: keyof PreloadedToolTexts) => void;
   },
 ): ToolDefinition[] {
   const toolDiscovery = toolCtx.llmConfig
@@ -260,7 +312,17 @@ export function initializeRunToolSurface(
   toolCtx.runToolSurface = surface;
   surface.updateCatalog(catalog);
   if (routed.reason === "matched")
-    routing?.onPreloadedTools?.(preloadRoutedTools(surface, routed.initialToolNames ?? []));
+    routing?.onPreloadedTools?.(
+      preloadRoutedTools(surface, routed.initialToolNames ?? []),
+      "routedTools",
+    );
+  const { teamTools, teamTargets } = preloadTeamTools(
+    surface,
+    toolCtx.teamControl?.role,
+    toolCtx.sessionMessages?.targets,
+  );
+  if (teamTools) routing?.onPreloadedTools?.(teamTools, "teamTools");
+  if (teamTargets) routing?.onPreloadedTools?.(teamTargets, "teamTargets");
   persistSelection?.(surface.getSelection());
   toolCtx.refreshRunToolEligibility = () => surface.updateCatalog(assembleModelCatalog());
   let previousNames: string[] | undefined;
@@ -624,6 +686,7 @@ export function assembleRunToolDefs(args: {
     isSubAgent: args.isSubAgent,
     rootSessionId: toolCtx.rootSessionId,
     behaviorProfile: args.behaviorProfileId,
+    teamRole: toolCtx.teamControl?.role,
     sessionMessageTargets: toolCtx.sessionMessages?.targets,
     profileMeta: args.profileMeta,
   });

@@ -97,3 +97,15 @@ test("a failed state write advances neither billing nor foreground checkpoints",
     cumulativeCacheReadTokens: 800,
   });
 });
+
+test("a patch that does not name the context anchor keeps the one this run measured", () => {
+  const f = fixture();
+  const anchor = { promptTokens: 4200, provider: "provider", model: "model" } as NonNullable<
+    typeof f.state.contextUsageAnchor
+  >;
+  f.state.contextUsageAnchor = anchor;
+  // Accepting an invitation saves only the plan.
+  expect(f.persist()).toBe(true);
+  expect(f.state.contextUsageAnchor).toEqual(anchor);
+  expect(f.manager.readSessionState(f.state.sessionId)?.contextUsageAnchor).toMatchObject(anchor);
+});

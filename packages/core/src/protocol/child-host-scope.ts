@@ -1,5 +1,6 @@
 import { nanoid } from "nanoid";
 import type { ApprovalRouteTarget } from "../tool-system/permission.js";
+import type { RequestAssignment } from "./types.js";
 
 export interface ChildHostFailure {
   failure: "cancelled" | "owner_lost" | "session_closed";
@@ -24,6 +25,8 @@ export class ChildHostScope {
     readonly sourceSessionId: string,
     readonly agentId: string | undefined,
     readonly runId: string | undefined,
+    /** Set when that run is a team assignment. */
+    readonly assignment: RequestAssignment | undefined,
     /** Why the parent cannot be asked at this moment. */
     private readonly unavailable: () => ChildHostFailure | undefined,
   ) {}

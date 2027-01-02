@@ -161,7 +161,11 @@ function ExchangeStatus({ entry }: { entry: TeamEntry }) {
   const color = cn(
     "shrink-0 text-[11px] text-muted-foreground",
     status === "failed" && "font-medium text-destructive",
-    (status === "queued" || status === "denied" || status === "cancelled") && "text-status-warn",
+    (status === "queued" ||
+      status === "awaitingLead" ||
+      status === "denied" ||
+      status === "cancelled") &&
+      "text-status-warn",
     status === "responded" && "text-status-ok",
   );
   if (!paired || !messageId) return <span className={color}>{label}</span>;

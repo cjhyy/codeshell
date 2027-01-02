@@ -85,7 +85,13 @@ export interface WorkbenchController {
   running: boolean;
   localDrafts: Array<{ sessionId: string; draft: ComposerDraft; cwd?: string | null }>;
   /** `label` names a conversation whose id is not a native session (a CLI room). */
-  approvals: Array<{ id: string; sessionId?: string; asynchronous?: boolean; label?: string }>;
+  approvals: Array<
+    import("../src/lib/botChats.js").MemberRequest & {
+      id: string;
+      asynchronous?: boolean;
+      label?: string;
+    }
+  >;
   approvalCount: (sessionId: string) => number;
   approvalContent: React.ReactNode;
   workerNote?: string | null;

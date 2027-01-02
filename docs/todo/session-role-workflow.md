@@ -2,7 +2,7 @@
 
 一个项目里可以反复使用同一组数字人。每次打开团队，系统为每位成员准备独立的会话草稿。用户在群聊发目标，团长分工，成员各自处理，结果回到团长会话。用户可以在群里追问，也能单独打开某位成员的会话。
 
-[Codex 的子代理](https://learn.chatgpt.com/docs/agent-configuration/subagents)由主对话分派，独立线程返回结果。Cindy 的 Orca 让一个 Lead 管理多个 Worker 会话，Worker 完成后主动回报或由运行时补发。CodeShell 已有数字人、团队、独立会话、开场简报和 SendMessageToSession。本版沿用这套机制，补充群聊展示、回报后的继续派发和可选的固定步骤。
+[Codex 的子代理](https://learn.chatgpt.com/docs/agent-configuration/subagents)由主对话分派，独立线程返回结果。Cindy 的同名 Orca 模块让一个 Lead 管理多个 Worker 会话，Worker 完成后主动回报或由运行时补发。CodeShell 已有数字人、团队、独立会话、开场简报和 SendMessageToSession。[Stably AI 独立产品 Orca 和当前协调机制](team-coordination.md)另有说明。本版沿用现有会话，补充群聊展示、回报后的继续派发和可选的固定步骤。
 
 ## Session 和 Bot 两种视图
 

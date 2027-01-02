@@ -209,6 +209,30 @@ test("one answer follows a round through its steps, and names members only by pr
     expect(text).not.toContain(secret);
 });
 
+test("a member that asked its lead shows as waiting until the question is settled", async () => {
+  const f = fixture({ steps: false });
+  const web = f.dispatch("member-web");
+  f.say(web, { kind: "started" });
+  expect((await f.read()).run!.orders[0]).not.toHaveProperty("askedAt");
+  f.say(web, { kind: "asked" });
+  const { run } = await f.read();
+  expect(run).toMatchObject({
+    phase: "working",
+    members: [{ state: "waiting" }, { state: "idle" }],
+    orders: [{ messageId: "m1", status: "started", askedAt: expect.any(Number) }],
+  });
+  f.say(web, { kind: "answered" });
+  const after = (await f.read()).run!;
+  expect(after).toMatchObject({ version: run!.version + 1, members: [{ state: "running" }, {}] });
+  expect(after.orders[0]).not.toHaveProperty("askedAt");
+  // An older release can end the order and leave the question behind.
+  f.say(web, { kind: "asked" });
+  f.db.run("UPDATE work_orders SET status='completed', finishedAt=9", []);
+  const ended = (await f.read()).run!;
+  expect(ended.members[0]).toMatchObject({ state: "finished" });
+  expect(ended.orders[0]).not.toHaveProperty("askedAt");
+});
+
 test("a lead without a record reads as null, not as an error", async () => {
   const f = fixture();
   f.db.run("DELETE FROM team_runs", []);

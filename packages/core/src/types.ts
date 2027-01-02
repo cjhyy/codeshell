@@ -474,6 +474,8 @@ export interface SessionState {
     members: string[];
     steps?: string[][];
     teamId?: string;
+    /** Host-minted unused addresses, never candidates for ordinary dispatch. */
+    inviteSlots?: string[];
     /** Fixed names for this launch. Membership is still checked on every turn. */
     group?: import("./session/bot-conversation.js").BotGroup;
   };

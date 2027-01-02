@@ -44,6 +44,13 @@ export class WorkOrderDispatch {
   started(targetRunId?: string) {
     this.notify({ kind: "started", ...(targetRunId && { targetRunId }), ...this.order });
   }
+  /** The member waits for the lead's answer, until `answered` whatever ends it. */
+  asked() {
+    this.notify({ kind: "asked", ...this.order });
+  }
+  answered() {
+    this.notify({ kind: "answered", ...this.order });
+  }
   /** `reported` when the tool call itself returned this result to the lead. */
   finished(outcome: WorkOrderOutcome, reported: boolean) {
     this.notify({
@@ -87,6 +94,7 @@ export function deliveredReports(
     ({ from, to, correlationId, payload }): WorkOrderReport[] => {
       if (
         !correlationId ||
+        /^team-(ask|report)-/.test(correlationId) ||
         to.sessionId !== sessionId ||
         from.authority !== "agent" ||
         to.authority !== "system" ||

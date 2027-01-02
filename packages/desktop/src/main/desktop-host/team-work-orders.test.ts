@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { rejects } from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,9 +10,11 @@ import { directoryMethods, SessionDirectoryService } from "@cjhyy/code-shell-hos
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { HostActionHandlers } from "../host-action-dispatch.js";
 import { backgroundHostAction } from "../run-admission-client.js";
+import { parseWorkerLine } from "../worker-line.js";
 import { HostApprovalState } from "./approval-state.js";
 import { bindHostWorker } from "./host-worker.js";
-import { directoryStorage } from "./session-directory.js";
+import { hostLiveDecisions } from "./live-decisions.js";
+import { desktopDirectoryService, directoryStorage } from "./session-directory.js";
 import { desktopTeamWorkOrders } from "./team-work-orders.js";
 import type { WorkerPort } from "./worker-wire.js";
 
@@ -35,7 +38,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 `;
 
-test("a desktop worker's dispatches are decided, followed and closed by the Host's record", async () => {
+/** A lead and its two members' plan on disk, and the Host's real storage worker. */
+async function fixture(leadOnly = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "desktop-team-")));
   const before = process.env.CODE_SHELL_HOME;
   process.env.CODE_SHELL_HOME = join(root, "home");
@@ -56,11 +60,11 @@ test("a desktop worker's dispatches are decided, followed and closed by the Host
     sessionMessagePlan: {
       teamId: "team.desktop",
       members,
-      steps: [["member-web"], ["member-qa"]],
+      ...(!leadOnly && { steps: [["member-web"], ["member-qa"]] }),
       group: {
         name: "Release",
         roster: names.map((profileName) => ({ profileName, label: profileName })),
-        steps: [["web"], ["qa"]],
+        ...(leadOnly ? { leadOnly } : { steps: [["web"], ["qa"]] }),
       },
     },
   });
@@ -79,6 +83,22 @@ test("a desktop worker's dispatches are decided, followed and closed by the Host
   });
   cleanup.push(() => storage.close());
   const hostId = (await storage.request<string>("session-v2/hostId"))!;
+  const authority = {
+    principal: "desktop",
+    assertCurrent() {},
+    projects: async () => ({ ids: ["project"], scope: "" }),
+    authorize: async () => undefined,
+    present: async (row: object) => ({
+      ...row,
+      ...{ defaults: {}, pendingApprovals: 0, pendingQuestions: 0 },
+    }),
+    async release() {},
+  } as unknown as Parameters<SessionDirectoryService["read"]>[2];
+  return { root, manager, state, members, storage, hostId, authority };
+}
+
+test("a desktop worker's dispatches are decided, followed and closed by the Host's record", async () => {
+  const { root, state, members, storage, hostId, authority } = await fixture();
   const directory = new SessionDirectoryService({
     ...directoryStorage(Promise.resolve(storage), async () => hostId),
     repair: async () => {},
@@ -91,17 +111,6 @@ test("a desktop worker's dispatches are decided, followed and closed by the Host
       await directory.follow(changed);
     },
   });
-  const authority = {
-    principal: "desktop",
-    assertCurrent() {},
-    projects: async () => ({ ids: ["project"], scope: "" }),
-    authorize: async () => undefined,
-    present: async (row: object) => ({
-      ...row,
-      ...{ defaults: {}, pendingApprovals: 0, pendingQuestions: 0 },
-    }),
-    async release() {},
-  } as unknown as Parameters<SessionDirectoryService["read"]>[2];
   const record = () =>
     directory.read(
       directoryMethods.bots,
@@ -256,6 +265,80 @@ test("a desktop worker's dispatches are decided, followed and closed by the Host
   await until(() => followed === 5);
   expect(order("m1")?.status).toBe("completed");
   expect(posted.join()).not.toContain("host/workOrder");
+}, 30_000);
+
+test("a live request is relayed to the lead's chat by the run its worker announced", async () => {
+  const { root, manager, state, members, storage, hostId, authority } = await fixture(true);
+  const register = (sessionId: string, createdAt: number) =>
+    storage.request<boolean>("session-v2/register", {
+      sessionId,
+      projectId: "project",
+      createdAt,
+      source: { origin: "desktop", runtime: "native" },
+    });
+  expect(await register("lead", state.startedAt)).toBe(true);
+  const web = manager.create(root, "model", "provider", "member-web").state;
+  manager.saveStateOrUpdateFields(web, {
+    project: { projectId: "project", mainRootId: "root" },
+    workspaceProfile: "web",
+    sessionMessageTeamId: "team.desktop",
+  });
+  expect(await register("member-web", web.startedAt)).toBe(true);
+
+  // The Host's own pieces, joined as utility.ts joins them.
+  const live = hostLiveDecisions(join(root, "home", "session-v2"), () => join(root, "sessions"));
+  const approvals = new HostApprovalState(() => true, Date.now, live);
+  const directory = desktopDirectoryService({
+    storage: Promise.resolve(storage),
+    hostId: async () => hostId,
+    decisions: live.decisions,
+    repair: async () => {},
+  });
+  const { orders } = desktopTeamWorkOrders(Promise.resolve(storage), directory);
+  const epoch = orders.workerStarted(1);
+  const order = { messageId: "m1", toolCallId: "call-m1", sourceRunId: "run" };
+  const asked = { ...order, epoch, trigger: "user", allowed: members, received: [] };
+  expect(await orders.decide("lead", { ...asked, targetSessionId: "member-web" })).toMatchObject({
+    status: "accepted",
+  });
+  const target = { sourceSessionId: "lead", targetSessionId: "member-web" };
+  await orders.observe(1, {
+    epoch,
+    event: { kind: "started", targetRunId: "run-assigned", ...order, ...target },
+  });
+
+  const announce = (requestId: string, runId: string) =>
+    approvals.observe(
+      parseWorkerLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "agent/approvalRequest",
+          params: {
+            sessionId: "member-web",
+            requestId,
+            runId,
+            request: { toolName: "Bash", args: { command: "placeholder" }, description: "run" },
+          },
+        }),
+      ),
+    );
+  const relay = (requestId: string) =>
+    directory.read(
+      directoryMethods.bots,
+      {
+        ...{ kind: "group", hostId, projectId: "project", sessionId: "lead" },
+        relayFor: { sessionId: "member-web", teamId: "team.desktop", requestId },
+      },
+      authority,
+    );
+  // Not `expect().rejects`: Bun then holds back the storage worker's answer.
+  await rejects(relay("assigned"), /会话访问已失效/);
+  announce("assigned", "run-assigned");
+  announce("private", "run-private");
+  expect(await relay("assigned")).toMatchObject({ kind: "group", teamId: "team.desktop" });
+  // Waiting just the same, but raised by a turn that no order started.
+  expect(live.decisions.find("member-web", "private")).toMatchObject({ runId: "run-private" });
+  await rejects(relay("private"), /会话访问已失效/);
 }, 30_000);
 
 async function until(ready: () => boolean) {

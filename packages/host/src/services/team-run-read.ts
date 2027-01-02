@@ -42,7 +42,12 @@ export type OrderRow = {
   startedAt: number | null;
   finishedAt: number | null;
   reportedAt: number | null;
+  askedAt: number | null;
 };
+/** Every `OrderRow` is read with this. A question counts only on a started order. */
+export const SELECT_ORDERS = `SELECT *, (SELECT askedAt FROM work_order_questions
+  WHERE messageId=work_orders.messageId AND work_orders.status='started') AS askedAt
+  FROM work_orders`;
 export type Team = {
   row: TeamRow;
   /** The members in roster order, without the lead. */
@@ -63,7 +68,27 @@ export const roundOrder = (row: OrderRow): RoundOrder => ({
   ...(row.sourceRunId && { sourceRunId: row.sourceRunId }),
   ...current(row),
   reported: row.reportedAt !== null,
+  ...(row.askedAt !== null && { asking: true }),
 });
+
+/**
+ * Whether this run of a member carries out an assignment of this team's lead,
+ * under the lead's present registration. The worker reports the run at its
+ * start and the Host keeps it with the order. One without a run proves nothing.
+ */
+export function isAssignmentRun(
+  db: StorageDatabase,
+  lead: { teamId: string; sessionId: string; incarnation: string; projectId: string },
+  { sessionId, runId }: { sessionId: string; runId: string },
+): boolean {
+  return !!db.get(
+    `SELECT 1 FROM work_orders o JOIN team_runs t
+     ON t.teamId=o.teamId AND t.sessionId=o.sourceSessionId
+     WHERE o.issuer='team_lead' AND o.targetSessionId=? AND o.targetRunId=?
+     AND t.teamId=? AND t.sessionId=? AND t.incarnation=? AND t.projectId=?`,
+    [sessionId, runId, lead.teamId, lead.sessionId, lead.incarnation, lead.projectId],
+  );
+}
 
 export function readTeam(db: StorageDatabase, row: TeamRow): Team {
   const roster = db.all<Team["roster"][number]>(
@@ -81,7 +106,7 @@ export function readTeam(db: StorageDatabase, row: TeamRow): Team {
     ),
     leadOnly: group.leadOnly === true,
     orders: db.all<OrderRow>(
-      "SELECT * FROM work_orders WHERE teamId=? AND round=? ORDER BY createdAt, rowid",
+      `${SELECT_ORDERS} WHERE teamId=? AND round=? ORDER BY createdAt, rowid`,
       [row.teamId, row.round],
     ),
   };
@@ -121,7 +146,7 @@ export function readTeamRun(
         );
   if (before !== undefined && !at) return;
   const page = db.all<OrderRow>(
-    `SELECT * FROM work_orders WHERE teamId=?
+    `${SELECT_ORDERS} WHERE teamId=?
      AND targetSessionId NOT IN (SELECT value FROM json_each(?))
      ${at ? "AND (round, createdAt, rowid) < (?, ?, ?)" : ""}
      ORDER BY round DESC, createdAt DESC, rowid DESC LIMIT ?`,
@@ -158,6 +183,7 @@ export function readTeamRun(
         ...current(order),
         createdAt: order.createdAt,
         ...(order.startedAt !== null && { startedAt: order.startedAt }),
+        ...(order.askedAt !== null && { askedAt: order.askedAt }),
         ...(order.finishedAt !== null && { finishedAt: order.finishedAt }),
         ...(order.reportedAt !== null && { reportedAt: order.reportedAt }),
       };

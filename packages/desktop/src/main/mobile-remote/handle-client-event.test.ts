@@ -784,7 +784,7 @@ describe("mobile question answer acknowledgment", () => {
         request: { toolName: "Bash", args: { command: "ls" } } },
     }));
     let current = true;
-    let reads = 0;
+    const asked: string[][] = [];
     ctx.remote.hasAuthenticatedViewer = () => true;
     ctx.externalCommands = {
       observe: () => undefined,
@@ -794,8 +794,8 @@ describe("mobile question answer acknowledgment", () => {
       }),
       isExternal: () => false,
     } as unknown as MobileExternalRuntimeCommands;
-    ctx.verifyRelay = async ({relay}) => {
-      reads++;
+    ctx.verifyRelay = async ({relay, sessionId, requestId}) => {
+      asked.push([sessionId, requestId]);
       if (relay.teamId === "wrong") return false;
       current = false;
       return true;
@@ -808,10 +808,13 @@ describe("mobile question answer acknowledgment", () => {
     await handleClientEvent(ctx, {...event, connectionId:"old"});
     await handleClientEvent(ctx, {...event, relay:{...relay, teamId:"wrong"}});
     await handleClientEvent(ctx, event);
-    expect(reads).toBe(2);
+    expect(asked).toEqual([["peer", "live"], ["peer", "live"]]);
     expect(metas).toEqual([]);
     expect(replies).toHaveLength(5);
     expect(replies.every(reply => reply.type === "error")).toBe(true);
+    // Only the refused proof leaves the card open: the request can still be answered in the member's chat.
+    expect(replies.map(reply => (reply as {approvalRoute?: {status?: string}}).approvalRoute?.status))
+      .toEqual(["stale", "stale", "stale", "rejected", "stale"]);
     expect(pendingApprovals.find("peer","live")).toBeDefined();
   });
 

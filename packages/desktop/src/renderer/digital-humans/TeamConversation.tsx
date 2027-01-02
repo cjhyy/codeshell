@@ -4,13 +4,20 @@ import type { SessionSummary, TeamView } from "../../shared/workbench-session";
 import { useT } from "../i18n";
 import type { SessionStatus } from "../sessionStatus";
 import { TeamChatContext, type TeamChat, type TeamComposer, type TeamPanelPage } from "./teamChat";
-import { teamPresentation, type TeamPresentation } from "./teamPresentation";
+import {
+  asksInOwnChat,
+  teamPresentation,
+  type MemberRequest,
+  type TeamPresentation,
+} from "./teamPresentation";
 import { BotChatContext } from "./botChatContext";
 import { TeamSessionBar } from "./TeamSessionBar";
 import { TeamPanel } from "./TeamPanel";
 import { teamProgress } from "@cjhyy/code-shell-session-client";
 import { workbenchClient } from "../session-connection";
 import { useTeamRun } from "./useTeamRun";
+
+const none: readonly MemberRequest[] = [];
 
 export function TeamConversation({
   botIdentity = null,
@@ -20,6 +27,7 @@ export function TeamConversation({
   models,
   activeId,
   sessions,
+  held = none,
   statusFor,
   onSelect,
   children,
@@ -31,6 +39,8 @@ export function TeamConversation({
   models?: TeamChat["models"];
   activeId: string | null;
   sessions: readonly SessionSummary[];
+  /** The live approvals and questions of every Session. */
+  held?: readonly MemberRequest[];
   statusFor(id: string): SessionStatus | undefined;
   onSelect(id: string): void;
   children: React.ReactNode;
@@ -47,6 +57,7 @@ export function TeamConversation({
         data={presentation}
         ordinal={ordinal}
         models={models}
+        held={held}
         onSelect={onSelect}
       >
         {children}
@@ -61,12 +72,14 @@ function Conversation({
   data,
   ordinal,
   models,
+  held,
   onSelect,
   children,
 }: {
   data: TeamPresentation;
   models?: TeamChat["models"];
   ordinal?: number;
+  held: readonly MemberRequest[];
   onSelect(id: string): void;
   children: React.ReactNode;
 }) {
@@ -118,6 +131,7 @@ function Conversation({
         toggleActivity: () => setActivity((shown) => !shown),
       }),
     models,
+    held,
     page,
     run,
     progress: teamProgress(
@@ -140,8 +154,11 @@ function Conversation({
       if (split) focusOpener();
     },
     select(id) {
-      if (bot && data.team.leadOnly && data.active.lead && id !== data.lead.sessionId) return;
-      if (id !== data.lead.sessionId && !data.members.some((m) => m.sessionId === id)) return;
+      const member = data.members.find((m) => m.sessionId === id);
+      if (id !== data.lead.sessionId && !member) return;
+      // The lead speaks for its members here, except for what they ask in their own chats.
+      const own = member && asksInOwnChat(data.team, member, held);
+      if (bot && data.team.leadOnly && data.active.lead && member && !own) return;
       setSelected(undefined);
       if (id !== data.active.sessionId) onSelect(id);
     },

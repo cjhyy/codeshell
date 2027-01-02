@@ -1554,15 +1554,15 @@ export function useRunController({
     return submission;
   };
 
-  const approvalForBucket = (bucket: string): ApprovalRequestEnvelope | null =>
-    approvalQueue.find(
+  const approvalsForBucket = (bucket: string): ApprovalRequestEnvelope[] =>
+    approvalQueue.filter(
       (env) =>
         !retiredApprovalKeysRef.current.has(approvalKey(env)) &&
         approvalBucketsRef.current.get(approvalKey(env)) === bucket,
-    ) ?? null;
+    );
   // Settings reads can finish out of order across Sessions. A different
   // Session's earlier queue entry must not hide this conversation's approval.
-  const visibleApproval = approvalForBucket(activeBucket);
+  const visibleApproval = approvalsForBucket(activeBucket)[0] ?? null;
 
   const setViewMode = (v: ViewMode): void => setView((prev) => ({ ...prev, viewMode: v }));
 
@@ -1601,7 +1601,7 @@ export function useRunController({
     extendGoal,
     decideEnvelope,
     visibleApproval,
-    approvalForBucket,
+    approvalsForBucket,
     setViewMode,
   };
 }

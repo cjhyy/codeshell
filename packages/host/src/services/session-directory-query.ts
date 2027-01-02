@@ -43,7 +43,7 @@ import {
   writeSessionSettings,
 } from "./session-directory-writes.js";
 import type { SessionSettingDefaults } from "./session-settings.js";
-import { readTeamRun, type TeamRunQuery } from "./team-run-read.js";
+import { isAssignmentRun, readTeamRun, type TeamRunQuery } from "./team-run-read.js";
 
 type Registration = {
   sessionId: string;
@@ -102,7 +102,10 @@ export type DirectoryChanged = { projectId: string; sessionId: string };
 /** A run still recorded as active although its output failed. Only the Host knows if it is over. */
 export type UnsettledRun = { sessionId: string; runId: string };
 export type DirectoryCommand =
-  | { kind: "botGroup"; projectId: string; sessionId: string }
+  /** `relay` is for showing a member's requests in the lead's chat, and has a stricter rule. */
+  | { kind: "botGroup"; projectId: string; sessionId: string;
+      /** Refuse unless this run of this member is an assignment of the lead. */
+      relay?: { sessionId: string; runId: string } }
   /** For a lead and members that the caller has just authorized. */
   | ({ kind: "teamRun" } & TeamRunQuery)
   | { kind: "dispatchHeads" }
@@ -623,7 +626,7 @@ export class SessionDirectoryQuery {
 
   /** A bounded, explicit roster lookup. The caller still has to authorize the
    * lead and every materialized peer. Never put peer addresses in a list. */
-  private botGroup({ projectId, sessionId }: Extract<DirectoryCommand, { kind: "botGroup" }>): DirectoryAnswer {
+  botGroupInTransaction({ projectId, sessionId, relay }: Extract<DirectoryCommand, { kind: "botGroup" }>): DirectoryAnswer {
     const empty = { kind: "botGroup" as const };
     const read = (id: string, role: "lead" | "member") => {
       const registration = this.registration(id);
@@ -642,6 +645,10 @@ export class SessionDirectoryQuery {
     if (!plan || !validSessionMessagePlan(plan, sessionId) || plan.teamId !== teamId) return empty;
     const group = plan.group;
     if (!group) return { ...empty, lead, teamId };
+    // A member also has turns of its own, with the user in its private chat or
+    // after a background result. Only the order's run speaks for the team.
+    if (relay && !isAssignmentRun(this.db, { ...lead, teamId }, relay))
+      return { ...empty, lead, teamId };
     const identity = (state: SessionState) => state.profileChoice
       ? state.profileChoice.kind === "profile" ? state.profileChoice.name : undefined
       : state.workspaceProfile;
@@ -663,8 +670,17 @@ export class SessionDirectoryQuery {
       }
       const peer = read(id, "member");
       if (!peer || peer.candidate.incarnation !== proof.firstIncarnation ||
-          peer.teamId !== teamId || peer.state.sessionMessageTeamId !== teamId ||
-          identity(peer.state) !== group.roster[index + 1]!.profileName) return missing;
+          peer.teamId !== teamId || identity(peer.state) !== group.roster[index + 1]!.profileName)
+        return missing;
+      // Proven so far: this lead's first registration reserved the address, and
+      // the first Session registered there is still the one in place, in this
+      // project, with this team's metadata and the roster's profile. Only a
+      // host message that starts a member binds it, so one the user opened in
+      // a private chat first stays unbound. The binding carries no access
+      // rights, and its absence does not exclude the member. A binding to
+      // another team, or a plan of its own, does.
+      const { sessionMessageTeamId: bound, sessionMessagePlan: own } = peer.state;
+      if (bound !== teamId && (bound !== undefined || own)) return missing;
       registered.push(peer.candidate);
       return { id, available: true };
     });
@@ -696,7 +712,7 @@ export class SessionDirectoryQuery {
     const reply = this.db.transaction((): DirectoryAnswer => {
       switch (command.kind) {
         case "botGroup":
-          return this.botGroup(command);
+          return this.botGroupInTransaction(command);
         case "teamRun": {
           const run = readTeamRun(this.db, command);
           return run === undefined ? { kind: "invalid" } : { kind: "teamRun", run };

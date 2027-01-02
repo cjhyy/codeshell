@@ -9,6 +9,7 @@ import {
   roundMemberState,
   roundPhase,
   roundProgress,
+  workOrderStatuses,
   type DispatchRequest,
   type RoundOrder,
   type TeamRound,
@@ -168,6 +169,30 @@ test("what the model reads about a refusal", () => {
   });
 });
 
+test("a deliberate withdrawal reopens just the unstarted assignment", () => {
+  const pull = {
+    kind: "finished",
+    status: "cancelled",
+    reason: "withdrawn",
+    reported: true,
+  } as const;
+  expect(advanceWorkOrder({ status: "started" }, pull)).toBeUndefined();
+  expect(advanceWorkOrder({ status: "queued" }, pull)?.reason).toBe("withdrawn");
+  const team = fixed(
+    done("qa"),
+    order("web", { status: "cancelled", reason: "withdrawn", reported: true }),
+  );
+  expect(roundProgress(team)).toMatchObject({
+    blocked: false,
+    finished: 0,
+    unassigned: 1,
+    pending: [],
+  });
+  expect(arbitrateDispatch(team, request("web")).status).toBe("accepted");
+  expect(arbitrateDispatch(team, request("ops")).status).toBe("refused");
+  expect(roundMemberState(team, "web")).toBe("idle");
+});
+
 test("progress counts only completed and received steps, and what is still out", () => {
   expect(roundProgress(fixed(done("web"), order("qa")))).toEqual({
     blocked: false,
@@ -226,6 +251,10 @@ test("a member shows its latest order of the round", () => {
   expect(state(order("web", { status: "completed" }))).toBe("finished");
   expect(state(done("web"))).toBe("reported");
   expect(state(done("web"), order("web"))).toBe("running");
+  expect(state(order("web", { asking: true }))).toBe("waiting");
+  // Only the latest order counts, and one that ended asks nothing.
+  expect(state(order("web", { asking: true }), order("web"))).toBe("running");
+  expect(state(order("web", { status: "completed", asking: true }))).toBe("finished");
   expect(state(order("web", broken))).toBe("failed");
   expect(state(order("web", undelivered))).toBe("failed");
   expect(state(order("web", { status: "cancelled", reason: "stopped" }))).toBe("cancelled");
@@ -308,5 +337,23 @@ describe("advanceWorkOrder", () => {
     expect(status(gone, completed)).toEqual(["completed", undefined, "finishedAt"]);
     expect(status(gone, lost)).toBeUndefined();
     expect(status({ status: "refused", reason: "not_allowed" }, completed)).toBeUndefined();
+  });
+
+  test("a question opens only on a started order and never outlives it", () => {
+    const from = (value: (typeof workOrderStatuses)[number], change: WorkOrderChange) =>
+      advanceWorkOrder({ status: value }, change);
+    const asked: WorkOrderChange = { kind: "asked" };
+    expect(from("started", asked)).toEqual({ status: "started", times: [], asking: true });
+    for (const other of workOrderStatuses)
+      if (other !== "started") expect(from(other, asked)).toBeUndefined();
+    expect(from("started", { kind: "answered" })).toEqual({
+      status: "started",
+      times: [],
+      asking: false,
+    });
+    for (const end of [completed, lost, { ...lost, status: "cancelled", reason: "stopped" }])
+      expect(from("started", end as WorkOrderChange)).toMatchObject({ asking: false });
+    // A late earlier event says nothing about the question.
+    expect(from("started", { kind: "queued" })).not.toHaveProperty("asking");
   });
 });

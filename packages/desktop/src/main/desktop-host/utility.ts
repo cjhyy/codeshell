@@ -2,10 +2,9 @@ import { gatewayAccess, mobileDeviceGrant } from "./gateway-authority.js";
 import { closeDesktopHost } from "./host-shutdown.js";
 import { mobileSessionViews } from "./mobile-session-views.js";
 import { bindMobileLive } from "./mobile-session-live.js";
-import { releaseDirectoryWorkspace, directoryStorage, sessionIdle, interruptDirectoryTurn } from "./session-directory.js";
+import { releaseDirectoryWorkspace, desktopDirectoryService, directoryStorage, sessionIdle, interruptDirectoryTurn } from "./session-directory.js";
 import { sessionCommits } from "./session-index-changes.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
-import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import { workbenchDirectoryOperation } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { desktopTeamWorkOrders } from "./team-work-orders.js";
@@ -504,8 +503,10 @@ async function releaseLiveWorkspace(id: string) {
   if (runOperations.isRunning(id)) throw Error("Session is running");
   await worker?.releaseWorkspace(id);
 }
-const directoryService = new SessionDirectoryService({
-  ...directoryStorage(storage, sessionReadHostId),
+const directoryService = desktopDirectoryService({
+  storage,
+  hostId: sessionReadHostId,
+  decisions: liveDecisions.decisions,
   gatewayAccess,
   async repair(ids) {
     await index.projectDirectory?.(ids);

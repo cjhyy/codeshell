@@ -10,7 +10,7 @@ import {
 import type { BotStart } from "@cjhyy/code-shell-core/session-v2";
 import { workDraftKey } from "@codeshell/web/hooks/mobileSessionReads";
 import { useBotDraftList } from "@codeshell/web/hooks/useBotDraftList";
-import { chatMentions, relayMember } from "@codeshell/web/lib/botChats";
+import { chatMentions, relayRequest } from "@codeshell/web/lib/botChats";
 import type { BotStartAction } from "@codeshell/web/hooks/useBotChats";
 import { initialHome, scopeOf, type HomeFilter } from "./session-home";
 import { useQuickChat } from "./QuickChatSheet";
@@ -2282,7 +2282,7 @@ function ChatView({
       !a.roomId &&
       (!a.sessionId ||
         a.sessionId === sessionId ||
-        (a.relayedBy?.sessionId === sessionId && relayMember(bot, a.sessionId))),
+        (a.relayedBy?.sessionId === sessionId && relayRequest(bot, a))),
   );
 
   const { inputs, send } = useSessionDelivery({
@@ -2327,7 +2327,7 @@ function ChatView({
   }
   return (
     <KeyboardAvoidingBox style={{ flex: 1 }}>
-      {bot && <BotTaskBar chat={bot} open={onOpenBot} />}
+      {bot && <BotTaskBar chat={bot} held={approvals} open={onOpenBot} />}
       {app.chat.goal ? (
         <Text style={styles.goal} numberOfLines={2}>
           🎯 {app.chat.goal.replace(/^◎ /, "")}
@@ -2365,9 +2365,7 @@ function ChatView({
             <Fragment
               key={JSON.stringify([approval.sessionId, approval.requestId, approval.generation])}
             >
-              {approval.relayedBy && bot && (
-                <BotRelayHeader chat={bot} sessionId={approval.sessionId} />
-              )}
+              {approval.relayedBy && bot && <BotRelayHeader chat={bot} request={approval} />}
               <ApprovalCard
                 approval={approval}
                 relayDrafts={app.relayDrafts}

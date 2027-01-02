@@ -110,17 +110,31 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
       () => !manager.isUnavailable(targetId) && !targetSession.wasCancelledSinceLastTurn(),
     );
   wake?.assertCanStart();
+  const teamPort = sourceSession && input.teamId && !plugin ? input.teamPort : undefined;
+  // The lead can still edit or withdraw an assignment that waits. Like a user's
+  // own queued message, it joins the conversation once its run starts, in the
+  // words it runs with. One that is withdrawn never appears there.
+  let waiting = !!teamPort && (targetSession.isBusy() || targetSession.queueDepth() > 0);
+  const showWaiting = () => {
+    if (!waiting) return;
+    waiting = false;
+    publishMessage();
+  };
   const tracker = trackSessionMessage(input, messageId, {
     start: () => {
       if (plugin) publishMessage();
       host.observeRunBoundary("start");
     },
     end: () => host.observeRunBoundary("end"),
-    notify: host.notify,
+    notify: (event) => {
+      // It failed before its run. The error needs the assignment it is about.
+      showWaiting();
+      host.notify(event);
+    },
     enqueueResult: host.enqueueResult,
     wake: host.wake,
   });
-  if (!plugin) publishMessage();
+  if (!plugin && !waiting) publishMessage();
   // A draft dispatched by the coordinator has no renderer request id. Mint
   // its private proof only after the Host resolves the target's workspace
   // and admits its run. A conflicting or resumed run cannot emit a creation.
@@ -137,6 +151,20 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
           proofId: randomUUID(),
         }
       : undefined;
+  const epoch = sourceSession?.cancellationEpoch;
+  let line: ReturnType<NonNullable<typeof input.teamPort>> | undefined;
+  if (sourceSession && teamPort) {
+    line = teamPort({
+      messageId,
+      queue: targetSession.teamQueueHandle(() => line?.contact, message => { input.message = message; }),
+      current: () =>
+        manager.get(input.sourceSessionId) === sourceSession &&
+        sourceSession.cancellationEpoch === epoch &&
+        manager.get(targetId) === targetSession && !manager.isUnavailable(targetId) &&
+        !manager.isUnavailable(input.sourceSessionId),
+      publish: host.enqueueResult,
+    });
+  }
   const run = targetSession.enqueueTurn(input.message, {
     cwd: targetSlice.cwd,
     workspaceContext: targetSlice.workspaceContext,
@@ -147,6 +175,7 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
     // Only a newly materialized peer can acquire the launch's display group.
     sessionMessageTeamId: targetAlreadyExists ? undefined : input.teamId,
     teamAssignment: tracker.decisions,
+    teamContact: line?.contact,
     captureSessionV2Creation: creation?.proofId,
     sessionMessageOrigin: creation && !host.workspaceBridgeEnabled ? "hub" : undefined,
     sessionMessageTargets: input.catalog,
@@ -154,6 +183,7 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
     ...admittedTurnOpts(profileModel ? { ...admitted, ...profileModel } : admitted),
     ...wake,
     onStream: (event: StreamEvent) => {
+      showWaiting();
       if (
         creation &&
         event.type === "session_started" &&
@@ -169,6 +199,7 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
     },
     approvalRouter: host.approvalRouter,
   });
+  if (line) void run.then(line.close, line.close);
   workOrder?.queued();
   const receipt = tracker.acknowledge(run);
   // A queued/started acknowledgement can precede the report by hours.

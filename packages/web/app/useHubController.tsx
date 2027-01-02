@@ -47,7 +47,7 @@ import { HubQuickChat } from "./HubQuickChat.js";
 import { useBotChats } from "../src/hooks/useBotChats.js";
 import { useBotDraftList } from "../src/hooks/useBotDraftList.js";
 import { RelayHeader } from "./BotWorkspace.js";
-import { relayMember } from "../src/lib/botChats.js";
+import { relayRequest } from "../src/lib/botChats.js";
 import type { BotDraft } from "../src/lib/botChats.js";
 import { hubInput, useHubQueue } from "./hub-session/queue.js";
 import { HubSessionLink } from "./hub-session/link.js";
@@ -1420,6 +1420,7 @@ export function useHubController({
     approvals: Object.values(approvalState).map((a) => ({
       id: a.payload.requestId,
       sessionId: a.payload.sessionId,
+      assignment: a.payload.assignment,
       ...(isDeferredQuestion(a.payload) ? { asynchronous: true } : {}),
     })),
     approvalCount,
@@ -1427,10 +1428,10 @@ export function useHubController({
     // A resolution removes its card; changing the selected session only hides it.
     approvalContent: Object.values(approvalState).map((a) => (
       <React.Fragment key={JSON.stringify([a.payload.sessionId,a.payload.requestId])}>
-      <RelayHeader chat={bots.current} sessionId={a.payload.sessionId} />
+      <RelayHeader chat={bots.current} request={a.payload} />
       <HubApprovalCard
         payload={a.payload}
-        hidden={!!a.payload.sessionId && a.payload.sessionId !== activeId && !relayMember(bots.current,a.payload.sessionId)}
+        hidden={!!a.payload.sessionId && a.payload.sessionId !== activeId && !relayRequest(bots.current, a.payload)}
         onDecide={decide}
         onKeepWaiting={keepWaiting}
         busy={
