@@ -498,7 +498,8 @@ test("最后一批帧投影时目录被占用，释放后无需打开会话就�
   await f.index.projectDirectory!([sessionId]);
   const reader = sqliteDriver()!(join(f.historyDirectory, "directory.sqlite"));
   try {
-    reader.exec("PRAGMA busy_timeout=100");
+    // These reads may meet the very write they are waiting for.
+    reader.exec("PRAGMA busy_timeout=5000");
     const watermark = () =>
       reader.get<{ watermark: number }>(
         "SELECT watermark FROM directory_activity WHERE sessionId=?",
