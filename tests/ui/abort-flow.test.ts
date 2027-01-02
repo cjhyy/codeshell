@@ -1,9 +1,9 @@
 /**
  * Abort-flow integration — exercises the Phase 2/3 collaboration between
  * QueryGuard and chatStore on user-cancel:
- *  - forceEnd flips the guard to idle synchronously
  *  - commitInterruptedStreaming captures the partial assistant text + suffix
- *  - a "late chunk" arriving after forceEnd does NOT cause a double-commit
+ *  - the Host's answer to the stop flips the guard to idle
+ *  - a "late chunk" arriving after that does NOT cause a double-commit
  *    because the streaming flag is already cleared.
  */
 import { test, expect } from "bun:test";
@@ -14,7 +14,7 @@ function reset() {
   chatStore.setEntries([]);
 }
 
-test("forceEnd + commitInterruptedStreaming yields a single interrupted entry", () => {
+test("a stopped turn + commitInterruptedStreaming yields a single interrupted entry", () => {
   reset();
   const g = new QueryGuard();
   const token = g.reserve()!;
@@ -24,7 +24,8 @@ test("forceEnd + commitInterruptedStreaming yields a single interrupted entry", 
 
   // Simulate Esc
   chatStore.commitInterruptedStreaming("\n\n[Request interrupted by user]");
-  g.forceEnd("user-cancel");
+  expect(g.getSnapshot()).toBe(true);
+  g.endLocalResponse(token);
 
   const entries = chatStore.getEntries();
   const assistantEntries = entries.filter((e) => e.type === "assistant_text");
@@ -38,7 +39,7 @@ test("forceEnd + commitInterruptedStreaming yields a single interrupted entry", 
   expect(g.getSnapshot()).toBe(false);
 });
 
-test("late chunk after forceEnd does not double-write the partial", () => {
+test("late chunk after the turn ended does not double-write the partial", () => {
   reset();
   const g = new QueryGuard();
   const token = g.reserve()!;
@@ -48,7 +49,7 @@ test("late chunk after forceEnd does not double-write the partial", () => {
 
   // User Esc — partial captured + suffix appended
   chatStore.commitInterruptedStreaming("\n\n[Request interrupted by user]");
-  g.forceEnd("user-cancel");
+  g.endLocalResponse(token);
 
   // Late chunk lands and engine's catch tries to commit again. Since the
   // streaming flag has been cleared, the second call is a no-op on the
@@ -62,24 +63,5 @@ test("late chunk after forceEnd does not double-write the partial", () => {
   if (first.type === "assistant_text") {
     const occurrences = first.text.split("[Request interrupted by user]").length - 1;
     expect(occurrences).toBe(1);
-  }
-});
-
-test("forceEnd while guard is RESERVED (no controller yet) — partial still committed cleanly", () => {
-  reset();
-  const g = new QueryGuard();
-  g.reserve(); // RESERVED, no controller attached
-
-  chatStore.append({ type: "assistant_text", text: "early bytes", streaming: true });
-
-  chatStore.commitInterruptedStreaming("\n\n[Request interrupted by user]");
-  g.forceEnd("user-cancel"); // should not throw even without controller
-
-  expect(g.getSnapshot()).toBe(false);
-  const entries = chatStore.getEntries();
-  const last = entries[entries.length - 1];
-  if (last.type === "assistant_text") {
-    expect(last.streaming).toBe(false);
-    expect(last.text).toContain("early bytes");
   }
 });

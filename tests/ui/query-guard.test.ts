@@ -10,10 +10,10 @@ test("idle → reserve → tryStart → end happy path", () => {
   const ac = new AbortController();
   expect(g.tryStart(ac, token!)).toBe(true);
   expect(g.getSnapshot()).toBe(true);
-  expect(g.getSignal()).toBe(ac.signal);
+  expect(g.ownsLocalRun(token!, ac)).toBe(true);
   g.end(token!);
   expect(g.getSnapshot()).toBe(false);
-  expect(g.getSignal()).toBe(null);
+  expect(g.ownsLocalRun(token!, ac)).toBe(false);
 });
 
 test("second reserve while busy returns false", () => {
@@ -26,26 +26,6 @@ test("tryStart without reserve returns false", () => {
   const g = new QueryGuard();
   const ac = new AbortController();
   expect(g.tryStart(ac, 1)).toBe(false);
-  expect(g.getSnapshot()).toBe(false);
-});
-
-test("forceEnd while running aborts the controller", () => {
-  const g = new QueryGuard();
-  const token = g.reserve()!;
-  const ac = new AbortController();
-  g.tryStart(ac, token);
-  const abortSpy = mock(() => {});
-  ac.signal.addEventListener("abort", abortSpy);
-  g.forceEnd("user-cancel");
-  expect(abortSpy).toHaveBeenCalledTimes(1);
-  expect(ac.signal.aborted).toBe(true);
-  expect(g.getSnapshot()).toBe(false);
-});
-
-test("forceEnd while reserved (no controller yet) returns to idle without throwing", () => {
-  const g = new QueryGuard();
-  g.reserve();
-  expect(() => g.forceEnd("user-cancel")).not.toThrow();
   expect(g.getSnapshot()).toBe(false);
 });
 
@@ -77,15 +57,6 @@ test("cancelReservation rolls back reserve()", () => {
   expect(g.getSnapshot()).toBe(false);
   // Should be reservable again
   expect(g.reserve()).not.toBeNull();
-});
-
-test("forceEnd() on idle is a no-op (no notify)", () => {
-  const g = new QueryGuard();
-  const cb = mock(() => {});
-  g.subscribe(cb);
-  g.forceEnd("user-cancel"); // already idle
-  expect(cb).not.toHaveBeenCalled();
-  expect(g.getSnapshot()).toBe(false);
 });
 
 test("a throwing listener does not block other listeners or state changes", () => {
