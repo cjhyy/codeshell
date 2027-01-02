@@ -677,7 +677,13 @@ try {
   await waitProvider("EXPLICIT");
   report.main = await mainState();
   assert.ok(
-    report.main.calls.every((call) => String(call.id).startsWith("workbench:")),
+    report.main.calls.every(({ id, method }) =>
+      // The Host itself hands a waiting message to the running turn, and stops
+      // that turn when a message is to guide the Session at once.
+      method === "agent/steer"
+        ? id.startsWith("queue-insert:")
+        : id.startsWith("workbench:") || (method === "agent/cancel" && id.startsWith("guide:")),
+    ),
     "Every command must cross the negotiated Host ingress",
   );
   assert.deepEqual(

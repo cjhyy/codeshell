@@ -483,6 +483,8 @@ export interface MobileTurnQueueEntry {
   status: MobileTurnQueueEntryStatus;
   held?: "access_removed";
   copyable?: true;
+  /** `insert`: the running turn reads it next. `window`: the computer must open a window first. */
+  wait?: "insert" | "window";
   /** Session queue actions available after a handoff ended. */
   removable?: true;
   retryable?: true;

@@ -259,3 +259,39 @@ test("a control uses the live owner and never switches producer after a refusal"
   } as HostRequestContext)).rejects.toThrow("revoked");
   expect(seen).toHaveLength(4);
 });
+
+test("the Host hands a waiting message to Core without any window, an external turn needs its own", async () => {
+  const delivered: object[] = [];
+  let live = false;
+  const runtime = new DesktopSessionRuntime(new Map(), {
+    async hostId() { return "host"; },
+    workspace: (_target, _ctx, read) => read("/work"),
+    descriptor: () => ({ ...builtinExternalRuntimes.get("codex")!, sessionOperations: { append: true } }),
+    async append(id, owner, input) {
+      delivered.push([id, owner, input.inputId]);
+      return "inserted";
+    },
+    view: () => live ? { live: true, ownerWebContentsId: 3, runtimeEpoch: 1, runActive: true,
+      running: true, active: true, retained: false, faulted: false, queuedAtTerminal: 0,
+      runId: "original", modelKey: "codex/test", goalToolsAvailable: true } : undefined,
+  });
+  const answers: unknown[] = [{ accepted: false }, { accepted: true }];
+  const steer = async (params: object) => {
+    delivered.push(params);
+    return answers.shift();
+  };
+  expect(await runtime.append("s", action, steer)).toEqual({ kind: "stale" });
+  expect(await runtime.append("s", action, steer)).toEqual({ kind: "pending", turnId: "original" });
+  // The same message is never handed over twice.
+  expect(await runtime.append("s", action, steer)).toEqual({ kind: "pending", turnId: "original" });
+  const native = { sessionId: "s", clientMessageId: "stable", id: "draft", expectedRunId: "original", text: "hello" };
+  expect(delivered).toEqual([native, native]);
+  // No answer is not a refusal.
+  expect(await runtime.append("other", action, steer)).toEqual({ kind: "unknown" });
+  live = true;
+  delivered.length = 0;
+  expect(await runtime.append("external", action, steer)).toEqual({ kind: "unsupported" });
+  const window = { assertCurrent() {}, identity: { webContentsId: 3 } } as HostRequestContext;
+  expect(await runtime.append("external", action, steer, window)).toEqual({ kind: "inserted", turnId: "original" });
+  expect(delivered).toEqual([["external", 3, "stable"]]);
+});

@@ -25,6 +25,8 @@ export interface QueuedItem {
   /** Sent into the running turn, but no reply says whether it arrived. Never resent by itself. */
   unconfirmed?: true;
   hostQueued?: true;
+  /** Why the Host still holds it: the running turn reads it next, or a window must open. */
+  wait?: "insert" | "window";
   rejected?: true;
   held?: "access_removed";
   copyable?: true;

@@ -624,6 +624,17 @@ export function bindHostWorker(
       if (reply.status !== "result") throw Error("Quick Chat refusal not confirmed");
       return reply.result;
     },
+    /** Hands a waiting message to the turn that is running. Core checks the run. */
+    async steerWork(params: Record<string, unknown>) {
+      if (!active || !core.hasLiveWorker() || isHostQuickChatId(params.sessionId as string)) return;
+      checkNativeWrite("agent/steer", params);
+      const reply = await core.request("agent/steer", params, {
+        id: "queue-insert:" + randomUUID(), timeoutMs: 30_000, consume: true,
+        ensureWorker: false, failFast: true, settleOnExit: true,
+        meta: { origin: "host", producer: "session-bridge" },
+      });
+      return reply.status === "result" ? reply.result : undefined;
+    },
     async interruptWork(sessionId: string, expectedRunId: string) {
       if (!active || !core.hasLiveWorker() || isHostQuickChatId(sessionId)) return false;
       return interruptSessionTurn(sessionId, expectedRunId, observers.inputs?.commands, params => {

@@ -568,6 +568,7 @@ const sessionReads = sessionV2Methods(
     releaseLiveWorkspace,
     reserve: reserveWorkbenchCommit,
     visibility: () => server!.sessionV2VisibilityRevision(),
+    window: id => !!server?.queueWindow(id),
     live(id) {
       return {
         ...liveDecisions.decisions.counts(id),
@@ -584,6 +585,11 @@ const sessionReads = sessionV2Methods(
 const queues = desktopQueues({
   service: directoryService, sessions: sessionReads, hostId: sessionReadHostId, admit: admitLocalRun,
   window: id => server?.queueWindow(id), worker: () => worker,
+  running(id) {
+    const view = runtimeControl?.view(id);
+    return view?.live ? (view.runActive ? view.runId ?? undefined : undefined) : runOperations.currentRun(id);
+  },
+  append: (...args) => server!.appendWork(...args),
   notify: event => im?.notifyBoundInput(event) ?? Promise.reject(Error("IM gateway is not ready")),
   idle: id => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
   authority: {
@@ -1259,7 +1265,7 @@ parent.on("message", ({ data, ports }) => {
       runtimeBindings(sessionReadHostId, (options) => catalog.list(options), runtimeDirectory,
         externalRuntimeEnabled, id => runtimeControl?.view(id),
         (id, caller, input) => runtimeControl?.append(id, caller, input) ?? Promise.resolve("stale"),
-        sessionVisibility),
+        sessionVisibility, (id, withdrawn) => directoryService.decideQueue(id, { withdrawn })),
     );
     // The Host-owned no-repo root is the unassigned project's only grant. Make
     // it before reporting ready, so a first read waits for it instead of

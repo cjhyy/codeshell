@@ -135,10 +135,17 @@ export class SessionQueue {
   }
 
   /** `resend`: a person is sending a missing input again under its own key. */
-  async enqueue(item: Enqueue["item"], priority?: "goal", resend = false) {
+  async enqueue(
+    item: Enqueue["item"],
+    priority?: "goal",
+    resend = false,
+    deliver?: Enqueue["deliver"],
+  ) {
     if (!this.snapshot) await this.refresh();
+    // A Host that does not report why a message waits cannot choose its turn either.
+    const choice = deliver && this.snapshot?.waitInfo ? { deliver } : undefined;
     await this.edit(
-      { kind: "enqueue", generation: this.require().generation, item, priority },
+      { kind: "enqueue", generation: this.require().generation, item, priority, ...choice },
       this.port,
       resend,
     );
@@ -147,7 +154,8 @@ export class SessionQueue {
   async guide(expectedRunId: string, item?: Enqueue["item"], resend = false) {
     const fence = this.require();
     await this.edit(
-      item ? { kind: "enqueue", ...fence, item, guideRunId: expectedRunId }
+      item
+        ? { kind: "enqueue", ...fence, item, guideRunId: expectedRunId }
         : { kind: "guide", ...fence, expectedRunId },
       this.port,
       resend,

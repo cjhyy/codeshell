@@ -19,6 +19,7 @@ export interface QueuedInputPreview {
   removable?: boolean;
   retryable?: boolean;
   hostQueued?: boolean;
+  wait?: "insert" | "window";
   otherSender?: boolean;
   paused?: boolean;
   moveUp?: () => void;
@@ -224,6 +225,11 @@ export function QueuedInputCard({
                     {t("chat.queue.attachmentsDeferredHint")}
                   </span>
                 )}
+                {typeof item !== "string" && item.wait && (
+                  <span className="text-xs text-muted-foreground" data-queued-wait={item.wait}>
+                    {t(item.wait === "insert" ? "chat.queue.inserting" : "chat.queue.needsWindow")}
+                  </span>
+                )}
                 {typeof item !== "string" && beingDelivered(item) && (
                   <SlowDeliveryNote delayMs={sendingNoteDelayMs} />
                 )}
@@ -259,6 +265,7 @@ export function QueuedInputCard({
               {i > 0 &&
                 typeof item !== "string" &&
                 item.moveUp &&
+                item.wait !== "insert" &&
                 !needsReview &&
                 // Nothing can overtake a message whose fate is still open.
                 !awaitsReview(items[i - 1]!) && (

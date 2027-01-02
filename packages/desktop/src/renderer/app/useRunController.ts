@@ -354,9 +354,8 @@ export function useRunController({
   const queueError = () => toast({ message: t("misc.app.queueChangeFailed"), variant: "error" });
   const workQueue = useWorkQueue(activeBucket, queuedInputs, {
     set: setQueuedInputs, injected: injectedSteerIdsRef.current,
-    returned: id => steeredIdsRef.current.delete(id),
     confirmed,
-    failed: queueError, wake: () => refreshOffers(v => v + 1),
+    failed: queueError,
   });
   const goalYieldIdsRef = useRef(new Set<string>());
   const dispatchedGoalAnswers = useRef(new WeakSet<QueuedItem>());
@@ -1004,7 +1003,8 @@ export function useRunController({
   const settlingSteersRef = useRef(new Set<string>());
   const settleUnconfirmedSteers = (bucket: string): boolean => {
     const waiting = (queuedInputs[bucket] ?? []).filter(
-      (item) => (window.codeshell.sessionV3 || item.unconfirmed) && steeredIdsRef.current.has(item.id),
+      (item) => !item.hostQueued && (window.codeshell.sessionV3 || item.unconfirmed) &&
+        steeredIdsRef.current.has(item.id),
     );
     const engineSessionId = resolveEngineSessionIdForBucket(bucket);
     for (const { id } of waiting) {
@@ -1014,7 +1014,6 @@ export function useRunController({
         settlingSteersRef.current.delete(id);
         // Dismissed, confirmed or resent by the user meanwhile.
         if (!steeredIdsRef.current.delete(id)) return;
-        workQueue.get(bucket)?.settle(id, removed ? "queued" : "unconfirmed");
         setQueuedInputs((prev) => setQueuedInputUnconfirmed(prev, bucket, id, !removed));
         if (removed) refreshOffers(v => v + 1);
       };
@@ -1081,25 +1080,8 @@ export function useRunController({
         return n;
       });
     }
-    if (item?.hostQueued) {
-      if (item.otherSender || item.paused || item !== queuedInputs[bucket]?.[0]) return;
-      const view = workQueue.get(bucket);
-      const goal = mainChatRef.current[bucket]?.activeGoal;
-      if (item.goalReplyKey && goalReplyKey(goal ?? null, goalQuestionOf(goal ?? null)?.text) !== item.goalReplyKey) {
-        if (goal) view?.cancel(item.id);
-        else void view?.queue.refresh();
-        return;
-      }
-      view?.send(item, (accepted, unsent) =>
-        submitInput(item.text, {
-          bucket, clientMessageId: item.clientMessageId,
-          displayText: item.displayText, attachments: item.attachments,
-          suppressGoal: item.suppressGoal,
-          goalReplyKey: item.goalReplyKey, continueGoal: !!item.goalReplyKey, onQueuedAccepted: accepted,
-          onUnsent: () => { modelQueueRecovery.current.set(bucket, null); unsent(); },
-        }));
-      return;
-    }
+    // The Host sends what it holds, and decides whether an answer still fits its question.
+    if (item?.hostQueued) return;
     if (item?.goalReplyKey) {
       if (dispatchedGoalAnswers.current.has(item)) return;
       dispatchedGoalAnswers.current.add(item);
@@ -1491,11 +1473,11 @@ export function useRunController({
     const bucket = activeBucket;
     // Drop BY ID, not index — the queue may shift between click and the async
     // unsteer reply (another item could inject/remove meanwhile).
-    const drop = (withdrawn = false): void => {
+    const drop = (): void => {
       pendingLaunchesRef.current.get(bucket)?.followUps.delete(item.id);
       steeredIdsRef.current.delete(item.id);
       injectedSteerIdsRef.current.delete(item.id);
-      if (item.hostQueued) workQueue.get(bucket)?.cancel(id, withdrawn);
+      if (item.hostQueued) workQueue.get(bucket)?.cancel(id);
       else setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, item.id));
     };
     const engineSessionId = resolveEngineSessionIdForBucket(bucket);
@@ -1516,7 +1498,7 @@ export function useRunController({
     void withdrawWork(engineSessionId, item.id).then((res) => {
       const removed = (res as { result?: { removed?: boolean } })?.result?.removed;
       // An unconfirmed entry may never have arrived, so no later event would remove it.
-      if (removed === true || item.unconfirmed) drop(removed === true);
+      if (removed === true || item.unconfirmed) drop();
     }).catch(() => setQueuedInputs(prev => setQueuedInputUnconfirmed(prev, bucket, id, true)));
   };
 
@@ -1755,14 +1737,13 @@ export function useRunController({
         if (!turn) continue;
         let queueOnly = false;
         for (const item of queuedInputs[bucket]!) {
-          if (item.otherSender || item.paused || item.awaitingRegistration) break;
+          // The Host hands its own messages to the running turn.
+          if (item.hostQueued || item.awaitingRegistration) break;
           if (!canSteerQueuedItem(item)) queueOnly = true;
           const { id } = item;
           if (item.rejected || item.unconfirmed || goalYieldIdsRef.current.has(id) || injectedSteerIdsRef.current.has(id) ||
               steeredIdsRef.current.has(id) || offering.current.has(id)) continue;
-          const request = item.hostQueued ? workQueue.get(bucket)?.offer(item, turn, queueOnly)
-            : offerWork(engineSessionId, turn, item, queueOnly);
-          if (!request) continue;
+          const request = offerWork(engineSessionId, turn, item, queueOnly);
           goalYieldIdsRef.current.add(id);
           const offer = request.then(kind => {
             if (injectedSteerIdsRef.current.has(id)) return;

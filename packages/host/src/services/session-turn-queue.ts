@@ -12,6 +12,7 @@ type Entry = Omit<Snapshot["items"][number], "mine"> & {
   token?: string;
   holder?: string;
   offered?: boolean;
+  deliver?: "current";
   goal?: boolean;
   relayInput?: string;
   /** Only these items belong to the requested interrupt, never later arrivals. */
@@ -129,6 +130,8 @@ export function sessionQueue(
     hostClaim?: true;
     grant?: string;
     access?: { grant: string; principal: string }[];
+    /** This Session's runtime starts only from an open window, and none is. */
+    needsWindow?: boolean;
   },
   permit?: Int32Array,
 ): DirectoryAnswer {
@@ -165,6 +168,7 @@ export function sessionQueue(
         ...(entries[0]?.dispatchId && { hostDispatch: true as const }),
       }),
       ...(request.accessInfo === 1 && { accessInfo: 1 as const }),
+      ...(request.waitInfo === 1 && { waitInfo: 1 as const }),
       ...(copiedText !== undefined && { copiedText }),
       items: entries.map(
         (
@@ -179,6 +183,9 @@ export function sessionQueue(
             token: held,
             relayInput,
             held: reason,
+            deliver,
+            offered,
+            dispatchId,
           },
           i,
         ) => ({
@@ -202,6 +209,13 @@ export function sessionQueue(
               retryable: true as const,
             }),
           ...(!reason && owner === principal && payload && { payload }),
+          ...(request.waitInfo === 1 && {
+            ...(deliver && { deliver }),
+            ...(offered && held && status === "unconfirmed"
+              ? { wait: "insert" as const }
+              : i === 0 && status === "queued" && !paused && !reason &&
+                dispatchId === "desktop" && ownership?.needsWindow && { wait: "window" as const }),
+          }),
         }),
       ),
     };
@@ -303,8 +317,16 @@ export function sessionQueue(
     return { kind: "denied" };
   if (revoked) save();
   if (action.kind === "read") {
+    // Messages stored before the Host sent them itself: nothing else would now.
+    let adopted = false;
+    for (const e of entries)
+      if (!e.dispatchId && !e.held && e.status === "queued" && ownership?.dispatchId &&
+          e.principal === principal && e.grant === ownership.grant) {
+        e.dispatchId = ownership.dispatchId;
+        adopted = true;
+      }
     // Also repair the order of queues saved by earlier versions.
-    save(reconcile());
+    save(reconcile() || adopted);
     return result();
   }
   if (action.generation !== generation) return { kind: "conflict" };
@@ -362,6 +384,7 @@ export function sessionQueue(
         goal,
         dispatchId: ownership?.dispatchId,
         grant: ownership?.grant,
+        ...(action.deliver && !goal && !guideRunId && { deliver: action.deliver }),
       };
       newKeys.push(entry);
       if (guideRunId) entry.guideRunId = guideRunId;
@@ -448,7 +471,8 @@ export function sessionQueue(
       if (action.mode === "send" && (ownership?.hostClaim
           ? !current?.dispatchId || current.dispatchId !== ownership.dispatchId
           : current?.dispatchId)) return { kind: "conflict" };
-      if (action.mode === "offer" && current?.dispatchId && principal !== "desktop")
+      // What the Host sends, only the Host hands to a running turn.
+      if (action.mode === "offer" && current?.dispatchId && !ownership?.hostClaim)
         return { kind: "conflict" };
       if (
         !current ||
@@ -563,6 +587,8 @@ export type QueueDecision =
         reason: string;
       };
     }
+  /** Its sender took back a message the running turn had not read. */
+  | { withdrawn: string }
   /** A run ended without reading these messages: they are waiting again. */
   | { unread: { id: string; clientMessageId?: string }[] };
 
@@ -582,6 +608,17 @@ export function decideQueue(
     db.run(
       "UPDATE session_turn_queue SET entries=?,version=version+1 WHERE sessionId=? AND incarnation=?",
       [JSON.stringify(entries), ...key],
+    );
+    return true;
+  }
+  if (decision !== "hold" && "withdrawn" in decision) {
+    const left = entries.filter(
+      (e) => !(e.id === decision.withdrawn && e.offered && e.status === "unconfirmed"),
+    );
+    if (left.length === entries.length) return false;
+    db.run(
+      "UPDATE session_turn_queue SET paused=?,entries=?,version=version+1 WHERE sessionId=? AND incarnation=?",
+      [Number(!!row?.paused && hasPending(left)), JSON.stringify(left), ...key],
     );
     return true;
   }

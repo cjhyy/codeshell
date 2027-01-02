@@ -22,6 +22,8 @@ export interface RuntimeBindings {
   descriptor(key: string, cwd?: string): ExternalRuntimeDescriptor | undefined;
   view(id: string): ExternalRuntimeSessionView | undefined;
   visibility?(id: string): Promise<"visible" | "absent" | "hidden">;
+  /** Its sender took this message back from the running turn. */
+  withdrawn?(sessionId: string, id: string): Promise<void>;
   append?(id: string, owner: number, input: Parameters<Adapter["append"]>[0]): ReturnType<Adapter["append"]>;
 }
 
@@ -30,6 +32,11 @@ import { boundCapabilities, modelCapabilities } from "../session-capabilities.js
 
 function completed(value: unknown): SessionControlResult {
   return { kind: "completed", value: JSON.parse(JSON.stringify(value ?? null)) };
+}
+
+function steered(result: unknown) {
+  const accepted = (result as { accepted?: unknown } | null)?.accepted;
+  return accepted === true ? "pending" as const : accepted === false ? "stale" as const : "unknown" as const;
 }
 
 /** Only this transport adapter knows the private Worker and CLI dialects.
@@ -101,9 +108,35 @@ export class DesktopSessionRuntime {
         const live = view?.live ? view : undefined;
         if (live) await this.checkExternal(ctx, sessionId);
         const adapter = this.adapter(ctx, sessionId, live);
-        return this.service.control(sessionId, adapter, action);
+        const result = await this.service.control(sessionId, adapter, action);
+        if (action.kind === "withdraw" && result.kind === "completed" &&
+            (result.value as { removed?: unknown } | null)?.removed === true)
+          await this.bindings!.withdrawn?.(sessionId, action.id);
+        return result;
       },
     };
+  }
+
+  /** The Host's own delivery of a waiting message into the running turn. Only
+   * an external runtime acts through a window; Core reads its worker directly. */
+  async append(
+    sessionId: string, action: Parameters<Adapter["append"]>[0],
+    steer: (params: Params) => Promise<unknown>, window?: HostRequestContext,
+  ): Promise<SessionControlResult> {
+    const view = this.bindings?.view(sessionId);
+    if (view?.live) {
+      if (!window) return { kind: "unsupported" };
+      await this.checkExternal(window, sessionId);
+      return this.service.control(sessionId, this.adapter(window, sessionId, view), action);
+    }
+    return this.service.control(sessionId, {
+      capabilities: nativeSessionCapabilities(),
+      current: () => !this.bindings?.view(sessionId)?.live,
+      append: async ({ kind: _, inputId, ...args }) =>
+        steered(await steer({ ...args, sessionId, clientMessageId: inputId })),
+      queue() {},
+      control: async () => ({ kind: "unsupported" }),
+    }, action);
   }
 
   async send(channel: "native" | "external", params: Params, ctx: HostRequestContext) {
@@ -178,9 +211,7 @@ export class DesktopSessionRuntime {
       append: async input => {
         if (external) return this.bindings?.append?.(sessionId, ctx.identity.webContentsId, input) ?? "unsupported";
         const { kind: _, inputId, ...args } = input;
-        const result = await invoke("agent/steer", { ...args, sessionId, clientMessageId: inputId });
-        const accepted = (result as { accepted?: unknown } | null)?.accepted;
-        return accepted === true ? "pending" : accepted === false ? "stale" : "unknown";
+        return steered(await invoke("agent/steer", { ...args, sessionId, clientMessageId: inputId }));
       },
       queue: () => {
         // The existing queue already holds the draft. Yield only once for this input.

@@ -21,6 +21,11 @@ export const workbenchMessages = {
     "电脑未能保存访问许可，请检查磁盘后重试。",
     "The computer could not save access. Check its storage and retry.",
   ],
+  queueInserting: ["当前步骤结束后读取", "Read after the current step"],
+  queueNeedsWindow: [
+    "在电脑上打开 CodeShell 窗口后发送",
+    "Sent once a CodeShell window is open on the computer",
+  ],
   queueDeviceRemoved: [
     "来源设备已失去访问权限，此消息已搁置。",
     "The sending device lost access. This message is on hold.",

@@ -24,7 +24,30 @@ export type QueueDispatchPort = {
     token: string,
   ): Promise<"accepted" | "rejected" | "unknown">;
   close?(): void;
+  /** The turn this Session is running, where its runtime can read a message meanwhile. */
+  running?(): string | undefined;
+  /** Hand one message to that turn. `queueOnly`: it stays queued, the turn only
+   * learns that something waits. `pending`: read at the turn's next step. */
+  append?(item: DispatchItem, runId: string, queueOnly: boolean): Promise<Insertion>;
 };
+type Insertion = "inserted" | "pending" | "queued" | "stale" | "unsupported" | "unknown";
+type Port = Pick<QueueDispatchPort, "queue" | "running">;
+/** A message in the running turn. The turn ends the claim: read, or handed back. */
+type Inserted = {
+  port: Port;
+  sessionId: string;
+  runId: string;
+  ended: number;
+  claim: { id: string; generation: string; token: string };
+};
+/** Scans without the turn before its silence about a message is taken as unknown. */
+const SILENT_SCANS = 5;
+const RETRY_MS = 3000;
+const MAX_TRIES = 5;
+
+/** What a running turn may read by itself. A Goal answer or a summary needs its own turn. */
+const insertable = ({ deliver, text, payload }: DispatchItem) =>
+  deliver === "current" && !!text.trim() && !payload?.goalReplyKey && !payload?.suppressGoal;
 
 export type QueueDispatchSource = {
   heads(): Promise<DispatchHead[]>;
@@ -39,6 +62,12 @@ export class SessionQueueDispatcher {
   private closed = false;
   private cursor = 0;
   private readonly active = new Set<string>();
+  private inserted: Inserted[] = [];
+  /** What the running turn of a Session was already offered. */
+  private readonly offers = new Map<
+    string,
+    { runId: string; items: Map<string, { tries: number; next: number }> }
+  >();
 
   constructor(private readonly source: QueueDispatchSource) {}
 
@@ -67,6 +96,7 @@ export class SessionQueueDispatcher {
 
   async scan() {
     if (this.closed) return;
+    await this.settleInserted();
     const heads = await this.source.heads();
     // Bound simultaneous runtime preparation. Rotate past blocked or revoked heads.
     for (let i = 0; i < heads.length; i++) {
@@ -82,11 +112,91 @@ export class SessionQueueDispatcher {
     }
   }
 
+  /** A turn that ended normally has answered for every message in it. Only one
+   * that broke off leaves a claim, and nobody can tell then: the person decides. */
+  private async settleInserted() {
+    for (const entry of [...this.inserted]) {
+      if (entry.port.running?.() === entry.runId) continue;
+      if (++entry.ended < SILENT_SCANS) continue;
+      this.inserted = this.inserted.filter((other) => other !== entry);
+      await entry.port
+        .queue({ kind: "resolve", ...entry.claim, outcome: "unconfirmed" })
+        .catch(() => {}); // Already answered.
+    }
+  }
+
+  private async insert(
+    { sessionId }: DispatchHead,
+    port: Port & Required<Pick<QueueDispatchPort, "append">>,
+    runId: string,
+  ) {
+    let snapshot = await port.queue({ kind: "read" });
+    if (snapshot.sessionId !== sessionId || snapshot.paused) return;
+    let offers = this.offers.get(sessionId);
+    if (offers?.runId !== runId) this.offers.set(sessionId, (offers = { runId, items: new Map() }));
+    let queueOnly = false;
+    for (const { id } of snapshot.items) {
+      if (this.closed || port.running?.() !== runId) return;
+      const item = snapshot.items.find((entry) => entry.id === id);
+      if (!item || item.status === "rejected") continue;
+      if (!item.mine || item.held) return;
+      // With the turn already, or of unknown fate. Neither is ever offered again.
+      if (item.status !== "queued") continue;
+      // Nothing may overtake a message that waits for a turn of its own.
+      if (!insertable(item)) queueOnly = true;
+      const offer = offers.items.get(id) ?? { tries: 0, next: 0 };
+      if (offer.tries >= MAX_TRIES || offer.next > Date.now()) {
+        queueOnly = true;
+        continue;
+      }
+      offers.items.set(id, offer);
+      offer.tries++;
+      offer.next = Date.now() + RETRY_MS;
+      if (queueOnly) {
+        offer.tries = MAX_TRIES;
+        await port.append(item, runId, true);
+        continue;
+      }
+      const { generation, version } = snapshot;
+      // Stored before the runtime can have it, so no restart delivers it twice.
+      snapshot = await port.queue({
+        kind: "claim",
+        mode: "offer",
+        id,
+        generation,
+        expected: version,
+      });
+      const { token } = snapshot;
+      if (!token) return;
+      const claim = { id, generation, token };
+      const answer = await port.append(item, runId, false).catch(() => "unknown" as const);
+      if (answer === "pending") {
+        const { queue, running } = port;
+        this.inserted.push({ port: { queue, running }, sessionId, runId, ended: 0, claim });
+        continue;
+      }
+      const waits = answer === "queued" || answer === "unsupported";
+      if (waits) offer.tries = MAX_TRIES;
+      if (waits || answer === "stale") queueOnly = true;
+      snapshot = await port
+        .queue({
+          kind: "resolve",
+          ...claim,
+          outcome:
+            answer === "inserted" ? "delivered" : answer === "unknown" ? "unconfirmed" : "queued",
+        })
+        .catch(() => port.queue({ kind: "read" }));
+    }
+  }
+
   async dispatch(head: DispatchHead) {
     if (this.closed) return;
     const port = await this.source.authorize(head);
     if (!port) return;
     try {
+      const runId = port.append && port.running?.();
+      if (!runId) this.offers.delete(head.sessionId);
+      if (runId) return await this.insert(head, { ...port, append: port.append! }, runId);
       const snapshot = await port.queue({ kind: "read" });
       const { sessionId, hostId, generation, version, items } = snapshot;
       const first = items[0];
