@@ -43,7 +43,7 @@ import {
   writeSessionSettings,
 } from "./session-directory-writes.js";
 import type { SessionSettingDefaults } from "./session-settings.js";
-import { readTeamRun, type TeamRunQuery } from "./team-run-read.js";
+import { isAssignmentRun, readTeamRun, type TeamRunQuery } from "./team-run-read.js";
 
 type Registration = {
   sessionId: string;
@@ -101,7 +101,9 @@ export type DirectoryChanged = { projectId: string; sessionId: string };
 export type UnsettledRun = { sessionId: string; runId: string };
 export type DirectoryCommand =
   /** `relay` is for showing a member's requests in the lead's chat, and has a stricter rule. */
-  | { kind: "botGroup"; projectId: string; sessionId: string; use?: "relay" }
+  | { kind: "botGroup"; projectId: string; sessionId: string;
+      /** Refuse unless this run of this member is an assignment of the lead. */
+      relay?: { sessionId: string; runId: string } }
   /** For a lead and members that the caller has just authorized. */
   | ({ kind: "teamRun" } & TeamRunQuery)
   | { kind: "dispatchHeads" }
@@ -622,7 +624,7 @@ export class SessionDirectoryQuery {
 
   /** A bounded, explicit roster lookup. The caller still has to authorize the
    * lead and every materialized peer. Never put peer addresses in a list. */
-  botGroupInTransaction({ projectId, sessionId, use }: Extract<DirectoryCommand, { kind: "botGroup" }>): DirectoryAnswer {
+  botGroupInTransaction({ projectId, sessionId, relay }: Extract<DirectoryCommand, { kind: "botGroup" }>): DirectoryAnswer {
     const empty = { kind: "botGroup" as const };
     const read = (id: string, role: "lead" | "member") => {
       const registration = this.registration(id);
@@ -641,6 +643,10 @@ export class SessionDirectoryQuery {
     if (!plan || !validSessionMessagePlan(plan, sessionId) || plan.teamId !== teamId) return empty;
     const group = plan.group;
     if (!group) return { ...empty, lead, teamId };
+    // A member also has turns of its own, with the user in its private chat or
+    // after a background result. Only the order's run speaks for the team.
+    if (relay && !isAssignmentRun(this.db, { ...lead, teamId }, relay))
+      return { ...empty, lead, teamId };
     const identity = (state: SessionState) => state.profileChoice
       ? state.profileChoice.kind === "profile" ? state.profileChoice.name : undefined
       : state.workspaceProfile;
@@ -670,12 +676,11 @@ export class SessionDirectoryQuery {
       // host message that starts a member binds it, so one the user opened in
       // a private chat first stays unbound. The binding carries no access
       // rights, and its absence does not exclude the member. A binding to
-      // another team, or a plan of its own, does. A decision relay shows a
-      // member's requests in the lead's chat, and needs the binding itself.
+      // another team, or a plan of its own, does.
       const { sessionMessageTeamId: bound, sessionMessagePlan: own } = peer.state;
-      if (bound !== teamId && (bound !== undefined || own || use === "relay")) return missing;
+      if (bound !== teamId && (bound !== undefined || own)) return missing;
       registered.push(peer.candidate);
-      return { id, available: true, ...(bound !== teamId && { unbound: true as const }) };
+      return { id, available: true };
     });
     return { ...empty, lead, teamId, registered, conversation: { sessionId, teamId, group, peers } };
   }

@@ -596,6 +596,8 @@ function privateFirst({ leadFirst = false, reserve = [] as string[] } = {}) {
   open("member-qa", { workspaceProfile: "qa" });
   if (!leadFirst) expect(f.registerLead()).toBe(true);
   const hidden = new Set<string>();
+  /** The run of each waiting request, as the worker announced it to this Host. */
+  const waiting: Record<string, string | undefined> = {};
   const auth: DirectoryAuthority = {
     principal: "desktop",
     assertCurrent() {},
@@ -612,6 +614,7 @@ function privateFirst({ leadFirst = false, reserve = [] as string[] } = {}) {
     project: async (id) => f.store.registeredProject(id) ?? null,
     request: async (command) => directory.run(command),
     repair: async () => {},
+    waitingRun: (sessionId, requestId) => waiting[`${sessionId}/${requestId}`],
   });
   /** Whom a user's next message in the group reaches. */
   const send = async (text: string) => {
@@ -622,12 +625,12 @@ function privateFirst({ leadFirst = false, reserve = [] as string[] } = {}) {
     const { sessionMessageTargets } = await service.botTurn(auth, turn);
     return sessionMessageTargets?.map(({ sessionId }) => sessionId);
   };
-  const relay = (sessionId: string) =>
+  const relay = (sessionId: string, requestId?: string, teamId = "team.example") =>
     service.read(
       methods.bots,
       {
         ...{ kind: "group", hostId, projectId: "a", sessionId: "lead" },
-        relayFor: { sessionId, teamId: "team.example" },
+        relayFor: { sessionId, teamId, requestId },
       },
       auth,
     );
@@ -640,7 +643,7 @@ function privateFirst({ leadFirst = false, reserve = [] as string[] } = {}) {
     const state = f.manager.readSessionState(sessionId)!;
     expect(f.manager.saveStateOrUpdateFields(state, fields)).toBe(true);
   };
-  return { ...f, meta, open, hidden, send, relay, available, change };
+  return { ...f, meta, open, hidden, waiting, send, relay, available, change };
 }
 
 test.each([false, true])(
@@ -665,15 +668,82 @@ test.each([false, true])(
   },
 );
 
-test("a decision is relayed only for a member bound to this team, whatever its orders", async () => {
+/** The member's run for an order, as `session_started` names it. */
+const started = (targetRunId: string) => ({ kind: "started", targetRunId });
+const group = { kind: "group", teamId: "team.example", unavailable: [] };
+
+test("a request is relayed for the assignment's run, bound or not, and for no other run", async () => {
   const f = privateFirst();
-  await expect(f.relay("member-web")).rejects.toThrow();
-  f.complete("member-web");
-  expect(f.available("member-web")).toBe(true);
-  await expect(f.relay("member-web")).rejects.toThrow();
-  f.change("member-web", { sessionMessageTeamId: "team.example" });
-  expect(await f.relay("member-web")).toMatchObject({ kind: "group", unavailable: ["qa"] });
-  await expect(f.relay("member-qa")).rejects.toThrow();
+  const asked = f.request("member-web");
+  f.decide(asked);
+  f.say(asked, started("run-web"));
+  f.waiting["member-web/assigned"] = "run-web";
+  f.waiting["member-web/private"] = "run-private";
+  f.waiting["member-web/unnamed"] = undefined;
+  for (const binding of [undefined, "team.example"]) {
+    if (binding) f.change("member-web", { sessionMessageTeamId: binding });
+    expect(await f.relay("member-web", "assigned")).toMatchObject(group);
+    // A turn of its own, a run its worker did not name, and no such request.
+    for (const requestId of ["private", "unnamed", "missing"])
+      await expect(f.relay("member-web", requestId)).rejects.toThrow();
+  }
+  // The same request id or run on another member proves nothing.
+  await expect(f.relay("member-qa", "assigned")).rejects.toThrow();
+  f.waiting["member-qa/assigned"] = "run-web";
+  await expect(f.relay("member-qa", "assigned")).rejects.toThrow();
+  // It is this team's, and the member must still be one the caller may see.
+  await expect(f.relay("member-web", "assigned", "team.other")).rejects.toThrow();
+  f.hidden.add("member-web");
+  await expect(f.relay("member-web", "assigned")).rejects.toThrow();
+  f.hidden.clear();
+  // The request can outlive its run's own turn, as one of a sub-agent does.
+  f.say(asked, { kind: "finished", status: "completed" });
+  expect(await f.relay("member-web", "assigned")).toMatchObject(group);
+});
+
+test("an assignment that waited for the member's own turn is relayed from its start on", async () => {
+  const f = privateFirst();
+  const asked = f.request("member-web");
+  f.decide(asked);
+  f.say(asked, { kind: "queued" });
+  f.waiting["member-web/r"] = "run-web";
+  await expect(f.relay("member-web", "r")).rejects.toThrow();
+  f.say(asked, started("run-web"));
+  expect(await f.relay("member-web", "r")).toMatchObject(group);
+});
+
+test("only an order of this lead's present registration is relayed", async () => {
+  const f = privateFirst();
+  f.waiting["member-web/r"] = "run-web";
+  // Mimi sent this one. Nobody's lead did.
+  const direct = { issuer: "mimi" as const, messageId: "direct" };
+  f.store.workOrders.direct({
+    ...{ kind: "open", ...direct, sourceSessionId: "lead", targetSessionId: "member-web" },
+  });
+  f.store.workOrders.direct({
+    ...{ kind: "advance", ...direct, targetSessionId: "member-web" },
+    change: { kind: "started", targetRunId: "run-web" } as WorkOrderChange,
+  });
+  expect(f.order(direct)).toMatchObject({ targetRunId: "run-web" });
+  await expect(f.relay("member-web", "r")).rejects.toThrow();
+
+  const asked = f.request("member-web");
+  f.decide(asked);
+  f.say(asked, started("run-web"));
+  expect(await f.relay("member-web", "r")).toMatchObject(group);
+  // Another team's order for the same run.
+  f.db.run("UPDATE work_orders SET teamId='team.other' WHERE messageId=?", [asked.messageId]);
+  await expect(f.relay("member-web", "r")).rejects.toThrow();
+  f.db.run("UPDATE work_orders SET teamId='team.example' WHERE messageId=?", [asked.messageId]);
+  // The record belongs to an earlier registration of the lead.
+  f.db.run("UPDATE team_runs SET incarnation='earlier'", []);
+  await expect(f.relay("member-web", "r")).rejects.toThrow();
+});
+
+test("a lead's chat may ask for a member's waiting requests without naming one", async () => {
+  const f = privateFirst();
+  expect(await f.relay("member-web")).toMatchObject(group);
+  await expect(f.relay("member-ops")).rejects.toThrow();
 });
 
 test("an invited member opened in a private chat first can still take its first order", () => {

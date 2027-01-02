@@ -2320,8 +2320,6 @@ test.each([true, false])("group projection is scoped to the lead and never reviv
   await f.refresh("member-one");
   f.reopen();
   expect((await read())).toMatchObject({ unavailable: [] });
-  // Bound: nothing is said, as by a Host from before the field.
-  expect(await read()).not.toHaveProperty("unrelayable");
   if (leadOnly) expect(await relay()).toEqual(visible);
   else await expect(relay()).rejects.toThrow();
   await expect(relay("member-one","another")).rejects.toThrow();
@@ -2348,7 +2346,7 @@ test.each([true, false])("group projection is scoped to the lead and never reviv
   await expect(read()).rejects.toThrow();
 });
 
-test("a private-first member counts in its team for authorized readers, but relays no decision", async () => {
+test("a private-first member counts in its team for authorized readers", async () => {
   const f = fixture();
   const teamId = "team.private-first";
   const peer = f.register("writer");
@@ -2380,16 +2378,14 @@ test("a private-first member counts in its team for authorized readers, but rela
   expect(await read()).toMatchObject({ run: { members: [{ state: "idle" }] } });
   const group = (fields = {}) =>
     f.service.read(methods.bots, { ...base, kind: "group", ...fields }, f.auth);
-  // A client shows a member's requests to the lead only where the relay would pass.
-  expect(sessionV3[methods.bots].result.parse(await group())).toMatchObject({
-    unavailable: [], unrelayable: ["writer"],
-  });
-  await expect(group({ relayFor: { sessionId: "writer", teamId } })).rejects.toThrow();
+  expect(sessionV3[methods.bots].result.parse(await group())).toMatchObject({ unavailable: [] });
+  // Its waiting requests may be asked for. Each one is then proven by its own run.
+  const relayFor = { sessionId: "writer", teamId };
+  expect(await group({ relayFor })).toMatchObject({ unavailable: [] });
+  await expect(group({ relayFor: { ...relayFor, requestId: "r" } })).rejects.toThrow();
   f.hidden.add("writer");
   expect(await read()).toMatchObject({ run: { members: [{ state: "unavailable" }] } });
-  const hidden = await group();
-  expect(hidden).toMatchObject({ unavailable: ["writer"] });
-  expect(hidden).not.toHaveProperty("unrelayable");
+  expect(await group()).toMatchObject({ unavailable: ["writer"] });
   f.hidden.clear();
   await f.meta("writer", { team: null });
   expect(await read()).toMatchObject({ run: { members: [{ state: "unavailable" }] } });

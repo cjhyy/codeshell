@@ -125,9 +125,8 @@ export type BotParticipants = {
   teamId: string;
   group: BotGroup;
   sessionId: string;
-  /** `starting`: launched, but not registered yet, so it cannot be selected.
-   * `unbound`: available, but a decision relay for it is refused. */
-  peers: { id: string; available: boolean; starting?: true; unbound?: true }[];
+  /** `starting`: launched, but not registered yet, so it cannot be selected. */
+  peers: { id: string; available: boolean; starting?: true }[];
 };
 
 export class BotSelectionError extends Error {}

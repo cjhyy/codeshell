@@ -513,6 +513,7 @@ const directoryService = new SessionDirectoryService({
     void index.changed(id).catch(() => {});
   },
   idle: (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
+  waitingRun: (id, requestId) => liveDecisions.decisions.find(id, requestId)?.runId,
 });
 const outputRecoveryRegistration = outputRecoveryRegistrations({
   storage, historyFence, directory: directoryService, hostId: sessionReadHostId,

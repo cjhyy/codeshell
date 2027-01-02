@@ -170,6 +170,8 @@ export class SessionDirectoryService {
        * only starting included. Without that word a Session recorded as running stays so.
        */
       idle?(sessionId: string): Promise<boolean>;
+      /** The run that raised a request still waiting here. Without it nothing is relayed. */
+      waitingRun?(sessionId: string, requestId: string): string | undefined;
     },
   ) {}
 
@@ -378,7 +380,7 @@ export class SessionDirectoryService {
     authority: DirectoryAuthority,
     projectId: string,
     sessionId: string,
-    use: { page?: { before?: string }; relay?: true } = {},
+    use: { page?: { before?: string }; relay?: { sessionId: string; runId: string } } = {},
     attempt = 0,
   ): Promise<{
     teamId: string;
@@ -391,7 +393,7 @@ export class SessionDirectoryService {
     const { ids, scope } = await authority.projects(projectId);
     if (!ids.includes(projectId) || projectId === unassignedSessionProject) throw denied();
     const answer = await this.deps.request({
-      kind: "botGroup", projectId, sessionId, ...(relay && { use: "relay" }),
+      kind: "botGroup", projectId, sessionId, ...(relay && { relay }),
     });
     if (answer?.kind !== "botGroup" || !answer.lead || !answer.teamId ||
         answer.lead.projectId !== projectId || answer.lead.sessionId !== sessionId ||
@@ -446,21 +448,22 @@ export class SessionDirectoryService {
     if (projectId === unassignedSessionProject || hostId !== await this.deps.hostId()) throw denied();
     if (input.kind === "group") {
       const target = input.relayFor;
+      const { requestId } = target ?? {};
+      // The Host's own copy of the waiting request names its run, never the caller.
+      const runId = target && requestId && this.deps.waitingRun?.(target.sessionId, requestId);
+      if (requestId && !runId) throw denied();
       const { teamId, conversation, registered } = await this.group(
-        authority, projectId, input.sessionId, target && { relay: true });
+        authority, projectId, input.sessionId,
+        target && runId ? { relay: { sessionId: target.sessionId, runId } } : {});
       if (target && (
         teamId !== target.teamId || !conversation?.group.leadOnly ||
         !registered?.some((row) => row.sessionId === target.sessionId && row.projectId === projectId) ||
         !conversation.peers.some((peer) => peer.id === target.sessionId && peer.available)
       )) throw denied();
-      const profiles = (pick: (peer: BotParticipants["peers"][number]) => boolean | undefined) =>
-        conversation?.peers.flatMap((p, i) =>
-          pick(p) ? [conversation.group.roster[i + 1]!.profileName] : []) ?? [];
-      const unrelayable = profiles((p) => conversation?.group.leadOnly && p.available && p.unbound);
       return {
         kind: "group", sessionId: input.sessionId, hostId, projectId, teamId, group: conversation?.group ?? null,
-        unavailable: profiles((p) => !p.available),
-        ...(unrelayable.length && { unrelayable }),
+        unavailable: conversation?.peers.flatMap((p, i) =>
+          p.available ? [] : [conversation.group.roster[i + 1]!.profileName]) ?? [],
       };
     }
     if (input.kind === "run") {

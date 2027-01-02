@@ -71,6 +71,25 @@ export const roundOrder = (row: OrderRow): RoundOrder => ({
   ...(row.askedAt !== null && { asking: true }),
 });
 
+/**
+ * Whether this run of a member carries out an assignment of this team's lead,
+ * under the lead's present registration. The worker reports the run at its
+ * start and the Host keeps it with the order. One without a run proves nothing.
+ */
+export function isAssignmentRun(
+  db: StorageDatabase,
+  lead: { teamId: string; sessionId: string; incarnation: string; projectId: string },
+  { sessionId, runId }: { sessionId: string; runId: string },
+): boolean {
+  return !!db.get(
+    `SELECT 1 FROM work_orders o JOIN team_runs t
+     ON t.teamId=o.teamId AND t.sessionId=o.sourceSessionId
+     WHERE o.issuer='team_lead' AND o.targetSessionId=? AND o.targetRunId=?
+     AND t.teamId=? AND t.sessionId=? AND t.incarnation=? AND t.projectId=?`,
+    [sessionId, runId, lead.teamId, lead.sessionId, lead.incarnation, lead.projectId],
+  );
+}
+
 export function readTeam(db: StorageDatabase, row: TeamRow): Team {
   const roster = db.all<Team["roster"][number]>(
     "SELECT memberId, profileName FROM team_run_members WHERE teamId=? AND position>0 ORDER BY position",

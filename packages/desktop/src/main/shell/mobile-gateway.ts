@@ -18,6 +18,7 @@ import {
 } from "../mobile-remote/background-tasks.js";
 import { taskInboxEnabled } from "../task-inbox/task-host-reads.js";
 import { phoneQuickChatView } from "../mobile-remote/quick-chat-view.js";
+import { relayableLines, verifyMobileRelay } from "./mobile-relay.js";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import { hostname } from "node:os";
 import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
@@ -296,7 +297,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
           if (method === "session-v2/sessions/bots" && input.viewerId) {
             const request = sessionV3[method].params.safeParse(params);
             if (request.success && request.data.kind === "group" && request.data.relayFor) {
-              const { relayFor, sessionId } = request.data;
+              const { relayFor, sessionId, projectId, hostId } = request.data;
               // Recheck membership and grant after the asynchronous snapshot.
               // Replay only to the same authenticated viewer, never broadcast or rebind.
               try {
@@ -304,7 +305,12 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                 const first = await read();
                 if ("error" in first) return first;
                 selection.assertCurrent();
-                const lines = await pendingMobileApprovals.replayLines(relayFor.sessionId);
+                const pending = await pendingMobileApprovals.replayLines(relayFor.sessionId);
+                const viewerId = input.viewerId;
+                const lines = await relayableLines(pending, requestId => verifyMobileRelay(desktopHost.callBusiness, {
+                  deviceId, viewerId, sessionId: relayFor.sessionId, requestId, signal: lifetime,
+                  relay: { sessionId, teamId: relayFor.teamId, projectId, hostId },
+                }));
                 const reply = await read();
                 if ("error" in reply) return reply;
                 const parsed = sessionV3[method].result.safeParse(reply.result);
@@ -582,19 +588,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     terminals: remoteTerminals,
     uploads: mobileUploads,
     pendingApprovals: pendingMobileApprovals,
-    async verifyRelay({ deviceId, viewerId, sessionId, relay, signal }) {
-      const { teamId, ...lead } = relay;
-      const method = "session-v2/sessions/bots";
-      const reply = await desktopHost.callBusiness("mobile/sessionV2Read", {
-        deviceId, viewerId, sessionVersion: 3, method,
-        params: { kind: "group", ...lead, relayFor: { teamId, sessionId } },
-      }, signal);
-      if ("error" in reply) return false;
-      const result = sessionV3[method].result.safeParse(reply.result);
-      return result.success && result.data.kind === "group" && result.data.group?.leadOnly === true &&
-        result.data.teamId === teamId && result.data.sessionId === lead.sessionId &&
-        result.data.projectId === lead.projectId && result.data.hostId === lead.hostId;
-    },
+    verifyRelay: (input) => verifyMobileRelay(desktopHost.callBusiness, input),
     approvalLog: phoneApprovalLog({
       callBusiness: desktopHost.callBusiness,
       devices: mobileDevices,

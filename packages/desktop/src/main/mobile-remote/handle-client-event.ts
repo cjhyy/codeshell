@@ -108,6 +108,7 @@ export interface OrchestratorCtx extends SessionInputDispatchContext {
     viewerId: string;
     relay: NonNullable<Extract<AuthenticatedMobileClientEvent, { type: "approval.respond" }>["relay"]>;
     sessionId: string;
+    requestId: string;
     signal: AbortSignal;
   }) => Promise<boolean>;
   pendingApprovals: Pick<MobileApprovalAccess, "find" | "pendingSessions">;
@@ -713,7 +714,7 @@ export async function handleClientEvent(
     const pending = await ctx.pendingApprovals.find(sessionId, command.approvalId);
     if (!pending || pending.connectionId !== command.connectionId || pending.generation !== command.generation)
       return;
-    if (!await ctx.verifyRelay({ viewerId, deviceId, sessionId, relay, signal: selection.signal })) return;
+    if (!await ctx.verifyRelay({ viewerId, deviceId, sessionId, requestId: pending.requestId, relay, signal: selection.signal })) return;
     return { pending, current: () => {
       try {
         selection.assertCurrent();

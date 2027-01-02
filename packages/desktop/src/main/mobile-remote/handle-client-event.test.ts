@@ -783,7 +783,7 @@ describe("mobile question answer acknowledgment", () => {
         request: { toolName: "Bash", args: { command: "ls" } } },
     }));
     let current = true;
-    let reads = 0;
+    const asked: string[][] = [];
     ctx.remote.hasAuthenticatedViewer = () => true;
     ctx.externalCommands = {
       observe: () => undefined,
@@ -793,8 +793,8 @@ describe("mobile question answer acknowledgment", () => {
       }),
       isExternal: () => false,
     } as unknown as MobileExternalRuntimeCommands;
-    ctx.verifyRelay = async ({relay}) => {
-      reads++;
+    ctx.verifyRelay = async ({relay, sessionId, requestId}) => {
+      asked.push([sessionId, requestId]);
       if (relay.teamId === "wrong") return false;
       current = false;
       return true;
@@ -807,7 +807,7 @@ describe("mobile question answer acknowledgment", () => {
     await handleClientEvent(ctx, {...event, connectionId:"old"});
     await handleClientEvent(ctx, {...event, relay:{...relay, teamId:"wrong"}});
     await handleClientEvent(ctx, event);
-    expect(reads).toBe(2);
+    expect(asked).toEqual([["peer", "live"], ["peer", "live"]]);
     expect(metas).toEqual([]);
     expect(replies).toHaveLength(5);
     expect(replies.every(reply => reply.type === "error")).toBe(true);
