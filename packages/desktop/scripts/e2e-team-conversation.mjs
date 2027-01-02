@@ -763,11 +763,19 @@ async function checkLeadRequest(group, composer) {
 }
 
 async function checkWorkflow({ group, composer, fixture, showProject }) {
-  if (queued) await busyMember({ group, fixture });
+  if (queued) {
+    await busyMember({ group, fixture });
+    // The direct chat is still running. Wait for the group composer to
+    // rebind to its own Session before addressing it.
+    await group.getByRole("button", { name: /^(发送|Send)$/ }).waitFor();
+  }
   if (leadOnly) assert.match(await composer.getAttribute("placeholder"), /团长|lead/i);
   await composer.fill(goal);
-  await composer.press("Enter");
-  if (!queued) await fixture.assertWorker(app);
+  if (queued) await group.getByRole("button", { name: /^(发送|Send)$/ }).click();
+  else {
+    await composer.press("Enter");
+    await fixture.assertWorker(app);
+  }
   if (invitation) return checkInvitation(group);
   if (leadOnly) return checkLeadRequest(group, composer);
   const delivered = queued ? "queued" : "running";

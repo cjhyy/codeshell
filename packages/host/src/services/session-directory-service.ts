@@ -389,7 +389,9 @@ export class SessionDirectoryService {
     authority.assertCurrent();
     const { ids, scope } = await authority.projects(projectId);
     if (!ids.includes(projectId) || projectId === unassignedSessionProject) throw denied();
-    const answer = await this.deps.request({ kind: "botGroup", projectId, sessionId });
+    const answer = await this.deps.request({
+      kind: "botGroup", projectId, sessionId, ...(page && { forRecord: true as const }),
+    });
     if (answer?.kind !== "botGroup" || !answer.lead || !answer.teamId ||
         answer.lead.projectId !== projectId || answer.lead.sessionId !== sessionId ||
         !(await authority.present(answer.lead))) throw denied();
