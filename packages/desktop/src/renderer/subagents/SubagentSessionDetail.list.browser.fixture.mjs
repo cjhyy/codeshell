@@ -232,7 +232,6 @@ try {
           await reachable(back, label);
           await back.focus();
           await back.press("Enter");
-          await pane.locator('[data-load-items="siblings"]').click();
           await pane.locator('[data-subagent-list-id="cancelled"]').waitFor();
           await settle();
           assert.deepEqual(
@@ -433,7 +432,6 @@ try {
     assert.equal(await pane.locator("[data-subagent-list-id]").count(), 0);
     await page.evaluate(() => window.updateFixture({ catalogError: false }));
     await pane.locator('[data-subagent-action="refresh"]').click();
-    await pane.locator('[data-load-items="siblings"]').click();
     await reachable(
       pane.locator('[data-subagent-list-id="cancelled"]'),
       "retry reaches final sibling",
@@ -447,7 +445,6 @@ try {
       await pane.getByText("Exact process completed", { exact: true }).waitFor();
       await capture(`preview-conversation-${mode}`);
       await pane.locator('[data-subagent-action="back-to-list"]').click();
-      await pane.locator('[data-load-items="siblings"]').click();
       await pane.locator('[data-subagent-list-id="cancelled"]').waitFor();
       await capture(`preview-list-${mode}`);
     });

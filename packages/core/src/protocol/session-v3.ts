@@ -316,6 +316,8 @@ export const sessionV3Methods = {
       turnId: v3Id.optional(),
       /** Absent lists top-level items only. */
       parentItemId: v3Id.optional(),
+      /** Only sub-agents. An older Host refuses it, and the client filters pages itself. */
+      type: z.literal("subAgent").optional(),
       cursor: v3Cursor.optional(),
       limit: z.number().int().min(1).max(limits.itemsPageMax).optional(),
       /** Leave command output, results and diffs out; titles and status only. */

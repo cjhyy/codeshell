@@ -1111,6 +1111,10 @@
                 "parentItemId": {
                   "$ref": "#/$defs/__schema46"
                 },
+                "type": {
+                  "type": "string",
+                  "const": "subAgent"
+                },
                 "cursor": {
                   "$ref": "#/$defs/__schema26"
                 },

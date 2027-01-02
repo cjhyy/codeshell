@@ -26,6 +26,7 @@ export interface HistoryCursorScope {
   /** The filters of an `items` listing. Absent and present are different scopes. */
   turnId?: string;
   parentItemId?: string;
+  type?: string;
 }
 
 export interface HistoryCursorPosition {
@@ -69,6 +70,7 @@ const associated = (scope: HistoryCursorScope) =>
       scope.method,
       scope.turnId ?? null,
       scope.parentItemId ?? null,
+      ...(scope.type ? [scope.type] : []),
     ]),
   );
 

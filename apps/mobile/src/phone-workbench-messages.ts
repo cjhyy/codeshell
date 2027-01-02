@@ -908,6 +908,11 @@ export const workbenchMessages = {
   emptySkills: ["当前工作区没有已安装的 Skill", "No skills installed in this workspace"],
   emptyPlugins: ["当前工作区没有已安装的插件", "No plugins installed in this workspace"],
   agentPaused: ["已暂停", "Paused"],
+  agentWaiting: ["等你处理", "Needs you"],
+  agentsPartial: [
+    "子代理过多，仅显示较早的部分。",
+    "Too many subagents. Only the earlier ones are shown.",
+  ],
   agentOffline: ["连接已断开，重新连接后再读取子代理。", "Reconnect to view subagents."],
   agentPending: ["正在等候桌面确认…", "Waiting for the desktop to confirm…"],
   agentUnsent: ["连接已断开，操作未发出。", "Disconnected. The action was not sent."],
