@@ -16,7 +16,15 @@ export async function readModelCapabilities(
   model: string | null | undefined,
   cwd?: string,
 ) {
-  if (model === undefined) return boundCapabilities(null);
+  // Its Goal owner still proves consent and tools before every operation. The rest must be declared.
+  if (model === undefined)
+    return {
+      ...boundCapabilities(null),
+      goal: true,
+      quickChat: false,
+      effort: false,
+      compact: false,
+    };
   return ctx.modelCapabilities?.(model, cwd) ?? modelCapabilities(model);
 }
 
