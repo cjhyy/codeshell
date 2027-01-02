@@ -270,6 +270,13 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
     pending.resolve(decision);
   }
 
+  /** One process per turn: it ends, and the next input resumes the same conversation. */
+  async interrupt(): Promise<void> {
+    if (!this.active) return;
+    this.denyPrompts(this.active, PROMPT_CANCELLED);
+    await this.writer?.session.interrupt();
+  }
+
   stop(): void {
     if (this.closing) return;
     this.running = false;

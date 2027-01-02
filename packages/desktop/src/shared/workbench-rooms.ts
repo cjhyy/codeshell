@@ -1,4 +1,4 @@
-import type { RoomPublic } from "@cjhyy/code-shell-core";
+import type { MobileTurnQueueState, RoomPublic } from "@cjhyy/code-shell-core";
 import type { RoomKind } from "@cjhyy/code-shell-host/external-rooms";
 import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type {
@@ -37,7 +37,26 @@ export type RoomApprovalForm = Extract<
   import("@cjhyy/code-shell-core").MobileServerEvent,
   { type: "session-v2/rooms/cli/approvalRequest" }
 >["req"];
+/** One message, named by its sender so that asking again never sends it twice. */
+export type RoomMessage = {
+  roomId: string;
+  text: string;
+  inputId: string;
+};
+export type RoomSendResult =
+  | { status: "accepted" }
+  /** Kept behind other messages or the running turn. */
+  | { status: "queued" }
+  /** Not delivered, for this reason. */
+  | { status: "rejected"; message: string }
+  /** It may have been delivered. Only a check may follow, never another send. */
+  | { status: "unknown"; message?: string };
+export type RoomQueueAction = { kind: "cancel" | "retry"; entryId: string } | { kind: "resume" };
+
 export interface WorkbenchRoomReads {
+  "rooms/queue": { params: { roomId: string }; result: MobileTurnQueueState };
+  /** What became of a message whose answer was lost. Sends nothing. */
+  "rooms/checkInput": { params: RoomMessage; result: RoomSendResult };
   "rooms/approval": {
     params: { roomId: string; turnId: string; requestId: string };
     result: RoomApprovalForm | null;
@@ -53,7 +72,13 @@ export interface WorkbenchRoomEdits {
   };
   "rooms/close": { input: { roomId: string }; result: void };
   "rooms/end": { input: { roomId: string }; result: void };
-  "rooms/send": { input: { roomId: string; text: string }; result: boolean };
+  "rooms/send": { input: RoomMessage; result: RoomSendResult };
+  "rooms/queueAction": {
+    input: { roomId: string; action: RoomQueueAction };
+    result: { ok: true } | { ok: false; message: string };
+  };
+  /** False: this room's CLI cannot end one turn and keep its process. */
+  "rooms/stopTurn": { input: { roomId: string }; result: boolean };
   "rooms/respond": {
     input: { roomId: string; requestId: string; turnId: string; decision: unknown };
     result: boolean;
@@ -95,6 +120,8 @@ export function isWorkbenchRoomEdit(name: string): name is keyof WorkbenchRoomEd
     name === "rooms/close" ||
     name === "rooms/end" ||
     name === "rooms/send" ||
+    name === "rooms/queueAction" ||
+    name === "rooms/stopTurn" ||
     name === "rooms/respond" ||
     name === "rooms/openSession" ||
     name === "rooms/openLinkedSession" ||

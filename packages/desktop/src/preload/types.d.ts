@@ -2511,7 +2511,6 @@ export interface CodeshellApi
     }): Promise<RoomPublic>;
     open(roomId: string): Promise<{ status: "running" | "missing" | "observing" }>;
     close(roomId: string): Promise<void>;
-    send(roomId: string, text: string): Promise<boolean>;
   };
 
   /**
@@ -2553,7 +2552,23 @@ export interface CodeshellApi
       mode: "default" | "acceptEdits" | "bypassPermissions";
       cwd: string;
     }>;
-    send(roomId: string, text: string): Promise<boolean>;
+    /** Resolves for every outcome. Repeating it with the same id never sends twice. */
+    send(
+      roomId: string,
+      text: string,
+      inputId: string,
+    ): Promise<import("../shared/workbench-rooms.js").RoomSendResult>;
+    checkInput(
+      roomId: string,
+      text: string,
+      inputId: string,
+    ): Promise<import("../shared/workbench-rooms.js").RoomSendResult>;
+    queue(roomId: string): Promise<import("@cjhyy/code-shell-core").MobileTurnQueueState>;
+    queueAction(
+      roomId: string,
+      action: import("../shared/workbench-rooms.js").RoomQueueAction,
+    ): Promise<{ ok: true } | { ok: false; message: string }>;
+    stopTurn(roomId: string): Promise<boolean>;
     respondApproval(roomId: string, turnId: string, requestId: string, decision: unknown): Promise<boolean>;
     approval(roomId:string,turnId:string,requestId:string):Promise<import("../shared/workbench-rooms.js").RoomApprovalForm|null>;
     closeSession(roomId: string): Promise<void>;

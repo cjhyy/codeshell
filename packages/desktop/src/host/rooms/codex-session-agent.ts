@@ -160,6 +160,11 @@ export class CodexSessionRoomAgent implements RoomAgent {
     }
   }
 
+  /** The connection stays; only its running turn is told to end. */
+  async interrupt(): Promise<void> {
+    if (this.active) await this.session?.interrupt();
+  }
+
   stop(): void {
     if (this.closing) return;
     this.running = false;

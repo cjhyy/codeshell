@@ -115,11 +115,15 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
         await scope.creation;
       }
     });
-  const desktop = workbenchRoomActions(owned, () => {
-    const view = running.getStore()?.workbench;
-    if (view?.action.op !== "linked") throw Error("No transcript observation request");
-    return peer().call("rooms/backgroundWorkbench", { caller: view.caller }, currentSignal());
-  });
+  const desktop = workbenchRoomActions(
+    owned,
+    () => {
+      const view = running.getStore()?.workbench;
+      if (view?.action.op !== "linked") throw Error("No transcript observation request");
+      return peer().call("rooms/backgroundWorkbench", { caller: view.caller }, currentSignal());
+    },
+    () => phone.computer,
+  );
   const upload = (action: string, device: string, id: string, claimId?: string) =>
     peer().call<void>("rooms/upload", { action, device, id, claimId });
   const phone = roomPhoneActions(owned, {

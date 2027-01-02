@@ -347,6 +347,8 @@ export interface RoomAgent {
    * that child can outlive the parsed turn_end. Agents without this hook are
    * tracked by accepted-input / turn_end accounting. */
   isBusy?(): boolean;
+  /** End the running turn and keep the room open. Absent: only the whole process can be ended. */
+  interrupt?(): Promise<void>;
   /** Resolves once the spawned process exists; rejects for a failed spawn. */
   whenStarted?(): Promise<void>;
   respondControl?(
@@ -1955,6 +1957,14 @@ export class RoomManager extends RoomMetadata {
     this.turnStreams.clear();
     this.inputs.close();
     if (firstError) throw firstError;
+  }
+
+  /** End the running turn only. False: nothing ran, or its driver can only end the process. */
+  async interruptTurn(id: string): Promise<boolean> {
+    const agent = this.agents.get(id);
+    if (!agent?.interrupt || !this.isExecutionBusy(id)) return false;
+    await agent.interrupt();
+    return true;
   }
 
   /** A logical room can start before an external session has been acquired. */

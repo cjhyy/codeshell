@@ -17,7 +17,12 @@ import { roomSettingsState, openRoomSettings } from "../../main/cc-room/room-set
 import type { ApprovalDecision } from "../../main/cc-room/approval-bridge.js";
 import type { createOwnedRooms } from "./runtime.js";
 import type { CcRoomSettingsRequest, MobilePermissionMode } from "../../shared/mobile-remote.js";
-import type { WorkbenchRoomEdits } from "../../shared/workbench-rooms.js";
+import type {
+  RoomMessage,
+  RoomQueueAction,
+  WorkbenchRoomEdits,
+} from "../../shared/workbench-rooms.js";
+import type { roomPhoneActions } from "./phone.js";
 type Owned = ReturnType<typeof createOwnedRooms>;
 export type WorkbenchRoomCall =
   | { op: "list" }
@@ -26,7 +31,9 @@ export type WorkbenchRoomCall =
       input: { name?: string; cwd: string; kind?: RoomKind; permissionMode?: MobilePermissionMode };
     }
   | { op: "open" | "close" | "end" | "settings"; roomId: string }
-  | { op: "send"; roomId: string; text: string }
+  | ({ op: "send" | "checkInput" } & RoomMessage)
+  | { op: "queue" | "stopTurn"; roomId: string }
+  | { op: "queueAction"; roomId: string; action: RoomQueueAction }
   | { op: "approval"; roomId: string; requestId: string; turnId: string }
   | { op: "respond"; turnId: string; roomId: string; requestId: string; decision: ApprovalDecision }
   | {
@@ -48,6 +55,8 @@ export interface RoomDocument {
 export function workbenchRoomActions(
   rooms: Owned,
   list: ConstructorParameters<typeof DriveAgentTranscriptAccess>[0],
+  /** The one queue of a room, shared with the phones. */
+  input: () => ReturnType<typeof roomPhoneActions>["computer"],
   paths: {
     requirePath: typeof requireRendererLinkedSessionPath;
     readLocal: NonNullable<ConstructorParameters<typeof DriveAgentTranscriptAccess>[1]>;
@@ -100,11 +109,15 @@ export function workbenchRoomActions(
           m.close(call.roomId);
           return;
         case "send":
-          if (typeof call.text !== "string" || call.text.length > 512 * 1024)
-            throw Error("invalid room message");
-          return m.sendTurn(call.roomId, call.text, [], undefined, {
-            assertCurrent: () => doc.assertCurrent(),
-          });
+          return input().send(call, () => doc.assertCurrent());
+        case "checkInput":
+          return input().check(call);
+        case "queue":
+          return input().queue(call.roomId);
+        case "queueAction":
+          return input().control(call.roomId, call.action);
+        case "stopTurn":
+          return input().stopTurn(call.roomId);
         case "settings":
           return roomSettingsState(m, call.roomId);
         case "openSession": {

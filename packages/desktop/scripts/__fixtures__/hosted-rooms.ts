@@ -319,7 +319,7 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
     // Desktop is already waiting in a room that this phone has never opened.
     rooms.left("view");
     valid = false;
-    await desktop({ op: "send", roomId: room.id, text: "needs-review" });
+    await desktop({ op: "send", roomId: room.id, text: "needs-review", inputId: "review" });
     await until(() =>
       output.some((e) => e.type === "session-v2/rooms/cli/approvalRequest" && e.req.requestId === "offline-card"),
     );
@@ -573,7 +573,13 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
       const room = (await desktop({ op: "create", input: { cwd, kind: "codex" } })) as {
         id: string;
       };
-      assert.equal(await desktop({ op: "send", roomId: room.id, text: "from-workbench" }), true);
+      const first = {
+        op: "send" as const,
+        roomId: room.id,
+        text: "from-workbench",
+        inputId: "workbench-once",
+      };
+      assert.deepEqual(await desktop(first), { status: "accepted" });
       await settled(room.id, 1);
       const packet = {
         type: "session-v2/rooms/send",
@@ -595,7 +601,16 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
       assert.equal(accepted(), 2);
       assert.equal(receipts().length, 2);
       assert.equal(launches().length, 2);
-      assert.equal(await desktop({ op: "send", roomId: room.id, text: "after-cold-reopen" }), true);
+      // The window's own message is known by its id after the restart too, and is not run again.
+      assert.deepEqual(await desktop({ ...first, op: "checkInput" }), { status: "accepted" });
+      assert.deepEqual(await desktop(first), { status: "accepted" });
+      assert.equal(launches().length, 2);
+      const lost = { ...first, op: "checkInput" as const, inputId: "never-arrived" };
+      assert.equal(((await desktop(lost)) as { status: string }).status, "rejected");
+      assert.deepEqual(
+        await desktop({ ...first, text: "after-cold-reopen", inputId: "workbench-second" }),
+        { status: "accepted" },
+      );
       await settled(room.id, 3);
       assert.deepEqual(
         receipts().map(({ input }) => input),

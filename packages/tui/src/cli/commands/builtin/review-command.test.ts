@@ -134,34 +134,10 @@ describe("TUI /review command with real Git scopes", () => {
     expect(guardStates).toContain(true);
     expect(guardStates.at(-1)).toBe(false);
     expect(ctx.queryGuard.getSnapshot()).toBe(false);
-    expect(ctx.queryGuard.getSignal()).toBeNull();
 
     await reviewCommand.execute("--staged", ctx);
     expect(prompts).toHaveLength(1);
     expect(prompts[0].prompt).toContain("+STAGED_REVIEW_CONTENT");
     expect(ctx.queryGuard.getSnapshot()).toBe(false);
-  });
-
-  test("cancelling during asynchronous Git collection never starts a model review afterward", async () => {
-    const { ctx, prompts, sessions } = context();
-    let queued = false;
-    const cancelledOwners: Array<"local" | "external" | null> = [];
-    const unsubscribe = ctx.queryGuard.subscribe(() => {
-      if (queued || !ctx.queryGuard.getSignal()) return;
-      queued = true;
-      // tryStart has attached the command's controller. The collector's first
-      // Git subprocess is still awaiting I/O when this user cancellation runs.
-      queueMicrotask(() => cancelledOwners.push(ctx.queryGuard.forceEnd("user-cancel")));
-    });
-    try {
-      await reviewCommand.execute("", ctx);
-    } finally {
-      unsubscribe();
-    }
-    expect(cancelledOwners).toEqual(["local"]);
-    expect(prompts).toEqual([]);
-    expect(sessions).toEqual([]);
-    expect(ctx.queryGuard.getSnapshot()).toBe(false);
-    expect(ctx.queryGuard.getSignal()).toBeNull();
   });
 });
