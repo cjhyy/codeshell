@@ -250,3 +250,24 @@ test("a run already over in the stream does not end a send that starts while the
   await w.select("web");
   expect(w.busy("web")).toBe(true);
 });
+
+test("text arriving in a watched Session does not build its whole history here", async () => {
+  const w = await workbench({ lead: [], web: begin("private", "draft") });
+  await w.act(() => w.client.open("lead"));
+  await w.stream("web", "session_started", "private");
+  await w.act(() => w.client.watch("web"));
+  let reads = 0;
+  for (const view of w.client.watched) {
+    const { get } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(view), "state")!;
+    Object.defineProperty(view, "state", {
+      get() {
+        reads++;
+        return get!.call(view);
+      },
+    });
+  }
+  await w.append("web", turnOf([delta("more")], "private"));
+  expect(reads).toBe(0);
+  await w.append("web", end("private"));
+  expect(w.busy("web")).toBe(false);
+});

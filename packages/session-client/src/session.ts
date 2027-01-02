@@ -64,7 +64,9 @@ export type SessionState = ChangeSet & {
 };
 export type SessionView = Pick<
   Session,
+  | "id"
   | "state"
+  | "newestTurns"
   | "listTurns"
   | "latest"
   | "older"
@@ -191,6 +193,13 @@ export class Session {
         : (this.owner.inputs?.visible(this.id, view.items, this.projectId) ?? []),
       suppressed: new Map(overlay.suppressed),
     };
+  }
+  /** The loaded turns in order, without building any item, for observers that
+   * only follow runs. Undefined while they may not include the newest one. */
+  get newestTurns(): readonly SessionTurn[] | undefined {
+    const h = this.history ?? this.held?.history;
+    if (!h || this.busy || this.error !== undefined || h.edges.asc) return;
+    return h.turnView((this.held?.overlay ?? this.overlay).batch);
   }
   action(card: SessionItem) {
     if (this.inspectionProject) return;

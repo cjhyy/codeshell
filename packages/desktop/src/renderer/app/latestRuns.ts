@@ -45,13 +45,14 @@ export class LatestRuns {
     setBusy: (bucket: string, busy: boolean) => void,
   ): () => void {
     return client.observe(() => {
-      for (const { state } of client.watched) {
-        const sessionId = state.session?.sessionId;
-        if (!sessionId || isQuickChatSessionId(sessionId)) continue;
+      // Called for every text delta of every watched Session.
+      for (const view of client.watched) {
+        const sessionId = view.id;
+        if (isQuickChatSessionId(sessionId)) continue;
         const bucket = bucketOf(sessionId);
         if (!bucket) continue;
-        if (state.syncing || state.phase === "failed" || state.hasNewer) continue;
-        const { turns } = state;
+        const turns = view.newestTurns;
+        if (!turns) continue;
         const last = turns.at(-1);
         const current = last?.status === "inProgress" ? last.turnId : undefined;
         const ended = (id: string) =>
