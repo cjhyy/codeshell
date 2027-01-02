@@ -44,7 +44,6 @@ async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<
 export class SessionMessagePlan {
   private readonly peers: ReadonlySet<string>;
   private readonly teamId?: string;
-  private readonly invitations = new Map<string, string>();
   private routing = 0;
   private sent = false;
   private failed = false;
@@ -69,7 +68,6 @@ export class SessionMessagePlan {
 
   admitted(state: SessionState, target: SessionMessageTarget) {
     if (!this.isActive(state)) throw Error("Team changed.");
-    this.invitations.set(target.sessionId, target.workspaceProfile!);
     this.coordination!.targets.push(target);
   }
 
@@ -155,16 +153,26 @@ export class SessionMessagePlan {
     };
   }
 
+  /**
+   * Who the lead's own saved plan seats at this address. The turn that invited a
+   * member can end before its first order reaches the Host, so a later turn must
+   * say it again. The Host proves it, and ignores it for a member it already has.
+   */
+  private invitedProfile(targetSessionId: string) {
+    const { members, steps, group } = this.state.sessionMessagePlan!;
+    const at = members.indexOf(targetSessionId);
+    return at >= 0 && group?.leadOnly && !steps ? group.roster[at + 1]?.profileName : undefined;
+  }
+
   private request(
     { sourceSessionId: _source, ...order }: ReturnType<SessionMessagePlan["order"]>,
     allowed: readonly string[],
   ) {
+    const invitedProfile = this.invitedProfile(order.targetSessionId);
     return {
       ...order,
       trigger: this.turn.trigger,
-      ...(this.invitations.has(order.targetSessionId) && {
-        invitedProfile: this.invitations.get(order.targetSessionId),
-      }),
+      ...(invitedProfile && { invitedProfile }),
       allowed: allowed.filter((id) => id !== this.state.sessionId),
       received: [...this.turn.received, ...this.answered.values()],
     };

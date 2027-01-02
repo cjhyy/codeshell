@@ -376,6 +376,7 @@ export const workOrderRequest = z.strictObject({
   targetSessionId: sessionId,
   trigger: z.enum(["user", "wake"]),
   allowed: recipients,
+  /** The profile the lead's plan seats at the target, for a member the Host may not have yet. */
   invitedProfile: z.string().min(1).max(128).optional(),
   received: workOrderReports,
 });
