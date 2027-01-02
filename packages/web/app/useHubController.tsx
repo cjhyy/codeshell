@@ -169,7 +169,7 @@ export function useHubController({
   /** Latest Host run status per Session on the current connection. */
   const [runAuthority] = React.useState(() => new HubRunAuthority());
   const reconcileRuns = React.useRef<(sessionIds: Iterable<string>) => void>(noop);
-  const askApprovals = React.useRef<() => void>();
+  const askApprovals = React.useRef<(() => void) | undefined>(undefined);
   const approvalRevision = React.useRef(0);
   const mounted = React.useRef(false);
   const uploadController = React.useRef<AbortController | null>(null);
